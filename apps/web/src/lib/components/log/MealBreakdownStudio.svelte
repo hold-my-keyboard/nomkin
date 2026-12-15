@@ -1,6 +1,6 @@
 <script lang="ts">
   import { parseTypedIngredientLine } from '@meal-plan/domain'
-  import { Badge, Button } from '@meal-plan/ui'
+  import { Button } from '@meal-plan/ui'
   import {
     AlertTriangle,
     BookMarked,
@@ -14,7 +14,6 @@
     RefreshCw,
     Scale,
     Sparkles,
-    UtensilsCrossed,
   } from '@lucide/svelte'
   import {
     acceptOfficialLabel,
@@ -242,9 +241,10 @@
     reResearching = true
     errorMsg = null
     try {
-      const res = await reResearchMealLog(log.id)
+      const hasRawCapture = Boolean(log.rawInputText?.trim())
+      const res = await reResearchMealLog(log.id, { forceReset: hasRawCapture })
       if (res.log) onUpdated(res.log)
-      onToast?.(res.note ?? 'AI is re-researching unresolved items in the background', 'info')
+      onToast?.(res.note ?? 'Miso is re-analyzing this meal from scratch…', 'info')
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : 'Could not start re-research'
     } finally {
@@ -253,14 +253,10 @@
   }
 </script>
 
-<div class="rounded-2xl border border-primary/35 bg-surface-raised/80 p-3.5 sm:p-4 space-y-3.5 shadow-sm">
-  <!-- Studio Header: Editable Title + Slot + Status -->
-  <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 pb-3">
+<div class="space-y-4">
+  <!-- Clean Flat Title + Time Bar (Zero outer wrapper box!) -->
+  <div class="flex flex-wrap items-center justify-between gap-2">
     <div class="flex flex-wrap items-center gap-2 min-w-0 flex-1">
-      <span class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-sidebar-accent text-primary">
-        <UtensilsCrossed class="h-4 w-4" />
-      </span>
-
       <input
         type="text"
         aria-label="Meal title"
@@ -268,11 +264,11 @@
         onkeydown={(e) => {
           if (e.key === 'Enter' && headerDirty) void saveHeaderChanges()
         }}
-        class="h-8 min-w-[10rem] flex-1 rounded-lg border border-input bg-surface px-2.5 text-sm font-semibold text-fg focus:border-primary focus:outline-none"
+        class="h-8 min-w-[10rem] flex-1 rounded-lg bg-surface-raised/80 px-2.5 text-sm font-bold text-fg focus:bg-surface-raised focus:outline-none focus:ring-2 focus:ring-primary/40"
       />
 
       <label
-        class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-input bg-surface px-2 text-xs font-semibold text-fg cursor-pointer"
+        class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-surface-raised/80 px-2.5 text-xs font-semibold text-fg cursor-pointer hover:bg-hover/70 transition"
         title="Time eaten"
       >
         <Clock class="h-3.5 w-3.5 text-primary" />
@@ -285,42 +281,79 @@
       </label>
 
       {#if headerDirty}
-        <Button size="sm" variant="secondary" disabled={savingHeader} onclick={saveHeaderChanges}>
+        <Button size="sm" variant="primary" disabled={savingHeader} onclick={saveHeaderChanges}>
           {#if savingHeader}<Loader2 class="h-3.5 w-3.5 animate-spin" />{:else}<Check class="h-3.5 w-3.5" />{/if}
           Save
         </Button>
       {/if}
     </div>
 
-    <div class="flex items-center gap-1.5">
-      {#if log.recipeId}
-        <a
-          href={`${recipeHrefBase}/${encodeURIComponent(log.recipeId)}`}
-          class="inline-flex h-7 items-center gap-1 rounded-full border border-primary/40 bg-sidebar-accent px-2.5 text-[11px] font-semibold text-sidebar-accent-fg hover:brightness-110 transition"
-        >
-          <BookMarked class="h-3 w-3" /> Recipe <ExternalLink class="h-2.5 w-2.5" />
-        </a>
+    {#if log.recipeId}
+      <a
+        href={`${recipeHrefBase}/${encodeURIComponent(log.recipeId)}`}
+        class="inline-flex h-7 items-center gap-1 rounded-full bg-sidebar-accent px-2.5 text-[11px] font-semibold text-sidebar-accent-fg hover:brightness-110 transition"
+      >
+        <BookMarked class="h-3 w-3" /> Recipe <ExternalLink class="h-2.5 w-2.5" />
+      </a>
+    {/if}
+  </div>
+
+  <!-- Live Hero Totals Strip (Soft flat surface, zero heavy borders) -->
+  <div class="rounded-xl bg-surface-raised/75 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3">
+    <div class="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs tabular-nums">
+      {#if !isPediatric}
+        <span class="text-lg font-extrabold text-fg">{liveTotals.calories} <span class="text-xs font-semibold text-muted">kcal</span></span>
       {/if}
-      {#if onClose}
-        <Button size="sm" variant="ghost" onclick={onClose}>Done</Button>
+      <span class="font-semibold">
+        <span class="text-macro-protein">{fmtMacro1(liveTotals.proteinG)}g P</span>
+        <span class="text-muted mx-1">·</span>
+        <span class="text-macro-carbs">{fmtMacro1(liveTotals.carbsG)}g C</span>
+        <span class="text-muted mx-1">·</span>
+        <span class="text-macro-fat">{fmtMacro1(liveTotals.fatG)}g F</span>
+        {#if liveTotals.fiberG > 0}
+          <span class="text-muted mx-1">·</span>
+          <span class="text-macro-fiber">{fmtMacro1(liveTotals.fiberG)}g Fib</span>
+        {/if}
+      </span>
+      {#if liveTotals.grams !== null && liveTotals.grams > 0}
+        <span class="text-[11px] text-muted inline-flex items-center gap-1">
+          <Scale class="h-3 w-3" /> {Math.round(liveTotals.grams)}g
+        </span>
+      {/if}
+      {#if liveTotals.estimatedCostCents && liveTotals.estimatedCostCents > 0}
+        <span class="text-[11px] text-muted">
+          {formatEstimatedCost(liveTotals.estimatedCostCents, liveTotals.costIsPartial)}
+        </span>
+      {/if}
+    </div>
+
+    <div class="flex items-center gap-2 text-[11px] font-medium">
+      {#if liveTotals.needsBrandCount > 0}
+        <span class="inline-flex items-center gap-1 text-warning">
+          <AlertTriangle class="h-3 w-3" /> {liveTotals.needsBrandCount} to check
+        </span>
+      {:else if liveTotals.totalItemCount > 0}
+        <span class="inline-flex items-center gap-1 text-success">
+          <CheckCircle2 class="h-3 w-3" /> {liveTotals.totalItemCount} {liveTotals.totalItemCount === 1 ? 'item' : 'items'} ready
+        </span>
       {/if}
     </div>
   </div>
 
   {#if log.rawInputText && log.rawInputText !== log.title}
-    <p class="text-[11px] text-muted leading-relaxed">
-      <span class="font-semibold text-fg">Original capture:</span> “{log.rawInputText}”
+    <p class="text-[11px] text-muted leading-relaxed px-0.5">
+      <span class="font-semibold text-fg/80">You said:</span> “{log.rawInputText}”
     </p>
   {/if}
 
-  <!-- User-Override Respect Banner -->
-  {#if overrideBanner && !isPediatric}
-    <div class="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-primary/40 bg-sidebar-accent/55 px-3 py-2.5 text-xs">
+  <!-- User-Override Respect Strip (Left accent bar, no box clutter) -->
+  {#if overrideBanner && !isPediatric && overrideBanner.labelCalories > 0}
+    <div class="flex flex-wrap items-center justify-between gap-2.5 border-l-2 border-primary bg-sidebar-accent/35 rounded-r-lg px-3 py-2 text-xs">
       <div class="flex items-start gap-2 min-w-0 flex-1">
         <Lock class="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
         <div class="min-w-0">
           <p class="font-semibold text-fg">
-            Respecting your {overrideBanner.userCalories} kcal override
+            Using your {overrideBanner.userCalories} kcal
           </p>
           <p class="text-[11px] text-muted tabular-nums">
             {overrideBanner.sourceLabel} lists {overrideBanner.labelCalories} kcal ({overrideBanner.labelProteinG}g P · {overrideBanner.labelCarbsG}g C · {overrideBanner.labelFatG}g F).
@@ -328,37 +361,27 @@
         </div>
       </div>
       <div class="flex flex-wrap items-center gap-1.5 shrink-0">
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={applyingLabel}
-          onclick={() => (keptOverride = true)}
-        >
-          Keep my {overrideBanner.userCalories} kcal
+        <Button size="sm" variant="ghost" disabled={applyingLabel} onclick={() => (keptOverride = true)}>
+          Keep mine
         </Button>
-        <Button
-          size="sm"
-          variant="primary"
-          disabled={applyingLabel}
-          onclick={handleAcceptLabelOrRollup}
-        >
+        <Button size="sm" variant="secondary" disabled={applyingLabel} onclick={handleAcceptLabelOrRollup}>
           {#if applyingLabel}<Loader2 class="h-3.5 w-3.5 animate-spin" />{/if}
-          Use label {overrideBanner.labelCalories} kcal
+          Use {overrideBanner.labelCalories} kcal
         </Button>
       </div>
     </div>
   {/if}
 
-  <!-- Component Rows List -->
+  <!-- Flat Ingredients List (Single clean hairline divider between rows — ZERO nested boxes!) -->
   {#if log.items.length === 0}
-    <div class="rounded-xl border border-dashed border-border bg-surface/60 px-4 py-5 text-center space-y-1.5">
-      <p class="text-xs font-semibold text-fg">No ingredient breakdown rows yet</p>
+    <div class="py-6 text-center space-y-1.5 border-t border-border/50">
+      <p class="text-xs font-semibold text-fg">No ingredient breakdown yet</p>
       <p class="text-[11px] text-muted">
-        Add real products from your Pantry or Catalog below, or click Re-research Meal to decompose automatically.
+        Add ingredients below, or tap Re-research to let Miso break this meal down automatically.
       </p>
     </div>
   {:else}
-    <div class="space-y-2">
+    <div class="divide-y divide-border/50 border-t border-border/50">
       {#each log.items as item (item.id)}
         <MealComponentRow
           logId={log.id}
@@ -373,17 +396,17 @@
     </div>
   {/if}
 
-  <!-- + Add Ingredient Inline Bar -->
-  <div class="rounded-xl border border-dashed border-border bg-surface/60 p-2.5 space-y-2.5">
+  <!-- Clean Flat Add Ingredient Row (No dashed box!) -->
+  <div class="border-t border-border/50 pt-3 space-y-2.5">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <span class="text-xs font-semibold text-fg flex items-center gap-1.5">
-        <Plus class="h-3.5 w-3.5 text-primary" /> Add ingredient to this meal
+      <span class="text-xs font-semibold text-muted flex items-center gap-1.5">
+        <Plus class="h-3.5 w-3.5 text-primary" /> Add ingredient
       </span>
       <div class="flex flex-wrap items-center gap-1.5">
         <ComponentMatchPopover
           bind:open={addPopoverOpen}
           initialQuery=""
-          triggerLabel="Search Pantry / Catalog"
+          triggerLabel="Search Catalog"
           align="end"
           disabled={addingItem}
           {isPediatric}
@@ -391,7 +414,7 @@
         />
         <Button
           size="sm"
-          variant={showQuickManual ? 'primary' : 'outline'}
+          variant={showQuickManual ? 'primary' : 'ghost'}
           onclick={() => (showQuickManual = !showQuickManual)}
         >
           <Plus class="h-3.5 w-3.5" /> Quick Manual
@@ -407,8 +430,8 @@
             type="text"
             required
             bind:value={manualName}
-            placeholder="e.g. Sliced pickles, 1 tbsp relish"
-            class="h-8 w-full rounded-lg border border-input bg-surface px-2.5 text-xs text-fg focus:border-primary focus:outline-none"
+            placeholder="e.g. Celery, pickles, light mayo"
+            class="h-8 w-full rounded-lg bg-surface-raised px-2.5 text-xs text-fg focus:outline-none focus:ring-2 focus:ring-primary/40"
           />
         </label>
         <label class="space-y-1">
@@ -419,7 +442,7 @@
             step="any"
             min="0.01"
             bind:value={manualQty}
-            class="h-8 w-full rounded-lg border border-input bg-surface px-2 text-xs text-fg tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+            class="h-8 w-full rounded-lg bg-surface-raised px-2 text-xs text-fg tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
           />
         </label>
         <label class="space-y-1">
@@ -428,7 +451,7 @@
             type="text"
             bind:value={manualUnit}
             placeholder="serving"
-            class="h-8 w-full rounded-lg border border-input bg-surface px-2 text-xs text-fg"
+            class="h-8 w-full rounded-lg bg-surface-raised px-2 text-xs text-fg"
           />
         </label>
         <label class="space-y-1">
@@ -440,7 +463,7 @@
               min="0"
               bind:value={manualProtein}
               placeholder="0"
-              class="h-8 w-full rounded-lg border border-input bg-surface px-2 text-xs text-fg tabular-nums"
+              class="h-8 w-full rounded-lg bg-surface-raised px-2 text-xs text-fg tabular-nums"
             />
           {:else}
             <input
@@ -450,7 +473,7 @@
               min="0"
               bind:value={manualCalories}
               placeholder="auto"
-              class="h-8 w-full rounded-lg border border-input bg-surface px-2 text-xs text-fg tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+              class="h-8 w-full rounded-lg bg-surface-raised px-2 text-xs text-fg tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
             />
           {/if}
         </label>
@@ -462,93 +485,40 @@
     {/if}
   </div>
 
-  <!-- Live $derived Total Bar -->
-  <div class="rounded-xl border border-primary/30 bg-surface px-3.5 py-3 flex flex-wrap items-center justify-between gap-3">
-    <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs tabular-nums">
-      {#if !isPediatric}
-        <div>
-          <span class="block text-[10px] uppercase tracking-wider text-muted">Meal Total</span>
-          <span class="text-base font-bold text-fg">{liveTotals.calories} kcal</span>
-        </div>
-      {/if}
-      <div>
-        <span class="block text-[10px] uppercase tracking-wider text-muted">Macros</span>
-        <span class="font-semibold">
-          <span class="text-macro-protein">{fmtMacro1(liveTotals.proteinG)}g P</span>
-          <span class="text-muted mx-1">·</span>
-          <span class="text-macro-carbs">{fmtMacro1(liveTotals.carbsG)}g C</span>
-          <span class="text-muted mx-1">·</span>
-          <span class="text-macro-fat">{fmtMacro1(liveTotals.fatG)}g F</span>
-          <span class="text-muted mx-1">·</span>
-          <span class="text-macro-fiber">{fmtMacro1(liveTotals.fiberG)}g Fib</span>
-        </span>
-      </div>
-
-      {#if liveTotals.grams !== null && liveTotals.grams > 0}
-        <div>
-          <span class="block text-[10px] uppercase tracking-wider text-muted">Weight</span>
-          <span class="font-semibold text-fg flex items-center gap-1">
-            <Scale class="h-3 w-3 text-muted" /> {Math.round(liveTotals.grams)}g
-          </span>
-        </div>
-      {/if}
-
-      <div>
-        <span class="block text-[10px] uppercase tracking-wider text-muted">Est. Cost</span>
-        <span class="font-semibold text-fg">
-          {formatEstimatedCost(liveTotals.estimatedCostCents, liveTotals.costIsPartial)}
-        </span>
-      </div>
-    </div>
-
-    <div class="flex flex-wrap items-center gap-1.5">
-      <Badge tone={liveTotals.verifiedProductCount === liveTotals.totalItemCount && liveTotals.totalItemCount > 0 ? 'success' : 'neutral'}>
-        <CheckCircle2 class="h-3 w-3" />
-        {liveTotals.verifiedProductCount}/{liveTotals.totalItemCount} verified products
-      </Badge>
-      {#if liveTotals.needsBrandCount > 0}
-        <Badge tone="warning">
-          <AlertTriangle class="h-3 w-3" />
-          {liveTotals.needsBrandCount} need brand
-        </Badge>
-      {/if}
-    </div>
-  </div>
-
   {#if errorMsg}
     <p class="text-xs text-danger break-words">{errorMsg}</p>
   {/if}
 
-  <!-- Action Bar: Re-research Meal | Save to Cookbook | Confirm Meal -->
-  <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-    <div class="flex flex-wrap items-center gap-2">
+  <!-- Clean Footer Action Bar -->
+  <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-3">
+    <div class="flex flex-wrap items-center gap-1.5">
       <Button
         size="sm"
-        variant="secondary"
+        variant="ghost"
         disabled={reResearching || log.enrichmentStatus === 'researching'}
         onclick={handleReResearchMeal}
+        title="Re-analyze your original capture from scratch with AI"
       >
         {#if reResearching || log.enrichmentStatus === 'researching'}
           <Loader2 class="h-3.5 w-3.5 animate-spin" />
         {:else}
           <RefreshCw class="h-3.5 w-3.5 text-primary" />
         {/if}
-        Re-research Meal
+        Re-research
       </Button>
 
       {#if canSaveToCookbook && onSaveToCookbook}
         <Button
           size="sm"
-          variant="outline"
+          variant="secondary"
           onclick={() => onSaveToCookbook?.(log)}
         >
           <BookMarked class="h-3.5 w-3.5 text-primary" />
-          {log.recipeId ? 'Save New Copy to Cookbook' : 'Save to Cookbook'}
+          {log.recipeId ? 'Save Copy as Recipe' : 'Save as Recipe'}
         </Button>
       {/if}
     </div>
 
-    <!-- Never blocks confirmation even if 1 item is still estimated or needs brand -->
     <Button
       size="sm"
       variant="primary"
@@ -558,7 +528,7 @@
       {#if confirming}
         <Loader2 class="h-3.5 w-3.5 animate-spin" /> Confirming…
       {:else if log.enrichmentStatus === 'verified' && !liveTotals.needsBrandCount}
-        <CheckCircle2 class="h-3.5 w-3.5" /> Re-confirm Meal
+        <CheckCircle2 class="h-3.5 w-3.5" /> Confirmed
       {:else}
         <Sparkles class="h-3.5 w-3.5" /> Confirm Meal
       {/if}

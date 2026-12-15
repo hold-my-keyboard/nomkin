@@ -394,74 +394,67 @@
     }
   }
 
-  const cardSurfaceClass = $derived(
+  const rowToneClass = $derived(
     justResolved
-      ? 'border-success bg-success/10 ring-2 ring-success/40 shadow-sm'
+      ? 'bg-success/10 rounded-xl px-2.5'
       : researching
-        ? 'border-primary/60 bg-sidebar-accent/20 shadow-sm'
-        : needsBrand
-          ? 'border-warning/50 bg-surface-raised/60'
-          : 'border-border bg-surface',
+        ? 'bg-sidebar-accent/25 rounded-xl px-2.5'
+        : 'px-0.5',
   )
 </script>
 
-<div class={`rounded-xl border transition-all duration-300 ${cardSurfaceClass} p-3 space-y-2.5`}>
-  <!-- Top Row: ProductThumb + Brand/Name/Pills + Macros -->
+<!-- Clean Flat Ingredient Row (NO nested card borders!) -->
+<div class={`py-3 transition-colors duration-300 space-y-2 ${rowToneClass}`}>
+  <!-- Top Row: Thumb + Name/Meta + Right-Aligned Macros -->
   <div class="flex items-start gap-3">
     <ProductThumb
       src={item.product?.imageUrl ?? null}
       alt={item.name}
       size="sm"
-      class="h-11 w-11 shrink-0 rounded-lg"
+      class="h-10 w-10 shrink-0 rounded-lg"
     />
 
-    <div class="min-w-0 flex-1 space-y-1">
-      <div class="flex flex-wrap items-center gap-1.5">
-        {#if item.product?.brand}
-          <span class="text-[10px] font-semibold uppercase tracking-wider text-muted truncate max-w-[12rem]">
-            {item.product.brand}
-          </span>
-        {/if}
-
-        {#if pantryPct !== null}
-          <Badge tone="success" class="px-1.5 py-0 text-[10px]">
-            <PackageCheck class="h-2.5 w-2.5" /> In Pantry · {pantryPct}%
-          </Badge>
-        {/if}
-
-        {#if priceMeta.priceCents !== null}
-          <Badge tone="neutral" class="px-1.5 py-0 text-[10px] tabular-nums">
-            {formatCents(priceMeta.priceCents)}{#if priceMeta.storeChain} · {priceMeta.storeChain}{/if}
-          </Badge>
-        {/if}
+    <div class="min-w-0 flex-1">
+      <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+        <p class="text-sm font-semibold text-fg leading-snug break-words">
+          {item.name}
+        </p>
 
         {#if researching}
-          <Badge tone="primary" class="px-1.5 py-0 text-[10px]">
-            <Loader2 class="h-2.5 w-2.5 animate-spin" /> Researching…
-          </Badge>
+          <span class="inline-flex items-center gap-1 text-[11px] font-medium text-primary">
+            <Loader2 class="h-3 w-3 animate-spin" /> Researching…
+          </span>
         {:else if needsBrand}
-          <Badge tone="warning" class="px-1.5 py-0 text-[10px]">
-            <AlertTriangle class="h-2.5 w-2.5" /> Needs Brand
-          </Badge>
-        {:else if item.productId && item.enrichmentStatus === 'verified'}
-          <Badge tone="success" class="px-1.5 py-0 text-[10px]">
-            <CheckCircle2 class="h-2.5 w-2.5" /> Verified
-          </Badge>
+          <span class="inline-flex items-center gap-1 text-[11px] font-medium text-warning">
+            <AlertTriangle class="h-3 w-3" /> Check
+          </span>
+        {:else if item.enrichmentStatus === 'verified'}
+          <CheckCircle2 class="h-3.5 w-3.5 shrink-0 text-success/85" aria-label="Verified" />
         {/if}
       </div>
 
-      <p class="text-xs sm:text-sm font-semibold text-fg leading-snug break-words">
-        {item.name}
-      </p>
-
-      {#if item.product?.servingSizeText}
-        <p class="text-[11px] text-muted truncate">
-          Serving: {item.product.servingSizeText}
-          {#if item.grams} · <span class="tabular-nums">{Math.round(item.grams)}g logged</span>{/if}
-        </p>
-      {:else if item.grams}
-        <p class="text-[11px] text-muted tabular-nums">{Math.round(item.grams)}g estimated</p>
-      {/if}
+      <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted">
+        {#if item.product?.brand}
+          <span class="font-medium text-fg/75">{item.product.brand}</span>
+        {/if}
+        {#if item.product?.servingSizeText}
+          <span class="truncate">
+            {item.product.servingSizeText}{#if item.grams} · <span class="tabular-nums">{Math.round(item.grams)}g</span>{/if}
+          </span>
+        {:else if item.grams}
+          <span class="tabular-nums">{Math.round(item.grams)}g</span>
+        {/if}
+        {#if pantryPct !== null}
+          <span class="inline-flex items-center gap-0.5 text-success">
+            <PackageCheck class="h-3 w-3" /> Pantry {pantryPct}%
+          </span>
+        {/if}
+        {#if priceMeta.priceCents !== null}
+          <span class="tabular-nums">
+            {formatCents(priceMeta.priceCents)}{#if priceMeta.storeChain} · {priceMeta.storeChain}{/if}
+          </span>
+        {/if}
+      </div>
     </div>
 
     <!-- Live Exact Tabular Macros -->
@@ -472,61 +465,32 @@
         </p>
       {/if}
       <p class="mt-0.5 text-[11px] text-muted">
-        <span class="font-semibold text-macro-protein">{fmtMacro1(item.proteinG)}g P</span>
+        <span class="font-semibold text-macro-protein">{fmtMacro1(item.proteinG)}p</span>
         <span class="mx-0.5">·</span>
-        <span class="text-macro-carbs">{fmtMacro1(item.carbsG)}g C</span>
+        <span class="text-macro-carbs">{fmtMacro1(item.carbsG)}c</span>
         <span class="mx-0.5">·</span>
-        <span class="text-macro-fat">{fmtMacro1(item.fatG)}g F</span>
+        <span class="text-macro-fat">{fmtMacro1(item.fatG)}f</span>
+        {#if item.fiberG > 0}
+          <span class="mx-0.5">·</span>
+          <span class="text-macro-fiber">{fmtMacro1(item.fiberG)}fib</span>
+        {/if}
       </p>
-      {#if item.fiberG > 0}
-        <p class="text-[10px] text-macro-fiber">{fmtMacro1(item.fiberG)}g Fib</p>
-      {/if}
     </div>
   </div>
 
-  <!-- Structured User-Lock Pills (Clean single lock icon + hover Unlock) & Official Label Notice -->
-  {#if lockBadges.length > 0 || item.officialLabelMacrosJson}
-    <div class="flex flex-wrap items-center gap-1.5">
-      {#each lockBadges as badge (badge.field)}
-        <button
-          type="button"
-          disabled={saving}
-          onclick={() => handleUnlockField(badge.field)}
-          title="Locked from your input — click to unlock and use product label nutrition"
-          class="group inline-flex items-center gap-1.5 rounded-full border border-primary/35 bg-sidebar-accent/55 px-2.5 py-0.5 text-[11px] font-medium text-sidebar-accent-fg hover:border-primary hover:bg-sidebar-accent transition cursor-pointer disabled:opacity-50"
-        >
-          <Lock class="h-3 w-3 shrink-0 text-primary" />
-          <span class="tabular-nums">{badge.label}</span>
-          <span class="text-[10px] text-muted group-hover:text-fg transition">· Unlock</span>
-        </button>
-      {/each}
-
-      {#if item.officialLabelMacrosJson && !isPediatric}
-        <button
-          type="button"
-          disabled={saving}
-          onclick={handleAcceptOfficialLabel}
-          class="inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-2.5 py-0.5 text-[11px] font-medium text-warning hover:bg-warning/20 transition cursor-pointer disabled:opacity-50"
-        >
-          <span>Label: {Math.round(item.officialLabelMacrosJson.labelCalories)} kcal · Use label</span>
-        </button>
-      {/if}
-    </div>
-  {/if}
-
-  <!-- Controls Strip: Clean Tactile Qty Stepper (No ugly native spinners!) + Unit + Swap + Remove -->
-  <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-    <div class="flex items-center gap-2">
+  <!-- Compact Inline Controls Strip (Soft fills, NO border soup!) -->
+  <div class="flex flex-wrap items-center justify-between gap-2 pl-13">
+    <div class="flex flex-wrap items-center gap-2">
       <!-- Qty Stepper -->
-      <div class="inline-flex items-stretch rounded-lg border border-input bg-surface-raised overflow-hidden">
+      <div class="inline-flex items-stretch rounded-lg bg-surface-raised/90 overflow-hidden">
         <button
           type="button"
           disabled={saving || researching}
           onclick={() => bumpQty(-1)}
           aria-label="Decrease quantity"
-          class={`inline-flex items-center justify-center text-muted hover:bg-hover hover:text-fg transition cursor-pointer disabled:opacity-40 ${variant === 'mobile' ? 'h-9 w-9' : 'h-8 w-8'}`}
+          class={`inline-flex items-center justify-center text-muted hover:bg-hover hover:text-fg transition cursor-pointer disabled:opacity-40 ${variant === 'mobile' ? 'h-8 w-8' : 'h-7 w-7'}`}
         >
-          <Minus class="h-3.5 w-3.5" />
+          <Minus class="h-3 w-3" />
         </button>
         <input
           type="number"
@@ -537,20 +501,18 @@
           bind:value={qtyInput}
           onblur={handleQtyBlur}
           onkeydown={(e) => {
-            if (e.key === 'Enter') {
-              e.currentTarget.blur()
-            }
+            if (e.key === 'Enter') e.currentTarget.blur()
           }}
-          class={`w-11 border-x border-border/60 bg-transparent text-center text-xs font-semibold text-fg tabular-nums focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${variant === 'mobile' ? 'h-9' : 'h-8'}`}
+          class={`w-10 bg-transparent text-center text-xs font-semibold text-fg tabular-nums focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${variant === 'mobile' ? 'h-8' : 'h-7'}`}
         />
         <button
           type="button"
           disabled={saving || researching}
           onclick={() => bumpQty(1)}
           aria-label="Increase quantity"
-          class={`inline-flex items-center justify-center text-muted hover:bg-hover hover:text-fg transition cursor-pointer disabled:opacity-40 ${variant === 'mobile' ? 'h-9 w-9' : 'h-8 w-8'}`}
+          class={`inline-flex items-center justify-center text-muted hover:bg-hover hover:text-fg transition cursor-pointer disabled:opacity-40 ${variant === 'mobile' ? 'h-8 w-8' : 'h-7 w-7'}`}
         >
-          <Plus class="h-3.5 w-3.5" />
+          <Plus class="h-3 w-3" />
         </button>
       </div>
 
@@ -562,24 +524,51 @@
           value={item.unit ?? 'serving'}
           disabled={saving || researching}
           onchange={(v) => void handleUnitChange(v)}
-          class={variant === 'mobile' ? 'h-9 text-xs' : 'h-8 text-xs'}
+          class={variant === 'mobile' ? 'h-8 text-xs' : 'h-7 text-xs'}
         />
       </div>
+
+      <!-- Soft User-Lock Chips (Borderless!) -->
+      {#each lockBadges as badge (badge.field)}
+        <button
+          type="button"
+          disabled={saving}
+          onclick={() => handleUnlockField(badge.field)}
+          title="Locked from your input — click to unlock"
+          class="group inline-flex items-center gap-1 rounded-full bg-sidebar-accent/70 px-2 py-0.5 text-[11px] font-medium text-sidebar-accent-fg hover:bg-sidebar-accent transition cursor-pointer disabled:opacity-50"
+        >
+          <Lock class="h-2.5 w-2.5 shrink-0 text-primary" />
+          <span class="tabular-nums">{badge.label}</span>
+          <X class="h-2.5 w-2.5 text-muted group-hover:text-fg" />
+        </button>
+      {/each}
+
+      <!-- Official Label Link ONLY when linked to a real product with >0 kcal! -->
+      {#if item.productId && item.officialLabelMacrosJson && item.officialLabelMacrosJson.labelCalories > 0 && !isPediatric}
+        <button
+          type="button"
+          disabled={saving}
+          onclick={handleAcceptOfficialLabel}
+          class="inline-flex items-center gap-1 rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-medium text-warning hover:bg-warning/25 transition cursor-pointer disabled:opacity-50"
+        >
+          Use label ({Math.round(item.officialLabelMacrosJson.labelCalories)} cal)
+        </button>
+      {/if}
 
       {#if saving}
         <Loader2 class="h-3.5 w-3.5 animate-spin text-primary shrink-0" />
       {/if}
     </div>
 
-    <!-- Action Buttons -->
-    <div class="flex items-center gap-1.5">
+    <!-- Subtle Action Buttons -->
+    <div class="flex items-center gap-1">
       {#if variant === 'desktop'}
         <ComponentMatchPopover
           bind:open={swapOpen}
           initialQuery={item.name}
           candidateProductIds={item.candidateProductIds ?? []}
-          triggerLabel={item.productId ? 'Swap Product' : 'Pick Product'}
-          triggerTone={needsBrand ? 'warning' : 'subtle'}
+          triggerLabel={item.productId ? 'Swap' : 'Match'}
+          triggerTone="subtle"
           disabled={saving || researching}
           {isPediatric}
           onselect={handleSelectProduct}
@@ -588,13 +577,13 @@
       {:else}
         <Button
           size="sm"
-          variant={needsBrand ? 'secondary' : 'outline'}
+          variant="ghost"
           disabled={saving || researching}
           onclick={() => onOpenPicker?.(item)}
-          class="h-9"
+          class="h-8 px-2 text-xs"
         >
           <ArrowLeftRight class="h-3.5 w-3.5" />
-          {item.productId ? 'Swap' : 'Catalog'}
+          {item.productId ? 'Swap' : 'Match'}
         </Button>
       {/if}
 
@@ -604,7 +593,7 @@
         onclick={handleRemove}
         aria-label={`Remove ${item.name}`}
         title="Remove ingredient"
-        class={`inline-flex items-center justify-center rounded-lg border border-border bg-surface text-muted hover:border-danger/50 hover:text-danger transition cursor-pointer disabled:opacity-40 ${variant === 'mobile' ? 'h-9 w-9' : 'h-8 w-8'}`}
+        class="inline-flex h-7 w-7 items-center justify-center rounded-lg text-muted hover:bg-danger/10 hover:text-danger transition cursor-pointer disabled:opacity-40"
       >
         {#if removing}
           <Loader2 class="h-3.5 w-3.5 animate-spin" />
@@ -615,18 +604,15 @@
     </div>
   </div>
 
-  <!-- Live Dancing Scout Speech Bubble (Replaces sterile technical log wall!) -->
+  <!-- Live Dancing Scout Speech Bubble -->
   {#if researching}
-    <div
-      class="rounded-2xl border border-xp/45 bg-sidebar-accent/35 p-3 space-y-2.5"
-      aria-live="polite"
-    >
-      <div class="flex items-start justify-between gap-2">
+    <div class="pl-13 space-y-2" aria-live="polite">
+      <div class="flex items-start justify-between gap-2 border-l-2 border-xp pl-3 py-1">
         <NomkinActor
           staff="researcher"
           mood="wiggle"
           thinking={true}
-          size="md"
+          size="sm"
           speech={latestResearchSpeech}
           subtext={`Looking up “${researchQueryLabel}” · ${researchElapsedSec.toFixed(1)}s`}
         />
@@ -634,7 +620,7 @@
           <button
             type="button"
             onclick={cancelResearch}
-            class="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2 py-1 text-[11px] font-medium text-muted hover:border-danger/50 hover:text-danger transition cursor-pointer"
+            class="inline-flex items-center gap-1 rounded-lg bg-surface-raised px-2 py-1 text-[11px] font-medium text-muted hover:text-danger transition cursor-pointer"
           >
             <X class="h-3 w-3" /> Cancel
           </button>
@@ -651,9 +637,9 @@
       </div>
 
       {#if showResearchDetails && researchSteps.length > 0}
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1 border-t border-border/60">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pl-3">
           {#each researchSteps as step (step.id)}
-            <div class="flex items-center gap-1.5 rounded-lg border border-border/60 bg-surface/70 px-2 py-1 text-[10px]">
+            <div class="flex items-center gap-1.5 text-[11px] text-muted">
               {#if step.status === 'running'}
                 <Loader2 class="h-3 w-3 shrink-0 animate-spin text-primary" />
               {:else if step.status === 'done'}
@@ -670,21 +656,16 @@
       {/if}
     </div>
   {:else if needsBrand}
-    <!-- Inline 3-Way Uncertain / Needs-Brand Resolver (Zero Modal Hop!) -->
-    <div class="rounded-xl border border-warning/35 bg-surface/90 p-3 space-y-2.5">
-      <div class="flex items-start justify-between gap-2 text-xs">
-        <div class="flex items-start gap-2 min-w-0">
-          <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
-          <p class="text-fg/95 leading-snug">
-            {#if item.clarifyingQuestion}
-              {item.clarifyingQuestion}
-            {:else if item.ambiguityReason}
-              {item.ambiguityReason}
-            {:else}
-              Homemade or generic? Tap <strong>Looks Good</strong> — or clarify details/brand below to pull a store label.
-            {/if}
-          </p>
-        </div>
+    <!-- Flat Left-Accent Clarification Strip (ZERO nested boxes!) -->
+    <div class="ml-13 border-l-2 border-warning/70 pl-3 py-0.5 space-y-2">
+      <div class="flex items-center justify-between gap-2 text-xs">
+        <p class="text-muted leading-snug">
+          {#if item.clarifyingQuestion}
+            {item.clarifyingQuestion}
+          {:else}
+            Homemade or generic? Tap <strong class="text-fg">Looks Good</strong> — or look up a specific product below.
+          {/if}
+        </p>
         <Button
           type="button"
           size="sm"
@@ -692,26 +673,25 @@
           disabled={saving || researching}
           onclick={handleLooksGoodGeneric}
           class="h-7 shrink-0 px-2.5 text-[11px]"
-          title="Keep as homemade / generic whole food without picking a store brand"
+          title="Confirm without picking a store brand"
         >
           <CheckCircle2 class="h-3 w-3 text-success" /> Looks Good
         </Button>
       </div>
 
-      <!-- Way 1: High-Contrast Quick-Pick Chips -->
       {#if loadingQuick}
         <div class="flex items-center gap-1.5 text-[11px] text-muted">
-          <Loader2 class="h-3 w-3 animate-spin text-primary" /> Checking pantry & catalog matches…
+          <Loader2 class="h-3 w-3 animate-spin text-primary" /> Checking catalog matches…
         </div>
       {:else if quickMatches.length > 0}
-        <div class={`flex gap-1.5 ${variant === 'mobile' ? 'overflow-x-auto pb-1 -mx-0.5 px-0.5' : 'flex-wrap'}`}>
+        <div class={`flex gap-1.5 ${variant === 'mobile' ? 'overflow-x-auto pb-1' : 'flex-wrap'}`}>
           {#each quickMatches as match (match.product.id)}
             {@const p = match.product}
             <button
               type="button"
               disabled={saving || researching}
               onclick={() => handleSelectProduct(p)}
-              class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-border bg-surface-raised px-2.5 py-1.5 text-[11px] font-medium text-fg hover:border-primary hover:bg-hover transition cursor-pointer disabled:opacity-50"
+              class="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-surface-raised px-2.5 py-1 text-[11px] font-medium text-fg hover:bg-hover transition cursor-pointer disabled:opacity-50"
             >
               {#if match.inPantry}
                 <PackageCheck class="h-3 w-3 text-success shrink-0" />
@@ -720,7 +700,7 @@
                 {p.brand ? `${p.brand} ` : ''}{p.name}
               </span>
               {#if !isPediatric}
-                <span class="rounded bg-bg/70 px-1.5 py-0.5 text-[10px] font-semibold text-muted tabular-nums">
+                <span class="text-[10px] font-semibold text-muted tabular-nums">
                   {Math.round(p.calories)} cal
                 </span>
               {/if}
@@ -731,35 +711,34 @@
               type="button"
               disabled={saving || researching}
               onclick={() => onOpenPicker?.(item)}
-              class="inline-flex shrink-0 items-center gap-1 rounded-lg border border-dashed border-primary/50 bg-sidebar-accent/40 px-2.5 py-1.5 text-[11px] font-semibold text-primary cursor-pointer"
+              class="inline-flex shrink-0 items-center gap-1 rounded-lg bg-sidebar-accent/60 px-2.5 py-1 text-[11px] font-semibold text-primary cursor-pointer"
             >
-              <Search class="h-3 w-3" /> Browse Catalog
+              <Search class="h-3 w-3" /> Catalog
             </button>
           {/if}
         </div>
       {/if}
 
-      <!-- Way 2 & 3: Inline Brand/Detail Hint + Research Real Product Button -->
       <form
         onsubmit={(e) => {
           e.preventDefault()
           void handleResearchRealProduct()
         }}
-        class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
+        class="flex items-center gap-2"
       >
         <input
           type="text"
           bind:value={brandHint}
           disabled={researching}
-          placeholder='Optional: specify brand or detail (e.g. "Duke’s Light Mayo")'
-          class={`min-w-0 flex-1 rounded-lg border border-input bg-bg/60 px-3 text-xs text-fg placeholder:text-muted focus:border-primary focus:outline-none ${variant === 'mobile' ? 'h-10' : 'h-9'}`}
+          placeholder='Optional: brand or detail (e.g. "Duke’s Light Mayo")'
+          class={`min-w-0 flex-1 rounded-lg bg-surface-raised/90 px-2.5 text-xs text-fg placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-primary/40 ${variant === 'mobile' ? 'h-9' : 'h-8'}`}
         />
         <Button
           type="submit"
           size="sm"
           variant="primary"
           disabled={researching || saving}
-          class={variant === 'mobile' ? 'h-10 shrink-0' : 'h-9 shrink-0 px-3.5'}
+          class={variant === 'mobile' ? 'h-9 shrink-0' : 'h-8 shrink-0 px-3'}
         >
           <Sparkles class="h-3.5 w-3.5" /> Look Up
         </Button>
@@ -768,9 +747,6 @@
   {/if}
 
   {#if inlineError}
-    <div class="flex items-center gap-1.5 rounded-lg border border-danger/35 bg-danger/10 px-2.5 py-1.5 text-[11px] text-danger">
-      <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
-      <span class="break-words">{inlineError}</span>
-    </div>
+    <p class="pl-13 text-[11px] text-danger break-words">{inlineError}</p>
   {/if}
 </div>

@@ -567,39 +567,40 @@
       {#if isMeal && activeTab === 'ingredients'}
         <!-- Mobile Meal Breakdown Studio -->
         {#if item.rawInputText && item.rawInputText !== item.title}
-          <div class="rounded-xl border border-border bg-surface-raised px-3 py-2 text-xs break-words">
-            <span class="font-semibold text-muted">Capture:</span>
-            <span class="text-fg"> “{item.rawInputText}”</span>
-          </div>
+          <p class="text-[11px] text-muted break-words px-0.5">
+            <span class="font-semibold text-fg/80">You said:</span> “{item.rawInputText}”
+          </p>
         {/if}
 
-        <div class="space-y-2.5">
+        <div class="space-y-3">
           {#if itemRows.length === 0}
-            <div class="rounded-xl border border-dashed border-border bg-surface-raised/60 p-4 text-center text-xs text-muted">
+            <div class="py-6 text-center text-xs text-muted border-t border-border/50">
               No ingredient rows yet — tap <strong>Add Ingredient</strong> below.
             </div>
           {:else}
-            {#each itemRows as row (row.id)}
-              <MealComponentRow
-                logId={item.id}
-                item={row}
-                variant="mobile"
-                isPediatric={shell.isPediatric}
-                {pantryPercentByProductId}
-                onUpdated={handleComponentLogUpdated}
-                onOpenPicker={openSwapPicker}
-              />
-            {/each}
+            <div class="divide-y divide-border/50 border-y border-border/50">
+              {#each itemRows as row (row.id)}
+                <MealComponentRow
+                  logId={item.id}
+                  item={row}
+                  variant="mobile"
+                  isPediatric={shell.isPediatric}
+                  {pantryPercentByProductId}
+                  onUpdated={handleComponentLogUpdated}
+                  onOpenPicker={openSwapPicker}
+                />
+              {/each}
+            </div>
           {/if}
 
-          <Button variant="secondary" class="w-full h-11" onclick={openAddPicker}>
+          <Button variant="secondary" class="w-full h-10" onclick={openAddPicker}>
             <Plus class="h-4 w-4 text-primary" /> Add Ingredient
           </Button>
         </div>
 
         <!-- Sticky Live Macro Bar -->
         {#if liveMealTotals}
-          <div class="sticky bottom-0 z-10 rounded-xl border border-primary/40 bg-surface/95 backdrop-blur-sm p-3 shadow-md space-y-1.5 tabular-nums">
+          <div class="sticky bottom-0 z-10 rounded-xl bg-surface-raised/95 backdrop-blur-sm px-3.5 py-2.5 shadow-md space-y-1 tabular-nums">
             <div class="flex items-center justify-between gap-2">
               <div class="flex items-center gap-2">
                 {#if !shell.isPediatric}

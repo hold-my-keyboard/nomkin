@@ -323,6 +323,9 @@ function formatProductDisplayName(brand: string | null | undefined, name: string
 const CONFECTIONERY_NOISE_RE =
   /\b(?:milky\s+way|cadbury|reese'?s?|snickers|m&m'?s?|hershey'?s?|mars|nestle|chocolate|candy|candies|marshmallow|gumm(?:y|ies)|easter|fudge|caramel|frosting|icing|cookie|cookies|cake|brownie|donut|doughnut|pastry|ice\s+cream|jelly\s+bean|nougat|truffle)\b/i
 
+const SUPPLEMENT_NOISE_RE =
+  /\b(?:protein\s+powder|whey|casein|egg\s*white\s+protein|isolate|collagen|creatine|pre-?workout|mass\s+gainer|bcaa|supplement)\b/i
+
 const USDA_UNREQUESTED_VARIANT_RE =
   /\b(?:dried|powder(?:ed)?|dehydrated|substitute|imitation|yolk\s+only|whites?\s+only|eggnog|eggplant|noodle|pasta|salad\s+dressing|babyfood|infant|formula|fast\s+foods|restaurant|frozen\s+entree|fruit\s+bread|bread,\s*fruit|sweet\s+bread|cinnamon\s+raisin)\b/i
 
@@ -378,6 +381,14 @@ function scoreProductNameMatch(
   if (
     !CONFECTIONERY_NOISE_RE.test(fullQueryText) &&
     CONFECTIONERY_NOISE_RE.test(`${prod.brand ?? ''} ${prod.name} ${prod.category ?? ''}`)
+  ) {
+    return 0
+  }
+
+  // Hard reject protein powders / supplements unless the user actually asked for a powder/shake/supplement!
+  if (
+    (prod.productKind === 'supplement' || SUPPLEMENT_NOISE_RE.test(`${prod.brand ?? ''} ${prod.name}`)) &&
+    !/\b(?:powder|whey|casein|shake|supplement|scoop|isolate|collagen|creatine|bar)\b/i.test(fullQueryText)
   ) {
     return 0
   }
@@ -741,25 +752,29 @@ export function createLogSolidifier(params: {
       }
     }
 
-    const wantedEffort = resolvedOverrides.effort ?? 'low'
+    // Prefer fastest non-truncating effort for structured Stage A JSON decomposition
+    const fastestEffort: AgentEffort = resolved.supportedEfforts.includes('off')
+      ? 'off'
+      : resolved.supportedEfforts.includes('minimal')
+        ? 'minimal'
+        : 'low'
+    const wantedEffort = resolvedOverrides.effort ?? fastestEffort
     const clampedEffort = clampEffort(resolved.supportedEfforts, wantedEffort)
 
     const systemPrompt = [
       'You are the Stage A Meal Capture Decomposer for Nomkin.',
-      'Return ONLY a single valid JSON object matching LogDecompositionPlanSchema (no prose outside JSON).',
+      'Return ONLY a single valid JSON object matching LogDecompositionPlanSchema (no markdown prose outside JSON).',
       '',
       'CRITICAL DECOMPOSITION RULES:',
-      '1. NEVER invent homemade or assembled Product Cards. Homemade dishes & composed meals (e.g., "homemade chicken salad with light mayonnaise on 2 slices bread", "tuna egg salad sandwich", "homemade beef chili") MUST be ONE entry with entryKind="meal", a clean recipe-ready title (e.g., "Homemade Chicken Salad Sandwich"), and REAL atomic ingredients in components[] (e.g., cooked chicken breast 4 oz, light mayonnaise 1.5 tbsp, celery 0.25 cup, wheat bread 2 slices).',
-      '   - NEVER leave a whole phrase like "with homemade chicken salad with light mayo" as a single component! ALWAYS break homemade dishes into their actual ingredients with realistic portions AND USDA-grounded estimatedMacros.',
-      '2. SEPARATE standalone drinks and sides (e.g., "one can of pepsi (160 calories)", soda, coffee, chips alongside a homemade sandwich) into SEPARATE entries with entryKind="product", isStandaloneSideOrDrink=true, mealSlotHint="drink" (for beverages).',
-      '3. RESTAURANT COMBOS (e.g., "Big Mac meal with medium fries and Diet Coke", Chick-fil-A combo, Chipotle bowl + chips) MUST be separate atomic entries with entryKind="product" and productKind="restaurant_menu" (NOT decomposed into homemade bun + beef patty + lettuce!).',
-      '4. EXISTING RECIPES: If the user refers to one of the household/global recipes below (e.g. "Ryan\'s Tuna Fish Sandwich #1 with double tuna and no bread"), set classification="existing_recipe_match", populate recipeMatch={ recipeId, title, confidence, modifications: [{ action: "add"|"remove"|"scale"|"substitute", ingredientName, factor?, replacementName?, note? }] }.',
-      '5. USER-DECLARED NUMBERS (IRONCLAD LOCKS): Preserve exact user numbers in userConstraints[] on the exact component or entry they apply to:',
-      '   - "two pieces of wheat bread 100 calories each" -> bread component gets quantity=2, unit="slice", userConstraints=[{ field:"calories", mode:"per_unit", value:100, unit:"kcal", rawFragment:"100 calories each", source:"utterance" }].',
-      '   - "one can of pepsi (160 calories)" -> Pepsi entry & component get userConstraints=[{ field:"calories", mode:"total", value:160, unit:"kcal", rawFragment:"(160 calories)", source:"utterance" }].',
-      '6. NO STUPID BRAND NAGGING: Whole foods (chicken, eggs, beef, pork, turkey, fish, veggies, fruit, rice, oats, butter, oil), homemade ingredients, basic condiments (light mayo, mayonnaise, mustard, ketchup), and any item where the user ALREADY stated calories MUST have isAmbiguous=false and clarifyingQuestion=null! Chicken is just chicken — NEVER ask what brand of chicken or homemade salad the user used.',
-      '   - ONLY set isAmbiguous=true if an item is genuinely opaque and impossible to estimate (e.g., "mystery protein bar" with no brand and no calories).',
-      '7. ALWAYS include realistic USDA-grounded "estimatedMacros": { "calories", "proteinG", "carbsG", "fatG", "fiberG" } for the logged quantity on EVERY component so nutrition is accurate immediately.',
+      '1. NEVER create fake ingredients from macro specs or portion adjectives! If the user says `8": tortilla 10 g protein, 110 calories, 8g fiber, with home made chicken salad with light mayonaise (dukes), heavy full filled 10" tortilla`, those numbers (`10g protein`, `110 calories`, `8g fiber`) belong in `userConstraints[]` on the ONE Tortilla component — NEVER create components named "calories", "fiber", "protein", or a duplicate second tortilla!',
+      '2. NEVER invent homemade or assembled Product Cards. Homemade dishes & composed meals (e.g., "homemade chicken salad with light mayonnaise (dukes) in a heavy full-filled tortilla") MUST be ONE entry with entryKind="meal", a clean recipe-ready title (e.g., "Homemade Chicken Salad Wrap"), and REAL atomic ingredients in components[] (e.g., High-Fiber Tortilla 1 wrap with locked 110 kcal/10g P/8g Fib, Cooked Chicken Breast 5 oz, Duke\'s Light Mayonnaise 2 tbsp). Use portion cues like "heavy full filled" to size the filling generously!',
+      '3. PARENTHETICAL BRANDS & CLEAN NAMES: Extract parenthetical brands like `(dukes)` into `brandHint: "Duke\'s"` and keep `name` clean (e.g. `"High-Fiber Tortilla"`, `"Cooked Chicken Breast"`, `"Light Mayonnaise"` — NEVER put `"10 g protein"` or `"with "` inside `name`!).',
+      '4. SEPARATE standalone drinks and sides (e.g., "one can of pepsi (160 calories)", soda, coffee, chips alongside a meal) into SEPARATE entries with entryKind="product", isStandaloneSideOrDrink=true, mealSlotHint="drink" (for beverages).',
+      '5. RESTAURANT COMBOS (e.g., "Big Mac meal with medium fries and Diet Coke") MUST be separate atomic entries with entryKind="product" and productKind="restaurant_menu".',
+      '6. EXISTING RECIPES: If the user refers to one of the household/global recipes below, set classification="existing_recipe_match", populate recipeMatch={ recipeId, title, confidence, modifications: [...] }.',
+      '7. USER-DECLARED NUMBERS (IRONCLAD LOCKS): Preserve exact user numbers in userConstraints[] on the exact component or entry they apply to.',
+      '8. NO STUPID BRAND NAGGING: Whole foods (chicken, eggs, beef, pork, turkey, fish, veggies, fruit, rice, oats, butter, oil), homemade ingredients, basic condiments (light mayo, mayonnaise, mustard), and any item where the user ALREADY stated calories/macros MUST have isAmbiguous=false and clarifyingQuestion=null!',
+      '9. ALWAYS include realistic USDA-grounded "estimatedMacros": { "calories", "proteinG", "carbsG", "fatG", "fiberG" } for the logged quantity on EVERY component.',
       '',
       'JSON shape:',
       '{',
@@ -816,13 +831,13 @@ export function createLogSolidifier(params: {
       sessionId: `solidify-stage-a-${log.id}`,
       reasoning: effortToThinkingLevel(clampedEffort),
       temperature: resolvedOverrides.temperature ?? 0.1,
-      maxTokens: resolvedOverrides.maxTokens ?? 1800,
+      maxTokens: resolvedOverrides.maxTokens ?? 4096,
     }
 
     try {
       let assistantMsg = await withTimeout(
         providers.models.completeSimple(resolved.piModel, { systemPrompt, messages }, streamOpts),
-        25_000,
+        45_000,
         'STAGE_A',
       )
 
@@ -1997,9 +2012,17 @@ export function createLogSolidifier(params: {
       if (await canceled()) return await canceledResult()
 
       // SPECIAL CASE: Re-researching an already-split `meal` log WITHOUT `forceReset`:
-      // ONLY re-research unlocked/unresolved `food_log_items` (NEVER re-splitting sibling drinks!)
+      // If existing items look broken (macro-only names like "calories"/"fiber" or "with ..." unsplit clauses),
+      // force a full fresh Stage A+B+C re-decomposition from `rawText`!
       const existingItems = await loadLogItems(logId)
-      if (!options?.forceReset && log.entryKind === 'meal' && existingItems.length > 0) {
+      const hasCorruptedHeuristicItems = existingItems.some((it) => {
+        const n = it.name.trim().toLowerCase()
+        return (
+          /^(?:calories|kcal|fiber|protein|carbs?|fat|sugar|sodium)$/.test(n) ||
+          /^with\s+/.test(n)
+        )
+      })
+      if (!options?.forceReset && !hasCorruptedHeuristicItems && log.entryKind === 'meal' && existingItems.length > 0) {
         const unresolvedIndices = existingItems
           .map((item, idx) => ({ item, idx }))
           .filter(({ item }) => !item.productId || item.enrichmentStatus !== 'verified' || item.isAmbiguous)
@@ -2184,9 +2207,13 @@ export function createLogSolidifier(params: {
       )
 
       await step(
-        `Decomposed into ${plan.entries.length} ${plan.entries.length === 1 ? 'entry' : 'entries'} (${totalItemsToResolve} ${totalItemsToResolve === 1 ? 'item' : 'items'})`,
+        stageA.usedAgent
+          ? `AI broke down into ${plan.entries.length} ${plan.entries.length === 1 ? 'entry' : 'entries'} (${totalItemsToResolve} ${totalItemsToResolve === 1 ? 'item' : 'items'})`
+          : `Split into ${plan.entries.length} ${plan.entries.length === 1 ? 'entry' : 'entries'} (${totalItemsToResolve} ${totalItemsToResolve === 1 ? 'item' : 'items'})`,
         22,
-        plan.entries.map((e) => e.title).join(' + ').slice(0, 200),
+        stageA.agentError
+          ? `AI fallback (${stageA.agentError.slice(0, 100)}) · ${plan.entries.map((e) => e.title).join(' + ').slice(0, 120)}`
+          : plan.entries.map((e) => e.title).join(' + ').slice(0, 200),
       )
       if (await canceled()) return await canceledResult()
 

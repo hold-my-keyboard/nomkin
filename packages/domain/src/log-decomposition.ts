@@ -575,8 +575,52 @@ export function normalizeCommonFoodTypos(input: string): string {
 export function cleanClausePrefix(input: string): string {
   return normalizeCommonFoodTypos(input)
     .replace(/^(?:and|with|plus|on|in|some|my|a\s+side\s+of|side\s+of|made\s+with)\s+/i, '')
+    // Strip stray dimension/size prefixes like `8": `, `10" `, `12-inch `
+    .replace(/^\d+(?:\.\d+)?\s*(?:"|''|in(?:ch(?:es)?)?)?\s*[:\-–—]?\s*/i, (m, offset, str) => {
+      // Only strip if it actually had quotes, inches, or colon (preserve real counts like "2 slices")
+      return /["':\-–—]|in(?:ch)?/i.test(m) ? '' : m
+    })
+    .replace(/[.!?]+$/g, '')
     .replace(/\s+/g, ' ')
     .trim()
+}
+
+const PURE_MACRO_NAME_RE =
+  /^(?:k?cal(?:ories?)?|cals?|protein|net\s+carbs?|carbs?|carbohydrates?|fat|saturated\s+fat|fiber|fibre|sugar|sugars|added\s+sugar|sodium|cholesterol|grams?|g|mg|oz)$/i
+
+const WRAPPER_FOOD_RE = /\b(tortilla|wrap|pita|flatbread|bread|bun|roll|bagel|lavash)\b/i
+const GENEROUS_PORTION_RE = /\b(?:heavy|full\s*filled|fully\s*filled|stuffed|loaded|packed|generous|heaping|thick|large|big|extra\s+full)\b/i
+
+function extractParentheticalBrand(text: string): { brandHint: string | null; cleaned: string } {
+  let brandHint: string | null = null
+  const cleaned = text.replace(/\(([^()]{2,36})\)/g, (full, inner: string) => {
+    const trimmed = inner.trim()
+    // Ignore numeric/macro parentheticals like "(160 calories)" or "(100g)"
+    if (/\d/.test(trimmed) || /\b(?:cal|kcal|protein|carb|fat|fiber|gram|oz|tbsp|tsp)\b/i.test(trimmed)) {
+      return full
+    }
+    const lower = trimmed.toLowerCase()
+    if (!brandHint && /^[a-z][a-z0-9'’&\s.-]{1,32}$/i.test(trimmed)) {
+      brandHint = lower === 'dukes' || lower === "duke's" ? "Duke's" : toTitleCase(trimmed)
+      return ' '
+    }
+    return full
+  })
+  return { brandHint, cleaned: cleaned.replace(/\s+/g, ' ').trim() }
+}
+
+function isPureMacroSegment(seg: string): { isPureMacro: boolean; constraints: UserDeclaredConstraint[] } {
+  const constraints = extractUserStatedConstraints(seg)
+  if (constraints.length === 0) return { isPureMacro: false, constraints }
+  const stripped = stripConstraintFragments(seg, constraints)
+    .replace(/[\d.,:;"'()\-–—/]+/g, ' ')
+    .replace(/\b(?:of|with|and|about|approx|approximately|around|total|each|per)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return {
+    isPureMacro: stripped.length === 0 || PURE_MACRO_NAME_RE.test(stripped),
+    constraints,
+  }
 }
 
 const HOMEMADE_SALAD_RE = /\b(?:homemade\s+)?(chicken|tuna|egg)\s+salad\b/i
@@ -584,7 +628,8 @@ const LIGHT_MAYO_MODIFIER_RE =
   /\b(light|lite|low[- ]?fat|reduced[- ]?fat|regular|real|duke'?s?|hellmann'?s?)?\s*(?:mayo|mayonnaise)\b/i
 
 function maybeExpandHomemadeCompositeClause(clause: string): DecomposedComponent[] | null {
-  const cleaned = cleanClausePrefix(clause)
+  const { brandHint: parenBrand, cleaned: withoutParen } = extractParentheticalBrand(clause)
+  const cleaned = cleanClausePrefix(withoutParen)
   const saladMatch = cleaned.match(HOMEMADE_SALAD_RE)
   if (!saladMatch) return null
   const isHomemadeOrModified = /\bhomemade\b/i.test(cleaned) || /\b(?:with|using|made\s+with)\b/i.test(cleaned)
@@ -639,10 +684,14 @@ function maybeExpandHomemadeCompositeClause(clause: string): DecomposedComponent
           }
 
   const isLightMayo = /\b(?:light|lite|low[- ]?fat|reduced[- ]?fat)\b/i.test(mayoLabel)
+  const mayoBrandHint =
+    parenBrand ??
+    (/\bduke'?s?\b/i.test(cleaned) ? "Duke's" : /\bhellmann'?s?\b/i.test(cleaned) ? "Hellmann's" : null)
   const mayoComp: DecomposedComponent = {
     name: mayoLabel,
     canonicalKey: isLightMayo ? 'light_mayonnaise' : 'mayonnaise',
-    rawText: mayoLabel,
+    rawText: mayoBrandHint ? `${mayoBrandHint} ${mayoLabel}` : mayoLabel,
+    brandHint: mayoBrandHint,
     quantity: 1.5,
     unit: 'tbsp',
     grams: 22,
@@ -658,9 +707,14 @@ function maybeExpandHomemadeCompositeClause(clause: string): DecomposedComponent
 }
 
 function buildComponentFromClause(clause: string, productKind?: ProductKind): DecomposedComponent {
-  const cleanedClause = cleanClausePrefix(clause)
+  const { brandHint, cleaned: noParen } = extractParentheticalBrand(clause)
+  const cleanedClause = cleanClausePrefix(noParen)
   const constraints = extractUserStatedConstraints(cleanedClause)
   const stripped = stripConstraintFragments(cleanedClause, constraints)
+    .replace(/\b\d+(?:\.\d+)?\s*(?:"|''|in(?:ch(?:es)?)?)\b/gi, ' ')
+    .replace(/[:;,]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
   const parsed = parseTypedIngredientLine(stripped || cleanedClause)
 
   const qty = parsed.quantity ?? 1
@@ -674,6 +728,7 @@ function buildComponentFromClause(clause: string, productKind?: ProductKind): De
     quantity: qty > 0 ? qty : 1,
     unit,
     grams: parsed.grams,
+    ...(brandHint ? { brandHint } : {}),
     productKind,
     userConstraints: constraints,
   }
@@ -782,6 +837,49 @@ export function heuristicDecomposeCapture(rawText: string): LogDecompositionPlan
   const standaloneEntries: DecomposedEntry[] = []
 
   for (const seg of majorSegments) {
+    // 2a. NEVER create fake ingredients named "calories", "fiber", "protein" from comma-separated macro specs!
+    // Attach them directly to the immediately preceding component instead!
+    const macroCheck = isPureMacroSegment(seg)
+    if (macroCheck.isPureMacro) {
+      const targetComp =
+        mealComponents[mealComponents.length - 1] ??
+        standaloneEntries[standaloneEntries.length - 1]?.components[0]
+      if (targetComp) {
+        const existingFields = new Set(targetComp.userConstraints.map((c) => c.field))
+        for (const c of macroCheck.constraints) {
+          if (!existingFields.has(c.field)) {
+            targetComp.userConstraints.push(c)
+            existingFields.add(c.field)
+          }
+        }
+      }
+      continue
+    }
+
+    // 2b. Descriptive portion/wrapper note referencing an already-added wrapper (e.g. "heavy full filled 10\" tortilla")
+    // should NOT create a duplicate second tortilla — scale the filling generously instead!
+    const segWrapMatch = seg.match(WRAPPER_FOOD_RE)
+    if (
+      segWrapMatch &&
+      GENEROUS_PORTION_RE.test(seg) &&
+      mealComponents.some((c) => WRAPPER_FOOD_RE.test(c.name))
+    ) {
+      for (const comp of mealComponents) {
+        if (!WRAPPER_FOOD_RE.test(comp.name) && comp.estimatedMacros) {
+          comp.quantity = Math.round(comp.quantity * 1.35 * 10) / 10
+          if (comp.grams) comp.grams = Math.round(comp.grams * 1.35)
+          comp.estimatedMacros = {
+            ...comp.estimatedMacros,
+            calories: Math.round(comp.estimatedMacros.calories * 1.35),
+            proteinG: Math.round(comp.estimatedMacros.proteinG * 1.35 * 10) / 10,
+            carbsG: Math.round(comp.estimatedMacros.carbsG * 1.35 * 10) / 10,
+            fatG: Math.round(comp.estimatedMacros.fatG * 1.35 * 10) / 10,
+          }
+        }
+      }
+      continue
+    }
+
     // Check if segment itself is a standalone drink/beverage clause (and we have multiple segments or explicit beverage)
     const hasInnerPlusOrOn = /\s+\+\s+|\s+on\s+(?:a|an|one|two|three|four|\d+)\s+/i.test(seg)
     if (!hasInnerPlusOrOn && majorSegments.length > 1 && STANDALONE_DRINK_RE.test(seg)) {
@@ -815,6 +913,7 @@ export function heuristicDecomposeCapture(rawText: string): LogDecompositionPlan
       .filter(Boolean)
 
     for (const part of innerParts) {
+      if (isPureMacroSegment(part).isPureMacro) continue
       // Check if an inner split part is a standalone drink like "a can of pepsi"
       const isExplicitDrinkUnit =
         STANDALONE_DRINK_RE.test(part) &&
@@ -836,7 +935,10 @@ export function heuristicDecomposeCapture(rawText: string): LogDecompositionPlan
         if (expanded) {
           mealComponents.push(...expanded)
         } else {
-          mealComponents.push(buildComponentFromClause(part))
+          const built = buildComponentFromClause(part)
+          if (!PURE_MACRO_NAME_RE.test(built.name)) {
+            mealComponents.push(built)
+          }
         }
       }
     }
@@ -1023,8 +1125,11 @@ export function reconcileComponentMacros(
     (k) => locks[k] !== undefined,
   )
 
+  const hasOfficialLabelValues =
+    official.calories > 0 || official.proteinG > 0 || official.carbsG > 0 || official.fatG > 0
   const deltaCalories = effectiveMacros.calories - official.calories
   const hasMaterialDifference =
+    hasOfficialLabelValues &&
     userLockedFields.length > 0 &&
     (Math.abs(deltaCalories) >= 5 ||
       Math.abs(effectiveMacros.proteinG - official.proteinG) >= 2 ||

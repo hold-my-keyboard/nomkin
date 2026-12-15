@@ -27,6 +27,40 @@ describe('Smart homemade meal decomposition & crew helpers', () => {
     expect(chicken?.estimatedMacros?.calories).toBeGreaterThan(100)
   })
 
+  test('heuristicDecomposeCapture handles messy comma-separated tortilla macro specs + homemade chicken salad (dukes) + heavy wrap cue', () => {
+    const raw =
+      '8": tortilla 10 g protein, 110 calories, 8g fiber, with home made chicken salad with light mayonaise (dukes), heavy full filled 10" tortilla.'
+    const plan = heuristicDecomposeCapture(raw)
+    expect(plan.entries).toHaveLength(1)
+    expect(plan.entries[0]?.entryKind).toBe('meal')
+
+    const comps = plan.entries[0]!.components
+    const names = comps.map((c) => c.name.toLowerCase())
+
+    // NEVER create fake ingredients named "calories" or "fiber", and NEVER duplicate the tortilla!
+    expect(names).not.toContain('calories')
+    expect(names).not.toContain('fiber')
+    expect(names).not.toContain('protein')
+    expect(names.filter((n) => n.includes('tortilla'))).toHaveLength(1)
+
+    // All 3 macro locks (10g protein, 110 kcal, 8g fiber) attached cleanly to the ONE tortilla!
+    const tortilla = comps.find((c) => c.name.toLowerCase().includes('tortilla'))!
+    expect(tortilla).toBeTruthy()
+    const lockFields = tortilla.userConstraints.map((c) => `${c.field}:${c.value}`)
+    expect(lockFields).toEqual(expect.arrayContaining(['proteinG:10', 'calories:110', 'fiberG:8']))
+
+    // Chicken + Duke's light mayo extracted cleanly with generous ("heavy full filled") portion scaling!
+    const chicken = comps.find((c) => c.name.toLowerCase().includes('chicken'))!
+    expect(chicken).toBeTruthy()
+    expect(chicken.isAmbiguous).toBe(false)
+    expect(chicken.quantity).toBeGreaterThan(4)
+
+    const mayo = comps.find((c) => c.name.toLowerCase().includes('mayonnaise'))!
+    expect(mayo).toBeTruthy()
+    expect(mayo.brandHint).toBe("Duke's")
+    expect(mayo.isAmbiguous).toBe(false)
+  })
+
   test('normalizeStageAPlanJson coerces common LLM quirks so valid AI plans never fall back silently', () => {
     const quirkyAiOutput = {
       entries: [
