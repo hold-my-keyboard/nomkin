@@ -503,7 +503,7 @@
             <strong>Legacy combined entry</strong> — logged before automatic ingredient breakdown.
           </p>
           <Button size="sm" variant="secondary" disabled={busy} onclick={() => handleReResearch(true)}>
-            <Sparkles class="h-3.5 w-3.5 text-primary" /> Decompose / Re-research
+            <Sparkles class="h-3.5 w-3.5 text-primary" /> Re-research
           </Button>
         </div>
       {/if}

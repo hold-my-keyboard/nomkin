@@ -2207,12 +2207,10 @@ export function createLogSolidifier(params: {
       )
 
       await step(
-        stageA.usedAgent
-          ? `AI broke down into ${plan.entries.length} ${plan.entries.length === 1 ? 'entry' : 'entries'} (${totalItemsToResolve} ${totalItemsToResolve === 1 ? 'item' : 'items'})`
-          : `Split into ${plan.entries.length} ${plan.entries.length === 1 ? 'entry' : 'entries'} (${totalItemsToResolve} ${totalItemsToResolve === 1 ? 'item' : 'items'})`,
+        `Broke down into ${plan.entries.length} ${plan.entries.length === 1 ? 'entry' : 'entries'} (${totalItemsToResolve} ${totalItemsToResolve === 1 ? 'item' : 'items'})`,
         22,
         stageA.agentError
-          ? `AI fallback (${stageA.agentError.slice(0, 100)}) · ${plan.entries.map((e) => e.title).join(' + ').slice(0, 120)}`
+          ? `Fallback (${stageA.agentError.slice(0, 100)}) · ${plan.entries.map((e) => e.title).join(' + ').slice(0, 120)}`
           : plan.entries.map((e) => e.title).join(' + ').slice(0, 200),
       )
       if (await canceled()) return await canceledResult()
@@ -2352,7 +2350,7 @@ export function createLogSolidifier(params: {
           const allVerified = comps.every((c) => c.enrichmentStatus === 'verified' && !c.isAmbiguous)
           const verifiedCount = comps.filter((c) => c.enrichmentStatus === 'verified').length
           const note = allVerified
-            ? `Decomposed into ${comps.length} verified atomic ingredients (${rollup.effectiveMacros.calories} kcal).`
+            ? `Matched ${comps.length} ingredients (${rollup.effectiveMacros.calories} kcal).`
             : `Matched ${verifiedCount}/${comps.length} ingredients — review uncertain items to confirm.`
 
           return {
@@ -2440,7 +2438,7 @@ export function createLogSolidifier(params: {
       })
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
-      await setLogStatus(logId, 'needs_confirm', `Solidification error: ${msg.slice(0, 180)}`)
+      await setLogStatus(logId, 'needs_confirm', `Could not finish lookup: ${msg.slice(0, 180)}`)
       return await finishJob({
         ok: false,
         logId,

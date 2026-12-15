@@ -87,8 +87,8 @@ export const NOMKIN_STAFF: Record<NomkinStaffId, NomkinStaffMember> = {
     bubbleAccent: 'border-primary/50',
     quips: [
       'Thinking through your question…',
-      'Checking your day so nothing duplicates!',
-      'Got your back — let me look!',
+      'Checking your day…',
+      'On it — let me take a look!',
     ],
   },
 }
@@ -244,7 +244,7 @@ export function routeIdleTips(pathname: string): readonly string[] {
   }
   if (pathname.startsWith('/chat')) {
     return [
-      'Tell me what you ate with a photo — I’ll check your timeline so nothing duplicates!',
+      'Tell me what you ate or drop in a photo and I’ll log it for you!',
     ]
   }
   return [
@@ -258,7 +258,7 @@ export function friendlyToolSpeech(toolName: string | null | undefined, detail?:
   const cleanDetail = (detail ?? '').trim()
   const name = (toolName ?? '').toLowerCase()
   if (name === 'get_day_food_logs' || name === 'check_day_food_logs') {
-    return 'Checking your food timeline so we don’t double-log anything…'
+    return 'Checking your timeline…'
   }
   if (name === 'log_meal_capture' || name === 'log_food') {
     return cleanDetail ? `Logging ${cleanDetail} onto your timeline!` : 'Plating your meal onto your timeline!'

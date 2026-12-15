@@ -54,14 +54,14 @@
     {
       id: 'kitchen-chat',
       name: 'Pip',
-      blurb: 'Smart kitchen buddy — chat naturally, attach label photos, log meals & prevent duplicates.',
+      blurb: 'Your kitchen buddy — chat naturally, share photos, or log meals.',
       staffId: 'chat' as const,
       icon: ChefHat,
       starters: [
-        'Around 10 am I had tuna with 2 eggs and 1 tbsp mayo on 2 slices of 100 cal bread',
-        'What have I logged so far today and how much protein do I have left?',
+        'Log my breakfast: 2 scrambled eggs, toast, and black coffee at 8am',
+        'How are my calories and protein looking so far today?',
         'Suggest a high-protein meal I can build from verified products',
-        'Find a lower-calorie alternative for my coffee creamer',
+        'Find a lower-calorie alternative for coffee creamer',
       ],
     },
     {
@@ -629,7 +629,7 @@
       }
 
       if (streamError) throw new Error(streamError)
-      if (!finalTurn) throw new Error('No response returned from Kitchen AI.')
+      if (!finalTurn) throw new Error('No response returned from chat.')
 
       const turn = finalTurn as {
         ok?: boolean
@@ -833,7 +833,7 @@
         <div class="flex h-7 w-7 items-center justify-center rounded-lg bg-primary text-primary-fg">
           <Sparkles class="h-3.5 w-3.5" />
         </div>
-        <span class="text-sm font-bold text-fg">Kitchen AI</span>
+        <span class="text-sm font-bold text-fg">Kitchen Chat</span>
       </div>
       <Button size="sm" variant="secondary" onclick={() => startNewChat()} title="Start a new chat">
         <MessageSquarePlus class="h-3.5 w-3.5" /> New
@@ -961,7 +961,7 @@
             </h2>
             <p class="mt-1 max-w-md text-sm text-muted">{assistant.blurb}</p>
             <p class="mt-1.5 text-[11px] text-muted">
-              Tip: Attach bread bags or nutrition labels with the camera button, or tell me what you ate and when!
+              Snap a meal or nutrition label with the camera button, or just say what you ate.
             </p>
             {#if !appState.chatReady && appState.user && !appState.loadingCapabilities}
               <a

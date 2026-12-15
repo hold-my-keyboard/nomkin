@@ -149,8 +149,8 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
         agentsOffline: Boolean(agentRes.offline),
         agentResult: agentRes.data ?? null,
         note: agentRes.ok
-          ? 'Solidification queued in background worker.'
-          : (agentRes.error ?? 'Log marked as queued; will solidify once agents worker is running.'),
+          ? 'Queued — Miso is on it.'
+          : (agentRes.error ?? 'Queued — waiting for worker.'),
       },
       202,
     )

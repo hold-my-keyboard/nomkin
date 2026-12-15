@@ -364,7 +364,7 @@
       </span>
       <span class="min-w-0">
         <span class="block text-xs font-bold text-fg group-hover:text-primary transition">Product Catalog</span>
-        <span class="block text-[11px] text-muted truncate">Verified product cards &amp; AI finder</span>
+        <span class="block text-[11px] text-muted truncate">Verified product cards &amp; nutrition</span>
       </span>
     </a>
 

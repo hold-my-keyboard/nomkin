@@ -75,7 +75,7 @@
     { href: '/pantry', label: 'Pantry', icon: Refrigerator },
     { href: '/meals', label: 'Meals & Cookbook', icon: ChefHat },
     { href: '/stores', label: 'Stores & Groceries', icon: Store },
-    { href: '/chat', label: 'Kitchen AI', icon: Sparkles },
+    { href: '/chat', label: 'Kitchen Chat', icon: Sparkles },
   ]
 
   const currentPath = $derived(page.url.pathname)

@@ -213,7 +213,7 @@
           onresearch(term)
         }}
       >
-        <Sparkles class="h-3.5 w-3.5 text-primary" /> Research with AI
+        <Sparkles class="h-3.5 w-3.5 text-primary" /> Look up product
       </Button>
     </div>
   {/if}

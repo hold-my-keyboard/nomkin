@@ -497,7 +497,7 @@
         variant="ghost"
         disabled={reResearching || log.enrichmentStatus === 'researching'}
         onclick={handleReResearchMeal}
-        title="Re-analyze your original capture from scratch with AI"
+        title="Re-run meal breakdown from your original note"
       >
         {#if reResearching || log.enrichmentStatus === 'researching'}
           <Loader2 class="h-3.5 w-3.5 animate-spin" />

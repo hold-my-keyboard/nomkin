@@ -651,10 +651,10 @@
           <button
             type="button"
             onclick={onOpenQueue}
-            class="mt-1.5 text-[10px] font-bold text-primary hover:underline cursor-pointer"
-          >
-            +{activeJobs.length - 2} more running · Open Queue
-          </button>
+              class="mt-1.5 text-[10px] font-bold text-primary hover:underline cursor-pointer"
+            >
+              +{activeJobs.length - 2} more running · Open Activity
+            </button>
         {/if}
       </div>
 
@@ -805,7 +805,7 @@
                   }}
                   class="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-surface-raised px-2 text-[11px] font-semibold text-fg hover:bg-hover cursor-pointer"
                 >
-                  <ListChecks class="h-3 w-3" /> Jobs
+                  <ListChecks class="h-3 w-3" /> Activity
                 </button>
               {/if}
               <button

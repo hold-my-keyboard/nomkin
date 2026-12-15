@@ -76,7 +76,7 @@
       lastCompletedJob = job
       appState.pushToast(`${job.currentStep ?? 'Done'} — ${job.title}`, 'success', 5000)
     } else if (job.status === 'failed') {
-      appState.pushToast(`AI job failed: ${job.title}`, 'warning', 6000)
+      appState.pushToast(`Task failed: ${humanizeJobTitle(job.title)}`, 'warning', 6000)
     }
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('mealplan:job-finished', { detail: job }))
@@ -243,8 +243,8 @@
   <button
     type="button"
     onclick={() => (open = true)}
-    aria-label={counts.active > 0 ? `${counts.active} AI jobs running — open job queue` : 'Open AI job queue'}
-    title="AI Job Queue"
+    aria-label={counts.active > 0 ? `${counts.active} tasks running — open activity` : 'Open activity'}
+    title="Activity"
     class={`relative inline-flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 ${
       counts.active > 0
         ? 'border-primary/40 bg-sidebar-accent text-sidebar-accent-fg shadow-xs'
@@ -253,10 +253,10 @@
   >
     {#if counts.active > 0}
       <Loader2 class="h-3.5 w-3.5 animate-spin text-primary" />
-      <span class="tabular-nums">{counts.active}<span class={compact ? 'sr-only' : ''}> AI {counts.active === 1 ? 'Job' : 'Jobs'}</span></span>
+      <span class="tabular-nums">{counts.active}<span class={compact ? 'sr-only' : ''}> {counts.active === 1 ? 'Task' : 'Tasks'}</span></span>
     {:else}
       <CheckCircle2 class="h-3.5 w-3.5 text-success" />
-      <span class={compact ? 'sr-only' : 'hidden sm:inline'}>AI Jobs</span>
+      <span class={compact ? 'sr-only' : 'hidden sm:inline'}>Activity</span>
     {/if}
     {#if unseenFailures > 0}
       <span class="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-surface bg-danger" aria-hidden="true"></span>
@@ -266,8 +266,8 @@
   <Sheet
     bind:open
     side="right"
-    title="AI Job Queue"
-    description="Research, scans and plans your Kitchen AI is working on in the background."
+    title="Activity"
+    description="Lookups, photo scans, and meal plans running in the background."
     class="sm:w-[26rem]"
   >
     {#snippet headerExtra()}
