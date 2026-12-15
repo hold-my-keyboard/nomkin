@@ -228,6 +228,7 @@ export class MobileShellStore {
   enqueueOfflineCapture(input: {
     memberId: string
     logDate: string
+    loggedAt?: string
     mealSlot: MealSlot
     text: string
     captureMethod: CaptureMethod
@@ -240,7 +241,7 @@ export class MobileShellStore {
       title: input.text.trim(),
       rawInputText: input.text.trim(),
       captureMethod: input.captureMethod,
-      createdAt: new Date().toISOString(),
+      createdAt: input.loggedAt ?? new Date().toISOString(),
       attempts: 0,
     }
     this.offlineQueue = [item, ...this.offlineQueue]
@@ -264,6 +265,7 @@ export class MobileShellStore {
       const res = await createFoodLog({
         memberId: targetMemberId,
         logDate: item.logDate,
+        loggedAt: item.createdAt,
         mealSlot: item.mealSlot,
         title: item.title,
         rawInputText: item.rawInputText,

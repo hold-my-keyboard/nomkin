@@ -167,6 +167,7 @@ export interface PatchFoodLogItemPayload {
 export interface PatchFoodLogDirtyPayload {
   memberId?: string
   logDate?: string
+  loggedAt?: string
   mealSlot?: MealSlot
   productId?: string | null
   title?: string
@@ -197,7 +198,8 @@ export interface PatchFoodLogDirtyPayload {
 export interface CreateMealOrProductLogPayload {
   memberId?: string | null
   logDate: string
-  mealSlot: MealSlot
+  loggedAt?: string
+  mealSlot?: MealSlot
   productId?: string | null
   recipeId?: string | null
   captureGroupId?: string | null

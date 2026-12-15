@@ -1277,7 +1277,8 @@ export const api = {
   createLog(body: {
     memberId?: string | null
     logDate: string
-    mealSlot: MealSlot
+    loggedAt?: string
+    mealSlot?: MealSlot
     productId?: string | null
     recipeId?: string | null
     title: string

@@ -1,11 +1,12 @@
 <script lang="ts">
   import { parseTypedIngredientLine } from '@meal-plan/domain'
-  import { Badge, Button, Select, type SelectOption } from '@meal-plan/ui'
+  import { Badge, Button } from '@meal-plan/ui'
   import {
     AlertTriangle,
     BookMarked,
     Check,
     CheckCircle2,
+    Clock,
     ExternalLink,
     Loader2,
     Lock,
@@ -28,7 +29,11 @@
     type FoodLogWithItemsDTO,
     type HydratedProductPreviewDTO,
   } from '$lib/client/meal-breakdown-api'
-  import type { MealSlot } from '$lib/client/api'
+  import {
+    buildLoggedAtIso,
+    extractTimeHHMM,
+    legacyMealSlotForTime,
+  } from '$lib/client/time-slots'
   import ComponentMatchPopover from './ComponentMatchPopover.svelte'
   import MealComponentRow from './MealComponentRow.svelte'
 
@@ -56,31 +61,26 @@
     onToast,
   }: Props = $props()
 
-  const SLOT_OPTIONS: SelectOption[] = [
-    { value: 'breakfast', label: 'Breakfast' },
-    { value: 'lunch', label: 'Lunch' },
-    { value: 'dinner', label: 'Dinner' },
-    { value: 'snack', label: 'Snacks' },
-    { value: 'drink', label: 'Drinks' },
-  ]
-
   // Draft header fields keyed strictly on log.id so 4s polling NEVER clobbers user typing!
   let draftForId = $state<string | null>(null)
   let titleDraft = $state('')
-  let slotDraft = $state<MealSlot>('lunch')
+  let timeDraft = $state('12:30')
+  let initialTime = $state('12:30')
   let savingHeader = $state(false)
 
   $effect(() => {
     if (draftForId !== log.id) {
       draftForId = log.id
       titleDraft = log.title
-      slotDraft = log.mealSlot
+      const t = extractTimeHHMM(log.loggedAt, '12:30')
+      timeDraft = t
+      initialTime = t
       keptOverride = false
     }
   })
 
   const headerDirty = $derived(
-    (titleDraft.trim().length > 0 && titleDraft.trim() !== log.title) || slotDraft !== log.mealSlot,
+    (titleDraft.trim().length > 0 && titleDraft.trim() !== log.title) || timeDraft !== initialTime,
   )
 
   // Override banner state
@@ -110,10 +110,14 @@
     savingHeader = true
     errorMsg = null
     try {
-      const patch: { title?: string; mealSlot?: MealSlot } = {}
+      const patch: { title?: string; loggedAt?: string; mealSlot?: 'breakfast' | 'lunch' | 'dinner' | 'snack' | 'drink' } = {}
       if (titleDraft.trim() && titleDraft.trim() !== log.title) patch.title = titleDraft.trim()
-      if (slotDraft !== log.mealSlot) patch.mealSlot = slotDraft
+      if (timeDraft !== initialTime) {
+        patch.loggedAt = buildLoggedAtIso(log.logDate, timeDraft)
+        patch.mealSlot = legacyMealSlotForTime(timeDraft)
+      }
       const res = await patchFoodLog(log.id, patch)
+      initialTime = timeDraft
       onUpdated(res.log)
       onToast?.('Updated meal details', 'success')
     } catch (err) {
@@ -267,20 +271,23 @@
         class="h-8 min-w-[10rem] flex-1 rounded-lg border border-input bg-surface px-2.5 text-sm font-semibold text-fg focus:border-primary focus:outline-none"
       />
 
-      <div class="w-32 shrink-0">
-        <Select
-          ariaLabel="Meal slot"
-          items={SLOT_OPTIONS}
-          value={slotDraft}
-          onchange={(v) => (slotDraft = v as MealSlot)}
-          class="h-8 text-xs"
+      <label
+        class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-input bg-surface px-2 text-xs font-semibold text-fg cursor-pointer"
+        title="Time eaten"
+      >
+        <Clock class="h-3.5 w-3.5 text-primary" />
+        <input
+          type="time"
+          aria-label="Time eaten"
+          bind:value={timeDraft}
+          class="bg-transparent font-mono text-xs font-semibold text-fg focus:outline-none cursor-pointer"
         />
-      </div>
+      </label>
 
       {#if headerDirty}
         <Button size="sm" variant="secondary" disabled={savingHeader} onclick={saveHeaderChanges}>
           {#if savingHeader}<Loader2 class="h-3.5 w-3.5 animate-spin" />{:else}<Check class="h-3.5 w-3.5" />{/if}
-          Save Title/Slot
+          Save
         </Button>
       {/if}
     </div>

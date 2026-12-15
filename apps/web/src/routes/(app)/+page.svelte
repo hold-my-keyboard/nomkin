@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
+  import { goto } from '$app/navigation'
   import { exponentialMovingAverage } from '@meal-plan/domain'
-  import { Badge, Button, Card, MacroRing, Select, VoiceInput, type SelectOption } from '@meal-plan/ui'
+  import { Badge, Button, Card, MacroRing, VoiceInput } from '@meal-plan/ui'
   import {
     ArrowRight,
     Bot,
@@ -11,10 +12,10 @@
     ChefHat,
     Clock,
     Loader2,
+    Plus,
     RefreshCw,
     ScanSearch,
     SlidersHorizontal,
-    Sparkles,
     Sprout,
     TrendingUp,
     X,
@@ -25,12 +26,18 @@
     type FoodLogDTO,
     type LogsDayResponse,
     type MealPlanEntryDTO,
-    type MealSlot,
     type RollingDaySummary,
   } from '$lib/client/api'
   import { computeTotalsFromPerServing, formatServings } from '$lib/client/log-math'
   import { appState, startOfWeekIso, todayIso } from '$lib/client/state.svelte'
-  import PlatePhotoModal from '$lib/components/PlatePhotoModal.svelte'
+  import {
+    buildLoggedAtIso,
+    extractTimeHHMM,
+    legacyMealSlotForTime,
+    type DayTimeSlotId,
+  } from '$lib/client/time-slots'
+  import AddFoodModal, { type AddFoodMode } from '$lib/components/log/AddFoodModal.svelte'
+  import DayTimeline from '$lib/components/log/DayTimeline.svelte'
 
   /** Extra rolling summary returned by GET /api/logs (not yet on the shared DTO). */
   interface Rolling7dSummary {
@@ -45,40 +52,26 @@
   }
   type DayResponse = LogsDayResponse & { rolling7d?: Rolling7dSummary }
 
-  const SLOT_ORDER: MealSlot[] = ['breakfast', 'lunch', 'dinner', 'snack', 'drink']
-  const SLOT_LABEL: Record<MealSlot, string> = {
-    breakfast: 'Breakfast',
-    lunch: 'Lunch',
-    dinner: 'Dinner',
-    snack: 'Snacks',
-    drink: 'Drinks',
-  }
-  const QUICK_SLOTS: SelectOption[] = SLOT_ORDER.map((s) => ({
-    value: s,
-    label: s === 'snack' ? 'Snack' : s === 'drink' ? 'Drink' : SLOT_LABEL[s],
-  }))
-
-  function defaultSlotForNow(): MealSlot {
-    const h = new Date().getHours()
-    if (h < 11) return 'breakfast'
-    if (h < 15) return 'lunch'
-    if (h >= 17 && h < 21) return 'dinner'
-    return 'snack'
-  }
-
   let loading = $state(true)
   let dayData = $state<DayResponse | null>(null)
   let mealPlan = $state<MealPlanEntryDTO[]>([])
 
-  // Quick log bar
+  // Quick log bar & modal
   let quickText = $state('')
-  let quickSlot = $state<MealSlot>(defaultSlotForNow())
+  let quickTimeHHMM = $state(extractTimeHHMM(new Date()))
   let quickSubmitting = $state(false)
-  let researchingLogId = $state<string | null>(null)
   let loggingDinner = $state(false)
-  let photoModalOpen = $state(false)
+  let addModalOpen = $state(false)
+  let addModalSlot = $state<DayTimeSlotId | null>(null)
+  let addModalMode = $state<AddFoodMode>('describe')
   let pollTimer: ReturnType<typeof setInterval> | null = null
   let starterBannerDismissed = $state(false)
+
+  function openAddModal(slotId: DayTimeSlotId | null = null, mode: AddFoodMode = 'describe') {
+    addModalSlot = slotId
+    addModalMode = mode
+    addModalOpen = true
+  }
 
   function starterBannerKey(memberId: string): string {
     return `meal-plan:dismiss-starter-profile-banner:v1:${memberId}`
@@ -156,13 +149,6 @@
 
   const totals = $derived(sumLogs(logs))
   const caloriesRemaining = $derived(targets.calories - totals.calories)
-
-  const slotGroups = $derived(
-    SLOT_ORDER.map((slot) => {
-      const rows = logs.filter((l) => l.mealSlot === slot)
-      return { slot, label: SLOT_LABEL[slot], rows, totals: sumLogs(rows) }
-    }).filter((g) => g.rows.length > 0),
-  )
 
   const macroBars = $derived([
     { key: 'protein', label: 'Protein', value: totals.proteinG, target: targets.proteinG, color: 'var(--color-macro-protein)' },
@@ -270,19 +256,6 @@
     if (pollTimer) clearInterval(pollTimer)
   })
 
-  async function researchLoggedMeal(logId: string) {
-    researchingLogId = logId
-    try {
-      await api.solidifyLog(logId)
-      await loadDashboard(true)
-      appState.pushToast('Nutrition research updated', 'success')
-    } catch (err) {
-      appState.pushToast(err instanceof Error ? err.message : 'Research failed', 'danger')
-    } finally {
-      researchingLogId = null
-    }
-  }
-
   async function submitQuickLog(text = quickText) {
     const trimmed = text.trim()
     if (!trimmed || quickSubmitting) return
@@ -291,7 +264,8 @@
       await api.createLog({
         memberId: appState.activeMemberId,
         logDate: today,
-        mealSlot: quickSlot,
+        loggedAt: buildLoggedAtIso(today, quickTimeHHMM),
+        mealSlot: legacyMealSlotForTime(quickTimeHHMM),
         title: trimmed,
         rawInputText: trimmed,
         captureMethod: 'voice',
@@ -299,7 +273,8 @@
         servings: 1,
       })
       quickText = ''
-      appState.pushToast('Logged — researching nutrition…', 'success')
+      quickTimeHHMM = extractTimeHHMM(new Date())
+      appState.pushToast('Logged — Nomkin is researching nutrition…', 'success')
       await loadDashboard(true)
     } catch (err) {
       appState.pushToast(err instanceof Error ? err.message : 'Quick log failed', 'danger')
@@ -422,15 +397,18 @@
   <!-- Quick Log Bar -->
   <Card>
     <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-      <div class="w-full sm:w-36 shrink-0">
-        <Select
-          ariaLabel="Meal slot"
-          items={QUICK_SLOTS}
-          value={quickSlot}
-          onchange={(v) => (quickSlot = v as MealSlot)}
-          class="h-10"
+      <label
+        class="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-primary/40 bg-sidebar-accent px-3 text-xs font-bold text-sidebar-accent-fg cursor-pointer"
+        title="Time eaten"
+      >
+        <Clock class="h-3.5 w-3.5 text-primary" />
+        <input
+          type="time"
+          aria-label="Time eaten"
+          bind:value={quickTimeHHMM}
+          class="bg-transparent font-mono text-xs font-bold text-sidebar-accent-fg focus:outline-none cursor-pointer"
         />
-      </div>
+      </label>
       <div class="flex-1 min-w-0">
         <VoiceInput
           bind:value={quickText}
@@ -445,7 +423,7 @@
           variant="secondary"
           size="md"
           class="h-10"
-          onclick={() => (photoModalOpen = true)}
+          onclick={() => openAddModal(null, 'photo')}
           aria-label="Log from plate photo"
         >
           <Camera class="h-4 w-4 text-primary" /> <span class="hidden md:inline">Photo</span>
@@ -498,7 +476,7 @@
   <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
     <button
       type="button"
-      onclick={() => (photoModalOpen = true)}
+      onclick={() => openAddModal(null, 'photo')}
       class="group flex items-center gap-2.5 rounded-xl border border-border bg-surface px-3 py-2.5 text-left transition hover:border-primary/40 hover:bg-surface-raised cursor-pointer"
     >
       <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sidebar-accent text-primary">
@@ -699,96 +677,37 @@
     </Card>
   </div>
 
-  <!-- Today's Meals + Tonight's Dinner -->
+  <!-- Today's Food Timeline + Tonight's Dinner -->
   <div class="grid grid-cols-1 xl:grid-cols-12 gap-5">
     <Card
       class="xl:col-span-8"
-      title="Today’s Meals"
+      title="Today’s Food Timeline"
       subtitle={logs.length
         ? `${logs.length} ${logs.length === 1 ? 'entry' : 'entries'} · ${totals.calories} kcal · ${fmt1(totals.proteinG)}g P · ${fmt1(totals.carbsG)}g C · ${fmt1(totals.fatG)}g F`
-        : 'Nothing logged yet today'}
+        : 'Tap + on any time window to log what you ate'}
     >
       {#snippet actions()}
-        <a href="/log" class="text-xs font-medium text-primary hover:underline">Manage →</a>
+        <div class="flex items-center gap-2">
+          <Button size="sm" variant="primary" onclick={() => openAddModal(null, 'describe')}>
+            <Plus class="h-3.5 w-3.5" /> Add
+          </Button>
+          <a href="/log" class="text-xs font-medium text-primary hover:underline">Full Day →</a>
+        </div>
       {/snippet}
 
       {#if loading && !dayData}
         <div class="py-8 flex items-center justify-center gap-2 text-xs text-muted">
-          <Loader2 class="h-4 w-4 animate-spin text-primary" /> Loading today’s log…
-        </div>
-      {:else if slotGroups.length === 0}
-        <div class="py-8 text-center space-y-1.5">
-          <p class="text-sm font-medium text-fg">Your food log is empty for today</p>
-          <p class="text-xs text-muted">Use the quick-log bar above, scan a plate photo, or 1-tap log tonight’s planned dinner.</p>
+          <Loader2 class="h-4 w-4 animate-spin text-primary" /> Loading today’s timeline…
         </div>
       {:else}
-        <div class="space-y-3">
-          {#each slotGroups as group (group.slot)}
-            <div class="rounded-xl border border-border overflow-hidden">
-              <div class="flex flex-wrap items-center justify-between gap-2 bg-surface-raised px-3 py-2 text-xs">
-                <span class="font-semibold text-fg">{group.label}</span>
-                <span class="tabular-nums text-muted">
-                  <strong class="text-fg">{group.totals.calories} kcal</strong>
-                  · {fmt1(group.totals.proteinG)}g P · {fmt1(group.totals.carbsG)}g C · {fmt1(group.totals.fatG)}g F
-                </span>
-              </div>
-              <div class="divide-y divide-border/70">
-                {#each group.rows as entry (entry.id)}
-                  {@const pending = entry.enrichmentStatus === 'queued' || entry.enrichmentStatus === 'researching'}
-                  <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
-                    <a href={logHref(entry)} class="min-w-0 flex-1 group">
-                      <div class="flex flex-wrap items-center gap-1.5">
-                        <span class="font-medium text-fg truncate group-hover:text-primary">{entry.title}</span>
-                        {#if entry.servings && entry.servings !== 1}
-                          <span class="text-[11px] text-muted">× {fmt1(entry.servings)}</span>
-                        {/if}
-                        {#if pending}
-                          <Badge tone="primary"><Loader2 class="h-3 w-3 animate-spin" /> Researching</Badge>
-                        {:else if entry.enrichmentStatus === 'needs_confirm'}
-                          <Badge tone="warning"><Clock class="h-3 w-3" /> Review</Badge>
-                        {:else if entry.enrichmentStatus === 'estimated'}
-                          <Badge tone="neutral">Estimated</Badge>
-                        {:else}
-                          <Badge tone="success"><CheckCircle2 class="h-3 w-3" /> Verified</Badge>
-                        {/if}
-                      </div>
-                      {#if entry.enrichmentNotes}
-                        <p class="mt-0.5 text-[11px] text-muted line-clamp-1">{entry.enrichmentNotes}</p>
-                      {/if}
-                    </a>
-                    <div class="flex items-center gap-2.5 shrink-0 tabular-nums">
-                      <span class="font-semibold text-fg">{pending && !entry.calories ? '…' : `${Math.round(entry.calories)} kcal`}</span>
-                      <span class="text-muted">{fmt1(Math.round(entry.proteinG * 10) / 10)}g P</span>
-                      {#if !pending && (entry.enrichmentStatus === 'needs_confirm' || entry.calories === 0)}
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          disabled={researchingLogId === entry.id}
-                          onclick={() => researchLoggedMeal(entry.id)}
-                        >
-                          {#if researchingLogId === entry.id}
-                            <Loader2 class="h-3 w-3 animate-spin" />
-                          {:else}
-                            <Sparkles class="h-3 w-3 text-primary" />
-                          {/if}
-                          Research
-                        </Button>
-                      {/if}
-                    </div>
-                  </div>
-                {/each}
-              </div>
-            </div>
-          {/each}
-
-          <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs">
-            <span class="font-semibold text-fg">Day total</span>
-            <span class="tabular-nums text-muted">
-              <strong class="text-fg">{totals.calories} kcal</strong>
-              · {fmt1(totals.proteinG)}g P · {fmt1(totals.carbsG)}g C · {fmt1(totals.fatG)}g F · {fmt1(totals.fiberG)}g fiber
-            </span>
-          </div>
-        </div>
+        <DayTimeline
+          {logs}
+          selectedDate={today}
+          isPediatric={appState.isKidProfile}
+          compact={true}
+          onAddToSlot={(slotId) => openAddModal(slotId, 'describe')}
+          onSelectLog={(entry) => void goto(`/log?date=${encodeURIComponent(entry.logDate)}&focus=${encodeURIComponent(entry.id)}`)}
+        />
       {/if}
     </Card>
 
@@ -856,10 +775,17 @@
   </div>
 </div>
 
-<PlatePhotoModal
-  open={photoModalOpen}
+<AddFoodModal
+  bind:open={addModalOpen}
   logDate={today}
-  defaultSlot={quickSlot}
-  onclose={() => (photoModalOpen = false)}
-  onlogged={() => loadDashboard(true)}
+  initialSlot={addModalSlot}
+  initialMode={addModalMode}
+  memberId={appState.activeMemberId}
+  householdId={appState.household?.id ?? null}
+  sttReady={appState.sttReady}
+  chatReady={appState.chatReady}
+  dinnerwareProfiles={appState.household?.dinnerwareProfiles ?? []}
+  onclose={() => (addModalOpen = false)}
+  onsaved={() => void loadDashboard(true)}
+  ontoast={(msg, tone) => appState.pushToast(msg, tone)}
 />

@@ -577,6 +577,8 @@ export const AGENT_ROSTER: readonly AgentRoleDefinition[] = [
     defaultTools: [
       'search_catalog',
       'research_product',
+      'get_day_food_logs',
+      'update_food_log',
       'log_food',
       'log_meal_capture',
       'search_web',

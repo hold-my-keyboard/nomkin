@@ -1603,8 +1603,11 @@ const SolidifyMealLogArgsSchema = z.object({
 
 const LogMealCaptureArgsSchema = z.object({
   rawInputText: z.string().min(1),
-  mealSlot: z.enum(['breakfast', 'lunch', 'dinner', 'snack', 'drink']).default('snack'),
+  mealSlot: z.enum(['breakfast', 'lunch', 'dinner', 'snack', 'drink']).optional(),
   logDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default(() => todayIsoDate()),
+  eatenTime: z.string().max(64).optional(),
+  loggedAt: z.string().max(64).optional(),
+  forceDuplicate: z.boolean().default(false),
   memberId: z.string().optional(),
   captureMethod: z
     .enum(['manual', 'db_search', 'barcode', 'photo', 'voice', 'planned_meal', 'routine'])
@@ -1616,18 +1619,243 @@ const LogMealCaptureArgsSchema = z.object({
 })
 
 /* ============================================================================
+ * Natural Time Parsing & Smart Duplicate Detection (for Conversational Chat!)
+ * ============================================================================ */
+
+const DUPLICATE_STOPWORDS = new Set([
+  'a', 'an', 'the', 'and', 'or', 'with', 'on', 'in', 'of', 'for', 'to', 'at', 'by', 'from',
+  'my', 'i', 'had', 'ate', 'eat', 'eaten', 'some', 'about', 'around', 'roughly', 'approx',
+  'piece', 'pieces', 'slice', 'slices', 'cup', 'cups', 'tbsp', 'tsp', 'tablespoon', 'tablespoons',
+  'teaspoon', 'teaspoons', 'can', 'cans', 'bottle', 'bottles', 'oz', 'ounce', 'ounces', 'lb', 'lbs',
+  'gram', 'grams', 'g', 'ml', 'serving', 'servings', 'cal', 'cals', 'kcal', 'kal', 'calorie', 'calories',
+  'each', 'per', 'am', 'pm', 'morning', 'afternoon', 'evening', 'night', 'today', 'yesterday',
+  'one', 'two', 'three', 'four', 'five', 'half', 'quarter', 'large', 'small', 'medium', 'light',
+])
+
+export function formatClock12h(dt: Date | string | null | undefined): string {
+  if (!dt) return ''
+  const d = dt instanceof Date ? dt : new Date(dt)
+  if (Number.isNaN(d.getTime())) return ''
+  const h24 = d.getHours()
+  const mins = String(d.getMinutes()).padStart(2, '0')
+  const suffix = h24 >= 12 ? 'PM' : 'AM'
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12
+  return `${h12}:${mins} ${suffix}`
+}
+
+export function inferMealSlotFromDate(dt: Date): 'breakfast' | 'lunch' | 'dinner' | 'snack' {
+  const h = dt.getHours()
+  if (h >= 5 && h < 11) return 'breakfast'
+  if (h >= 11 && h < 15) return 'lunch'
+  if (h >= 17 && h < 21) return 'dinner'
+  return 'snack'
+}
+
+export function parseNaturalEatenTime(
+  logDate: string,
+  eatenTime?: string | null,
+  loggedAt?: string | null,
+): Date {
+  if (loggedAt) {
+    const parsedIso = new Date(loggedAt)
+    if (!Number.isNaN(parsedIso.getTime())) return parsedIso
+  }
+  const now = new Date()
+  const [y, m, d] = logDate.split('-').map(Number)
+  const safeY = Number.isFinite(y) ? y! : now.getFullYear()
+  const safeM = Number.isFinite(m) ? m! - 1 : now.getMonth()
+  const safeD = Number.isFinite(d) ? d! : now.getDate()
+
+  if (eatenTime && eatenTime.trim()) {
+    const clean = eatenTime.trim().toLowerCase()
+    if (clean === 'noon') return new Date(safeY, safeM, safeD, 12, 0, 0, 0)
+    if (clean === 'midnight') return new Date(safeY, safeM, safeD, 0, 0, 0, 0)
+    const match = clean.match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.|a|p)?\b/)
+    if (match) {
+      let hh = Number(match[1])
+      const mm = match[2] ? Math.min(59, Math.max(0, Number(match[2]))) : 0
+      const meridiem = match[3] ?? ''
+      if (meridiem.startsWith('p') && hh < 12) hh += 12
+      else if (meridiem.startsWith('a') && hh === 12) hh = 0
+      if (hh >= 0 && hh <= 23) {
+        return new Date(safeY, safeM, safeD, hh, mm, 0, 0)
+      }
+    }
+  }
+
+  // Default to current clock time if logDate is today, else 12:00 local on logDate
+  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+  if (logDate === todayStr) return now
+  return new Date(safeY, safeM, safeD, now.getHours(), now.getMinutes(), 0, 0)
+}
+
+function tokenizeFoodKeywords(text: string): Set<string> {
+  const words = text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !/^\d+$/.test(w) && !DUPLICATE_STOPWORDS.has(w))
+    .map((w) => (w.endsWith('s') && w.length > 4 ? w.slice(0, -1) : w))
+  return new Set(words)
+}
+
+export interface DuplicateCandidateMatch {
+  id: string
+  title: string
+  logDate: string
+  loggedAt: string
+  clockTime: string
+  calories: number
+  proteinG: number
+  enrichmentStatus: string
+  url: string
+  reason: string
+}
+
+export async function listDayFoodLogsForMember(
+  ctx: ToolExecutionContext,
+  params: { householdId: string; memberId: string; logDate: string },
+): Promise<Array<{ log: StoredFoodLogRecord; items: StoredFoodLogItemRecord[] }>> {
+  return ctx.dbRuntime.runSafe(
+    async (db) => {
+      if (!isUuid(params.householdId) || !isUuid(params.memberId)) {
+        throw new Error('NON_UUID_CONTEXT')
+      }
+      const rows = await db
+        .select()
+        .from(foodLogs)
+        .where(
+          and(
+            eq(foodLogs.householdId, params.householdId),
+            eq(foodLogs.memberId, params.memberId),
+            eq(foodLogs.logDate, params.logDate),
+          ),
+        )
+        .orderBy(asc(foodLogs.loggedAt), asc(foodLogs.captureGroupIndex))
+
+      if (rows.length === 0) return []
+      const ids = rows.map((r) => r.id)
+      const allItems = await db
+        .select()
+        .from(foodLogItems)
+        .where(inArray(foodLogItems.foodLogId, ids))
+        .orderBy(asc(foodLogItems.sortOrder))
+      const byLog = new Map<string, StoredFoodLogItemRecord[]>()
+      for (const it of allItems) {
+        const list = byLog.get(it.foodLogId) ?? []
+        list.push(it)
+        byLog.set(it.foodLogId, list)
+      }
+      return rows.map((row) => ({
+        log: { ...row, calibrationJson: row.calibrationJson ?? null },
+        items: byLog.get(row.id) ?? [],
+      }))
+    },
+    () => {
+      const rows = Array.from(ctx.dbRuntime.memory.foodLogs.values())
+        .filter(
+          (r) =>
+            r.householdId === params.householdId &&
+            r.memberId === params.memberId &&
+            r.logDate === params.logDate,
+        )
+        .sort((a, b) => new Date(a.loggedAt).getTime() - new Date(b.loggedAt).getTime())
+      return rows.map((log) => ({
+        log,
+        items: ctx.dbRuntime.memory.foodLogItems.get(log.id) ?? [],
+      }))
+    },
+  )
+}
+
+export async function findPossibleDuplicateFoodLogs(
+  ctx: ToolExecutionContext,
+  params: {
+    householdId: string
+    memberId: string
+    logDate: string
+    title: string
+    rawInputText?: string | null
+    productId?: string | null
+    targetTime?: Date
+  },
+): Promise<DuplicateCandidateMatch[]> {
+  const existing = await listDayFoodLogsForMember(ctx, {
+    householdId: params.householdId,
+    memberId: params.memberId,
+    logDate: params.logDate,
+  })
+  if (existing.length === 0) return []
+
+  const incomingTokens = tokenizeFoodKeywords(`${params.title} ${params.rawInputText ?? ''}`)
+  const matches: DuplicateCandidateMatch[] = []
+
+  for (const { log, items } of existing) {
+    const existingText = [
+      log.title,
+      log.rawInputText ?? '',
+      ...items.map((it) => it.name),
+    ].join(' ')
+    const existingTokens = tokenizeFoodKeywords(existingText)
+
+    const sameProduct = Boolean(params.productId && log.productId && params.productId === log.productId)
+    let sharedCount = 0
+    for (const tok of incomingTokens) {
+      if (existingTokens.has(tok)) sharedCount += 1
+    }
+    const minLen = Math.min(incomingTokens.size, existingTokens.size)
+    const overlapRatio = minLen > 0 ? sharedCount / minLen : 0
+
+    const minutesApart =
+      params.targetTime && log.loggedAt
+        ? Math.abs(params.targetTime.getTime() - new Date(log.loggedAt).getTime()) / 60_000
+        : null
+    const closeInTime = minutesApart !== null && minutesApart <= 180
+
+    const isLikelyDupe =
+      (sameProduct && (closeInTime || minutesApart === null)) ||
+      (sharedCount >= 2 && overlapRatio >= 0.5) ||
+      (sharedCount >= 1 && overlapRatio >= 0.75 && (closeInTime || minLen === 1))
+
+    if (isLikelyDupe) {
+      const clock = formatClock12h(log.loggedAt)
+      const timeNote =
+        minutesApart !== null && minutesApart <= 180
+          ? `logged around ${clock}`
+          : `already logged today at ${clock || log.logDate}`
+      matches.push({
+        id: log.id,
+        title: log.title,
+        logDate: log.logDate,
+        loggedAt: new Date(log.loggedAt).toISOString(),
+        clockTime: clock,
+        calories: Math.round(log.calories),
+        proteinG: Math.round(log.proteinG * 10) / 10,
+        enrichmentStatus: log.enrichmentStatus,
+        url: `/log?date=${encodeURIComponent(log.logDate)}&focus=${encodeURIComponent(log.id)}`,
+        reason: sameProduct ? `Same product ${timeNote}` : `Similar meal (${sharedCount} matching foods) ${timeNote}`,
+      })
+    }
+  }
+
+  return matches.slice(0, 4)
+}
+
+/* ============================================================================
  * Fast Capture Helper (Used by log_meal_capture & Voice Mode)
  * ============================================================================ */
 
 export interface LogMealCaptureResult {
   ok: boolean
-  primaryLog: LoggedItemSummary
+  possibleDuplicate?: boolean
+  existingMatches?: DuplicateCandidateMatch[]
+  primaryLog: LoggedItemSummary | null
   siblingLogs: LoggedItemSummary[]
   items: StoredFoodLogItemRecord[]
   queuedForResearch: boolean
   needsConfirmCount: number
   immediateConfirmation: string
-  captureGroupId: string
+  captureGroupId: string | null
 }
 
 export async function executeLogMealCapture(
@@ -1639,6 +1867,35 @@ export async function executeLogMealCapture(
   const effectiveMemberId = args.memberId ?? ctx.memberId ?? 'default-member'
   const effectiveHouseholdId = ctx.householdId ?? 'default-household'
   const now = new Date()
+  const effectiveLoggedAt = parseNaturalEatenTime(args.logDate, args.eatenTime, args.loggedAt)
+  const effectiveMealSlot = args.mealSlot ?? inferMealSlotFromDate(effectiveLoggedAt)
+
+  // Smart duplicate check before inserting a new entry (unless user explicitly confirmed forceDuplicate: true)
+  if (!args.forceDuplicate) {
+    const dupes = await findPossibleDuplicateFoodLogs(ctx, {
+      householdId: effectiveHouseholdId,
+      memberId: effectiveMemberId,
+      logDate: args.logDate,
+      title: args.rawInputText,
+      rawInputText: args.rawInputText,
+      targetTime: effectiveLoggedAt,
+    })
+    if (dupes.length > 0) {
+      const first = dupes[0]!
+      return {
+        ok: false,
+        possibleDuplicate: true,
+        existingMatches: dupes,
+        primaryLog: null,
+        siblingLogs: [],
+        items: [],
+        queuedForResearch: false,
+        needsConfirmCount: 0,
+        immediateConfirmation: `Hold on — I see "${first.title}" (${first.calories} kcal) already logged around ${first.clockTime || first.logDate}. Ask the user if they ate this again (retry with forceDuplicate: true) or meant the existing entry (${first.url}).`,
+        captureGroupId: null,
+      }
+    }
+  }
 
   // Stage 0 + fast decomposition
   const plan = heuristicDecomposeCapture(args.rawInputText)
@@ -1652,7 +1909,7 @@ export async function executeLogMealCapture(
     }
   } else {
     for (const entry of plan.entries) {
-      const entrySlot = entry.mealSlotHint ?? args.mealSlot
+      const entrySlot = entry.mealSlotHint ?? effectiveMealSlot
 
       if (entry.entryKind === 'meal' && entry.components.length > 0) {
         const builtComponents: SolidifiedComponentInput[] = []
@@ -1838,7 +2095,7 @@ export async function executeLogMealCapture(
           householdId: effectiveHouseholdId,
           memberId: effectiveMemberId,
           logDate: args.logDate,
-          mealSlot: primaryInit.mealSlot ?? args.mealSlot,
+          mealSlot: primaryInit.mealSlot ?? effectiveMealSlot,
           entryKind: primaryInit.entryKind,
           title: primaryInit.title,
           rawInputText: args.rawInputText,
@@ -1857,7 +2114,7 @@ export async function executeLogMealCapture(
           saturatedFatG: primaryInit.saturatedFatG ?? 0,
           sodiumMg: primaryInit.sodiumMg ?? 0,
           cholesterolMg: primaryInit.cholesterolMg ?? 0,
-          loggedAt: now,
+          loggedAt: effectiveLoggedAt,
           updatedAt: now,
         })
         .returning()
@@ -1873,7 +2130,7 @@ export async function executeLogMealCapture(
         householdId: effectiveHouseholdId,
         memberId: effectiveMemberId,
         logDate: args.logDate,
-        mealSlot: primaryInit.mealSlot ?? args.mealSlot,
+        mealSlot: primaryInit.mealSlot ?? effectiveMealSlot,
         productId: null,
         recipeId: null,
         captureGroupId: id,
@@ -1902,7 +2159,7 @@ export async function executeLogMealCapture(
         computedMacrosJson: null,
         officialLabelMacrosJson: null,
         hasAmbiguousItems: false,
-        loggedAt: now,
+        loggedAt: effectiveLoggedAt,
         updatedAt: now,
       }
       ctx.dbRuntime.memory.foodLogs.set(id, rec)
@@ -2069,6 +2326,18 @@ export function buildFoodLogTools(deps?: BuildFoodLogToolsDeps): Record<string, 
           type: 'string',
           description: 'Natural meal capture describing one or more foods, ingredients, user-stated calories, and/or drinks',
         },
+        eatenTime: {
+          type: 'string',
+          description: 'Approximate local time eaten, e.g. "10:00", "10:30 AM", "1:15 PM", "18:30" (defaults to now)',
+        },
+        loggedAt: {
+          type: 'string',
+          description: 'Optional ISO-8601 timestamp when eaten',
+        },
+        forceDuplicate: {
+          type: 'boolean',
+          description: 'Set true ONLY after the user explicitly confirms they ate a similar meal a second time today',
+        },
         mealSlot: { type: 'string', enum: ['breakfast', 'lunch', 'dinner', 'snack', 'drink'] },
         logDate: { type: 'string', description: 'YYYY-MM-DD (defaults to today)' },
         memberId: { type: 'string' },
@@ -2147,11 +2416,191 @@ export function buildFoodLogTools(deps?: BuildFoodLogToolsDeps): Record<string, 
     },
   }
 
+  const getDayFoodLogsTool: RegisteredTool = {
+    name: 'get_day_food_logs',
+    parameters: {
+      type: 'object',
+      properties: {
+        logDate: { type: 'string', description: 'YYYY-MM-DD (defaults to today)' },
+        memberId: { type: 'string' },
+      },
+    },
+    async execute(rawArgs, ctx) {
+      const args = z
+        .object({
+          logDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default(() => todayIsoDate()),
+          memberId: z.string().optional(),
+        })
+        .parse(rawArgs ?? {})
+      const effectiveMemberId = args.memberId ?? ctx.memberId ?? 'default-member'
+      const effectiveHouseholdId = ctx.householdId ?? 'default-household'
+      const rows = await listDayFoodLogsForMember(ctx, {
+        householdId: effectiveHouseholdId,
+        memberId: effectiveMemberId,
+        logDate: args.logDate,
+      })
+
+      const entries = rows.map(({ log, items }) => ({
+        id: log.id,
+        title: log.title,
+        logDate: log.logDate,
+        loggedAt: new Date(log.loggedAt).toISOString(),
+        clockTime: formatClock12h(log.loggedAt),
+        entryKind: log.entryKind ?? 'quick_manual',
+        enrichmentStatus: log.enrichmentStatus,
+        servings: log.servings,
+        calories: Math.round(log.calories),
+        proteinG: round1(log.proteinG),
+        carbsG: round1(log.carbsG),
+        fatG: round1(log.fatG),
+        fiberG: round1(log.fiberG),
+        items: items.map((it) => ({
+          id: it.id,
+          name: it.name,
+          quantity: it.quantity,
+          unit: it.unit,
+          calories: Math.round(it.calories),
+          proteinG: round1(it.proteinG),
+        })),
+        url: `/log?date=${encodeURIComponent(log.logDate)}&focus=${encodeURIComponent(log.id)}`,
+      }))
+
+      const totals = entries.reduce(
+        (acc, e) => ({
+          calories: acc.calories + e.calories,
+          proteinG: round1(acc.proteinG + e.proteinG),
+          carbsG: round1(acc.carbsG + e.carbsG),
+          fatG: round1(acc.fatG + e.fatG),
+          fiberG: round1(acc.fiberG + e.fiberG),
+        }),
+        { calories: 0, proteinG: 0, carbsG: 0, fatG: 0, fiberG: 0 },
+      )
+
+      return {
+        ok: true,
+        logDate: args.logDate,
+        count: entries.length,
+        totals,
+        entries,
+      }
+    },
+  }
+
+  const updateFoodLogTool: RegisteredTool = {
+    name: 'update_food_log',
+    parameters: {
+      type: 'object',
+      properties: {
+        logId: { type: 'string', description: 'UUID of the existing food log entry to update' },
+        title: { type: 'string' },
+        eatenTime: { type: 'string', description: 'New local time eaten, e.g. "10:00", "1:30 PM"' },
+        servings: { type: 'number' },
+        calories: { type: 'number' },
+        proteinG: { type: 'number' },
+        carbsG: { type: 'number' },
+        fatG: { type: 'number' },
+        fiberG: { type: 'number' },
+        enrichmentStatus: { type: 'string', enum: ['verified', 'needs_confirm', 'estimated'] },
+        enrichmentNotes: { type: 'string' },
+      },
+      required: ['logId'],
+    },
+    async execute(rawArgs, ctx) {
+      const args = z
+        .object({
+          logId: z.string().min(1),
+          title: z.string().min(1).max(300).optional(),
+          eatenTime: z.string().max(64).optional(),
+          servings: z.number().positive().max(100).optional(),
+          calories: z.number().min(0).max(20000).optional(),
+          proteinG: z.number().min(0).max(2000).optional(),
+          carbsG: z.number().min(0).max(2000).optional(),
+          fatG: z.number().min(0).max(2000).optional(),
+          fiberG: z.number().min(0).max(500).optional(),
+          enrichmentStatus: z.enum(['verified', 'needs_confirm', 'estimated']).optional(),
+          enrichmentNotes: z.string().max(2000).optional(),
+        })
+        .parse(rawArgs)
+
+      const now = new Date()
+      const updated = await ctx.dbRuntime.runSafe<StoredFoodLogRecord | null>(
+        async (db) => {
+          if (!isUuid(args.logId)) throw new Error('NON_UUID_LOG')
+          const whereClause = isUuid(ctx.householdId)
+            ? and(eq(foodLogs.id, args.logId), eq(foodLogs.householdId, ctx.householdId!))
+            : eq(foodLogs.id, args.logId)
+          const [existing] = await db.select().from(foodLogs).where(whereClause).limit(1)
+          if (!existing) return null
+          const nextTime = args.eatenTime
+            ? parseNaturalEatenTime(existing.logDate, args.eatenTime)
+            : undefined
+          const [saved] = await db
+            .update(foodLogs)
+            .set({
+              ...(args.title !== undefined ? { title: args.title } : {}),
+              ...(nextTime ? { loggedAt: nextTime, mealSlot: inferMealSlotFromDate(nextTime) } : {}),
+              ...(args.servings !== undefined ? { servings: args.servings } : {}),
+              ...(args.calories !== undefined ? { calories: Math.round(args.calories) } : {}),
+              ...(args.proteinG !== undefined ? { proteinG: round1(args.proteinG) } : {}),
+              ...(args.carbsG !== undefined ? { carbsG: round1(args.carbsG) } : {}),
+              ...(args.fatG !== undefined ? { fatG: round1(args.fatG) } : {}),
+              ...(args.fiberG !== undefined ? { fiberG: round1(args.fiberG) } : {}),
+              ...(args.enrichmentStatus !== undefined ? { enrichmentStatus: args.enrichmentStatus } : {}),
+              ...(args.enrichmentNotes !== undefined ? { enrichmentNotes: args.enrichmentNotes } : {}),
+              updatedAt: now,
+            })
+            .where(eq(foodLogs.id, existing.id))
+            .returning()
+          if (!saved) return null
+          const rec: StoredFoodLogRecord = { ...saved, calibrationJson: saved.calibrationJson ?? null }
+          ctx.dbRuntime.memory.foodLogs.set(rec.id, rec)
+          return rec
+        },
+        () => {
+          const existing = ctx.dbRuntime.memory.foodLogs.get(args.logId)
+          if (!existing) return null
+          const nextTime = args.eatenTime
+            ? parseNaturalEatenTime(existing.logDate, args.eatenTime)
+            : existing.loggedAt
+          const rec: StoredFoodLogRecord = {
+            ...existing,
+            title: args.title ?? existing.title,
+            loggedAt: nextTime,
+            mealSlot: args.eatenTime ? inferMealSlotFromDate(nextTime) : existing.mealSlot,
+            servings: args.servings ?? existing.servings,
+            calories: args.calories !== undefined ? Math.round(args.calories) : existing.calories,
+            proteinG: args.proteinG !== undefined ? round1(args.proteinG) : existing.proteinG,
+            carbsG: args.carbsG !== undefined ? round1(args.carbsG) : existing.carbsG,
+            fatG: args.fatG !== undefined ? round1(args.fatG) : existing.fatG,
+            fiberG: args.fiberG !== undefined ? round1(args.fiberG) : existing.fiberG,
+            enrichmentStatus: args.enrichmentStatus ?? existing.enrichmentStatus,
+            enrichmentNotes: args.enrichmentNotes ?? existing.enrichmentNotes,
+            updatedAt: now,
+          }
+          ctx.dbRuntime.memory.foodLogs.set(rec.id, rec)
+          return rec
+        },
+      )
+
+      if (!updated) return { ok: false, error: `Food log ${args.logId} not found.` }
+      const summary = toLoggedItemSummary(updated)
+      ctx.collectedLoggedItems.push(summary)
+      return {
+        ok: true,
+        log: summary,
+        clockTime: formatClock12h(updated.loggedAt),
+        url: `/log?date=${encodeURIComponent(updated.logDate)}&focus=${encodeURIComponent(updated.id)}`,
+      }
+    },
+  }
+
   return {
     solidify_meal_log: solidifyMealLogTool,
     log_meal_capture: logMealCaptureTool,
     decompose_meal_capture: decomposeMealCaptureTool,
     save_meal_items: saveMealItemsTool,
+    get_day_food_logs: getDayFoodLogsTool,
+    update_food_log: updateFoodLogTool,
   }
 }
 

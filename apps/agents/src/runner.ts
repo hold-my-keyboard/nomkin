@@ -595,6 +595,12 @@ export function createAgentRunner(params: {
       ...agentConfig.enabledTools,
       ...(req.sessionOverrides?.tools ?? {}),
     }
+    // Auto-enable timeline inspection & safe updates whenever food logging is enabled on kitchen-chat
+    if (mergedToolMap.log_food || mergedToolMap.log_meal_capture) {
+      if (mergedToolMap.get_day_food_logs === undefined) mergedToolMap.get_day_food_logs = true
+      if (mergedToolMap.update_food_log === undefined) mergedToolMap.update_food_log = true
+      if (mergedToolMap.log_meal_capture === undefined) mergedToolMap.log_meal_capture = true
+    }
     const enabledToolNames = req.allowedTools?.length
       ? req.allowedTools.filter((name) => Boolean(TOOL_REGISTRY[name]))
       : Object.entries(mergedToolMap)

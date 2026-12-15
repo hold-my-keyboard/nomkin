@@ -1,5 +1,13 @@
 # Nutrition, Logging, Pantry & Clinical RAG Tools
 
+## Tool: get_day_food_logs
+
+Inspect all food & meal entries already logged for a household member on `logDate` (`YYYY-MM-DD`, defaults to {{todayDate}}), including exact clock times (`10:05 AM`), calories, macros, ingredients, and clickable app links (`/log?date=YYYY-MM-DD&focus=<id>`). ALWAYS check this (or respect `possibleDuplicate` responses) before logging when a user mentions something they ate earlier today so you never create accidental duplicates!
+
+## Tool: update_food_log
+
+Update an existing food log entry (`logId`) cleanly without creating a duplicate — supports changing `title`, `eatenTime` (e.g. `"10:00"`, `"1:30 PM"`), `servings`, `calories`, `proteinG`, `carbsG`, `fatG`, `fiberG`, `enrichmentStatus`, and `enrichmentNotes`.
+
 ## Tool: log_food
 
 Record a single structured food log entry into Postgres `food_logs` for a household member on a specific `logDate` (`YYYY-MM-DD`, defaults to {{todayDate}}) and `mealSlot` (`breakfast`, `lunch`, `dinner`, `snack`, `drink`). Supports linking an active verified `productId`, specifying `servings` and `grams`, and recording exact calories, protein, carbs, fat, fiber, added sugar, and sodium. For multi-item captures, homemade composed meals, or voice dictation, prefer `log_meal_capture`!

@@ -23,6 +23,7 @@
     mergeJob,
     type AiJobDTO,
   } from '$lib/client/jobs-api'
+  import NomkinStage from '$lib/components/nomkin/NomkinStage.svelte'
 
   interface Props {
     /** Compact pill (icon-only when idle) for tight mobile headers. */
@@ -33,6 +34,7 @@
 
   let open = $state(false)
   let jobs = $state<AiJobDTO[]>([])
+  let lastCompletedJob = $state<AiJobDTO | null>(null)
   let connection = $state<'live' | 'reconnecting' | 'polling' | 'idle'>('idle')
   let expanded = $state<Record<string, boolean>>({})
   let busy = $state<Record<string, boolean>>({})
@@ -59,6 +61,7 @@
     if (!watchedActive.has(job.id)) return
     watchedActive.delete(job.id)
     if (job.status === 'completed') {
+      lastCompletedJob = job
       appState.pushToast(`${job.currentStep ?? 'Done'} — ${job.title}`, 'success', 5000)
     } else if (job.status === 'failed') {
       appState.pushToast(`AI job failed: ${job.title}`, 'warning', 6000)
@@ -424,6 +427,13 @@
       </section>
     </div>
   </Sheet>
+
+  <!-- Global Live Dancing Nomkin Staff Stage (appears automatically when any AI job runs) -->
+  <NomkinStage
+    {activeJobs}
+    recentCompletedJob={lastCompletedJob}
+    onOpenQueue={() => (open = true)}
+  />
 {/if}
 
 {#snippet stepTimeline(job: AiJobDTO)}

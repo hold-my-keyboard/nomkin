@@ -7,7 +7,6 @@
     ArrowLeftRight,
     CheckCircle2,
     Circle,
-    Globe,
     Loader2,
     Lock,
     Minus,
@@ -39,6 +38,7 @@
     type ResearchLogItemStep,
   } from '$lib/client/meal-breakdown-api'
   import ProductThumb from '../../../routes/m/_components/ProductThumb.svelte'
+  import NomkinActor from '$lib/components/nomkin/NomkinActor.svelte'
   import ComponentMatchPopover from './ComponentMatchPopover.svelte'
 
   interface Props {
@@ -92,6 +92,15 @@
   let researchElapsedSec = $state(0)
   let researchSteps = $state<ResearchLogItemStep[]>([])
   let researchFeed = $state<ResearchLogItemActivity[]>([])
+  let showResearchDetails = $state(false)
+
+  const latestResearchSpeech = $derived.by(() => {
+    const lastEv = researchFeed[researchFeed.length - 1]
+    if (lastEv) return `${lastEv.title}${lastEv.detail ? ` — ${lastEv.detail}` : ''}`
+    const running = researchSteps.find((s) => s.status === 'running')
+    if (running) return running.detail || running.label
+    return `Sniffing out verified nutrition labels for “${researchQueryLabel}”…`
+  })
   let researchAbort: AbortController | null = null
   let elapsedTimer: ReturnType<typeof setInterval> | null = null
   let removing = $state(false)
@@ -588,82 +597,55 @@
     </div>
   </div>
 
-  <!-- Live Transparent AI Research Tracker (Visible on ANY row while researching!) -->
+  <!-- Live Dancing Scout Nomkin Speech Bubble (Replaces sterile technical log wall!) -->
   {#if researching}
     <div
-      class="rounded-xl border border-primary/40 bg-sidebar-accent/35 p-3 space-y-2.5"
+      class="rounded-2xl border border-xp/45 bg-sidebar-accent/35 p-3 space-y-2.5"
       aria-live="polite"
     >
-      <div class="flex items-center justify-between gap-2">
-        <div class="flex items-center gap-2 min-w-0">
-          <span class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/15 text-primary">
-            <Sparkles class="h-3.5 w-3.5 animate-pulse" />
-          </span>
-          <div class="min-w-0">
-            <p class="text-xs font-semibold text-fg truncate">
-              Researching “{researchQueryLabel}”
-            </p>
-            <p class="text-[10px] text-muted tabular-nums">
-              Live AI lookup · {researchElapsedSec.toFixed(1)}s elapsed
-            </p>
-          </div>
-        </div>
-        <button
-          type="button"
-          onclick={cancelResearch}
-          class="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border bg-surface px-2 py-1 text-[11px] font-medium text-muted hover:border-danger/50 hover:text-danger transition cursor-pointer"
-        >
-          <X class="h-3 w-3" /> Cancel
-        </button>
-      </div>
-
-      <!-- 4-Step Compact Live Pipeline -->
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-        {#each researchSteps as step (step.id)}
-          <div
-            class={`flex items-start gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] transition ${
-              step.status === 'running'
-                ? 'border-primary/45 bg-surface/90 text-fg'
-                : step.status === 'done'
-                  ? 'border-success/30 bg-success/5 text-fg'
-                  : step.status === 'error'
-                    ? 'border-danger/35 bg-danger/5 text-danger'
-                    : 'border-border/50 bg-surface/40 text-muted'
-            }`}
+      <div class="flex items-start justify-between gap-2">
+        <NomkinActor
+          staff="researcher"
+          mood="wiggle"
+          thinking={true}
+          size="md"
+          speech={latestResearchSpeech}
+          subtext={`Looking up “${researchQueryLabel}” · ${researchElapsedSec.toFixed(1)}s`}
+        />
+        <div class="flex flex-col items-end gap-1 shrink-0">
+          <button
+            type="button"
+            onclick={cancelResearch}
+            class="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2 py-1 text-[11px] font-medium text-muted hover:border-danger/50 hover:text-danger transition cursor-pointer"
           >
-            {#if step.status === 'running'}
-              <Loader2 class="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-primary" />
-            {:else if step.status === 'done'}
-              <CheckCircle2 class="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" />
-            {:else if step.status === 'error'}
-              <XCircle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger" />
-            {:else}
-              <Circle class="mt-0.5 h-3.5 w-3.5 shrink-0 opacity-40" />
-            {/if}
-            <div class="min-w-0 flex-1">
-              <p class="font-medium leading-tight truncate">{step.label}</p>
-              <p class="text-[10px] text-muted truncate mt-0.5">{step.detail}</p>
-            </div>
-          </div>
-        {/each}
+            <X class="h-3 w-3" /> Cancel
+          </button>
+          {#if researchSteps.length > 0}
+            <button
+              type="button"
+              onclick={() => (showResearchDetails = !showResearchDetails)}
+              class="text-[10px] font-medium text-muted hover:text-fg underline cursor-pointer"
+            >
+              {showResearchDetails ? 'Hide steps' : 'Steps'}
+            </button>
+          {/if}
+        </div>
       </div>
 
-      <!-- Real-Time Tool Activity Feed -->
-      {#if researchFeed.length > 0}
-        <div class="rounded-lg border border-border/60 bg-bg/60 px-2.5 py-2 space-y-1 max-h-28 overflow-y-auto">
-          {#each researchFeed as ev (ev.id)}
-            <div class="flex items-start gap-1.5 text-[11px] leading-snug">
-              <Globe
-                class={`mt-0.5 h-3 w-3 shrink-0 ${
-                  ev.kind === 'verify'
-                    ? 'text-success'
-                    : ev.kind === 'error'
-                      ? 'text-danger'
-                      : 'text-primary/80'
-                }`}
-              />
-              <span class="font-medium text-fg shrink-0">{ev.title}:</span>
-              <span class="text-muted truncate">{ev.detail}</span>
+      {#if showResearchDetails && researchSteps.length > 0}
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1 border-t border-border/60">
+          {#each researchSteps as step (step.id)}
+            <div class="flex items-center gap-1.5 rounded-lg border border-border/60 bg-surface/70 px-2 py-1 text-[10px]">
+              {#if step.status === 'running'}
+                <Loader2 class="h-3 w-3 shrink-0 animate-spin text-primary" />
+              {:else if step.status === 'done'}
+                <CheckCircle2 class="h-3 w-3 shrink-0 text-success" />
+              {:else if step.status === 'error'}
+                <XCircle class="h-3 w-3 shrink-0 text-danger" />
+              {:else}
+                <Circle class="h-3 w-3 shrink-0 opacity-40" />
+              {/if}
+              <span class="truncate text-fg">{step.label}</span>
             </div>
           {/each}
         </div>

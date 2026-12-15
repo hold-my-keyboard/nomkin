@@ -80,7 +80,14 @@ import type { RecipeHunter } from './recipe-hunter'
 import type { AgentRunner } from './runner'
 import type { LocalStoreMatcher } from './store-matcher'
 import { buildCookbookTools } from './tools-cookbook'
-import { buildFoodLogTools, executeLogMealCapture, type SolidifyEnqueuer } from './tools-food-log'
+import {
+  buildFoodLogTools,
+  executeLogMealCapture,
+  findPossibleDuplicateFoodLogs,
+  inferMealSlotFromDate,
+  parseNaturalEatenTime,
+  type SolidifyEnqueuer,
+} from './tools-food-log'
 
 export interface ProductCardSummary {
   id: string
@@ -1685,6 +1692,9 @@ const logFoodTool: RegisteredTool = {
     type: 'object',
     properties: {
       title: { type: 'string' },
+      eatenTime: { type: 'string', description: 'Approximate local time eaten, e.g. "10:00", "1:30 PM"' },
+      loggedAt: { type: 'string', description: 'Optional ISO-8601 timestamp when eaten' },
+      forceDuplicate: { type: 'boolean', description: 'Set true ONLY after user confirms they ate a similar item again today' },
       mealSlot: { type: 'string', enum: ['breakfast', 'lunch', 'dinner', 'snack', 'drink'] },
       logDate: { type: 'string', description: 'YYYY-MM-DD (defaults to today)' },
       memberId: { type: 'string' },
@@ -1709,7 +1719,10 @@ const logFoodTool: RegisteredTool = {
     const args = z
       .object({
         title: z.string().min(1),
-        mealSlot: z.enum(['breakfast', 'lunch', 'dinner', 'snack', 'drink']).default('snack'),
+        eatenTime: z.string().max(64).optional(),
+        loggedAt: z.string().max(64).optional(),
+        forceDuplicate: z.boolean().default(false),
+        mealSlot: z.enum(['breakfast', 'lunch', 'dinner', 'snack', 'drink']).optional(),
         logDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default(todayIsoDate()),
         memberId: z.string().optional(),
         productId: z.string().nullable().optional(),
@@ -1731,6 +1744,8 @@ const logFoodTool: RegisteredTool = {
 
     const effectiveMemberId = args.memberId ?? ctx.memberId ?? 'default-member'
     const effectiveHouseholdId = ctx.householdId ?? 'default-household'
+    const effectiveLoggedAt = parseNaturalEatenTime(args.logDate, args.eatenTime, args.loggedAt)
+    const effectiveMealSlot = args.mealSlot ?? inferMealSlotFromDate(effectiveLoggedAt)
 
     // If caller passed a multi-item meal/compound capture without a specific productId, delegate cleanly to log_meal_capture
     const compoundCandidateText = (args.rawInputText ?? args.title).trim()
@@ -1751,7 +1766,10 @@ const logFoodTool: RegisteredTool = {
         const delegated = await executeLogMealCapture(
           {
             rawInputText: compoundCandidateText,
-            mealSlot: args.mealSlot,
+            eatenTime: args.eatenTime,
+            loggedAt: args.loggedAt,
+            forceDuplicate: args.forceDuplicate,
+            mealSlot: effectiveMealSlot,
             logDate: args.logDate,
             memberId: args.memberId,
             captureMethod: args.captureMethod,
@@ -1768,6 +1786,27 @@ const logFoodTool: RegisteredTool = {
       }
     }
 
+    if (!args.forceDuplicate) {
+      const dupes = await findPossibleDuplicateFoodLogs(ctx, {
+        householdId: effectiveHouseholdId,
+        memberId: effectiveMemberId,
+        logDate: args.logDate,
+        title: args.title,
+        rawInputText: args.rawInputText,
+        productId: args.productId,
+        targetTime: effectiveLoggedAt,
+      })
+      if (dupes.length > 0) {
+        const first = dupes[0]!
+        return {
+          ok: false,
+          possibleDuplicate: true,
+          existingMatches: dupes,
+          message: `Similar food "${first.title}" (${first.calories} kcal) is already logged around ${first.clockTime || first.logDate}. Ask the user if they ate it again (retry with forceDuplicate: true) or meant the existing entry (${first.url}).`,
+        }
+      }
+    }
+
     const saved = await ctx.dbRuntime.runSafe<StoredFoodLogRecord>(
       async (db) => {
         if (!isUuid(effectiveHouseholdId) || !isUuid(effectiveMemberId)) {
@@ -1779,7 +1818,7 @@ const logFoodTool: RegisteredTool = {
             householdId: effectiveHouseholdId,
             memberId: effectiveMemberId,
             logDate: args.logDate,
-            mealSlot: args.mealSlot,
+            mealSlot: effectiveMealSlot,
             entryKind: isUuid(args.productId) ? 'product' : 'quick_manual',
             productId: isUuid(args.productId) ? args.productId : null,
             title: args.title,
@@ -1796,7 +1835,7 @@ const logFoodTool: RegisteredTool = {
             fiberG: Math.round(args.fiberG * 10) / 10,
             addedSugarG: Math.round(args.addedSugarG * 10) / 10,
             sodiumMg: Math.round(args.sodiumMg),
-            loggedAt: new Date(),
+            loggedAt: effectiveLoggedAt,
             updatedAt: new Date(),
           })
           .returning()
@@ -1813,7 +1852,7 @@ const logFoodTool: RegisteredTool = {
           householdId: effectiveHouseholdId,
           memberId: effectiveMemberId,
           logDate: args.logDate,
-          mealSlot: args.mealSlot,
+          mealSlot: effectiveMealSlot,
           productId: args.productId ?? null,
           recipeId: null,
           title: args.title,
@@ -1832,7 +1871,7 @@ const logFoodTool: RegisteredTool = {
           fiberG: Math.round(args.fiberG * 10) / 10,
           addedSugarG: Math.round(args.addedSugarG * 10) / 10,
           sodiumMg: Math.round(args.sodiumMg),
-          loggedAt: now,
+          loggedAt: effectiveLoggedAt,
           updatedAt: now,
         }
         ctx.dbRuntime.memory.foodLogs.set(id, record)

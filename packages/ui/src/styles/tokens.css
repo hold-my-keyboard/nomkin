@@ -93,6 +93,92 @@ body {
   image-rendering: crisp-edges;
 }
 
+/* Lively retro sprite animations for the Nomkin staff squad */
+@keyframes nomkin-dance {
+  0%, 100% {
+    transform: translateY(0) rotate(0deg) scale(1, 1);
+  }
+  20% {
+    transform: translateY(1px) rotate(-2deg) scale(1.06, 0.94);
+  }
+  45% {
+    transform: translateY(-7px) rotate(-5deg) scale(0.96, 1.05);
+  }
+  70% {
+    transform: translateY(1px) rotate(2deg) scale(1.05, 0.95);
+  }
+  88% {
+    transform: translateY(-5px) rotate(5deg) scale(0.97, 1.04);
+  }
+}
+
+@keyframes nomkin-wiggle {
+  0%, 100% {
+    transform: translateY(0) rotate(-4deg);
+  }
+  50% {
+    transform: translateY(-3px) rotate(5deg);
+  }
+}
+
+@keyframes nomkin-think {
+  0%, 100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-4px) scale(1.02);
+  }
+}
+
+@keyframes nomkin-celebrate {
+  0%, 100% {
+    transform: translateY(0) rotate(0deg) scale(1);
+  }
+  30% {
+    transform: translateY(-10px) rotate(-8deg) scale(1.08);
+  }
+  65% {
+    transform: translateY(-8px) rotate(8deg) scale(1.06);
+  }
+}
+
+@keyframes nomkin-shadow-pulse {
+  0%, 100% {
+    transform: scaleX(1);
+    opacity: 0.34;
+  }
+  45% {
+    transform: scaleX(0.72);
+    opacity: 0.18;
+  }
+}
+
+.nomkin-anim-dance {
+  animation: nomkin-dance 1.05s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+}
+.nomkin-anim-wiggle {
+  animation: nomkin-wiggle 0.9s ease-in-out infinite;
+}
+.nomkin-anim-think {
+  animation: nomkin-think 1.6s ease-in-out infinite;
+}
+.nomkin-anim-celebrate {
+  animation: nomkin-celebrate 0.75s ease-in-out infinite;
+}
+.nomkin-shadow {
+  animation: nomkin-shadow-pulse 1.05s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nomkin-anim-dance,
+  .nomkin-anim-wiggle,
+  .nomkin-anim-think,
+  .nomkin-anim-celebrate,
+  .nomkin-shadow {
+    animation: none;
+  }
+}
+
 /* Clean gamified tactile button bevel */
 .nk-bevel-primary {
   box-shadow: 0 2px 0 0 color-mix(in srgb, var(--mp-primary) 55%, #000000);

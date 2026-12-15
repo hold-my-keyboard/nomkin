@@ -4,6 +4,7 @@
     BookMarked,
     Check,
     CheckCircle2,
+    Clock,
     ExternalLink,
     Loader2,
     Lock,
@@ -40,7 +41,14 @@
   import SaveMealToCookbookModal from '$lib/components/log/SaveMealToCookbookModal.svelte'
   import ComponentPickerSheet from './ComponentPickerSheet.svelte'
   import ServingsPicker from './ServingsPicker.svelte'
-  import { deleteFoodLog, MEAL_SLOTS } from '../_lib/api'
+  import { deleteFoodLog } from '../_lib/api'
+  import {
+    DAY_TIME_SLOTS,
+    buildLoggedAtIso,
+    extractTimeHHMM,
+    formatClockReadable,
+    legacyMealSlotForTime,
+  } from '$lib/client/time-slots'
   import { useMobileShell } from '../_lib/context.svelte'
   import type { FoodLogItem, MealSlot } from '../_lib/types'
 
@@ -70,6 +78,8 @@
 
   let title = $state('')
   let mealSlot = $state<MealSlot>('snack')
+  let timeHHMM = $state('12:30')
+  let initialTimeHHMM = $state('12:30')
   let servings = $state(1)
   let grams = $state<string | number | null>('')
   let calories = $state<number | null>(0)
@@ -172,6 +182,9 @@
     activeTab = isMealLikeLog(item) ? 'ingredients' : 'details'
     title = item.title
     mealSlot = item.mealSlot
+    const parsedTime = extractTimeHHMM(item.loggedAt, '12:30')
+    timeHHMM = parsedTime
+    initialTimeHHMM = parsedTime
     servings = normalizeServings(item.servings)
     grams = item.grams != null ? String(round1(item.grams)) : ''
     calories = Math.round(item.calories)
@@ -254,32 +267,38 @@
     errorMsg = null
     try {
       const base = originalSnapshot ?? item
+      const timeChanged = timeHHMM !== initialTimeHHMM
+      const nextLoggedAt = timeChanged ? buildLoggedAtIso(base.logDate, timeHHMM) : undefined
+      const nextSlot = timeChanged ? legacyMealSlotForTime(timeHHMM) : mealSlot
       const patch = isMeal
         ? {
             ...(title.trim() && title.trim() !== base.title ? { title: title.trim() } : {}),
-            ...(mealSlot !== base.mealSlot ? { mealSlot } : {}),
+            ...(nextLoggedAt ? { loggedAt: nextLoggedAt, mealSlot: nextSlot } : {}),
             ...(markVerified ? { enrichmentStatus: 'verified' as const } : {}),
           }
-        : buildDirtyLogPatch(
-            base,
-            {
-              title: title.trim() || base.title,
-              mealSlot,
-              servings: normalizeServings(servings),
-              grams: parseOptionalNonNegNum(grams),
-              calories: Math.min(20000, toFiniteNum(calories, 0)),
-              proteinG: Math.min(2000, toFiniteNum(proteinG, 0)),
-              carbsG: Math.min(2000, toFiniteNum(carbsG, 0)),
-              fatG: Math.min(2000, toFiniteNum(fatG, 0)),
-              fiberG: Math.min(500, toFiniteNum(fiberG, 0)),
-              addedSugarG: Math.min(1000, toFiniteNum(addedSugarG, 0)),
-              sodiumMg: Math.min(50000, toFiniteNum(sodiumMg, 0)),
-            },
-            {
-              autoScale,
-              ...(markVerified ? { enrichmentStatus: 'verified' } : {}),
-            },
-          )
+        : {
+            ...buildDirtyLogPatch(
+              base,
+              {
+                title: title.trim() || base.title,
+                mealSlot: nextSlot,
+                servings: normalizeServings(servings),
+                grams: parseOptionalNonNegNum(grams),
+                calories: Math.min(20000, toFiniteNum(calories, 0)),
+                proteinG: Math.min(2000, toFiniteNum(proteinG, 0)),
+                carbsG: Math.min(2000, toFiniteNum(carbsG, 0)),
+                fatG: Math.min(2000, toFiniteNum(fatG, 0)),
+                fiberG: Math.min(500, toFiniteNum(fiberG, 0)),
+                addedSugarG: Math.min(1000, toFiniteNum(addedSugarG, 0)),
+                sodiumMg: Math.min(50000, toFiniteNum(sodiumMg, 0)),
+              },
+              {
+                autoScale,
+                ...(markVerified ? { enrichmentStatus: 'verified' } : {}),
+              },
+            ),
+            ...(nextLoggedAt ? { loggedAt: nextLoggedAt } : {}),
+          }
 
       if (Object.keys(patch).length === 0) {
         saving = false
@@ -311,9 +330,12 @@
     errorMsg = null
     try {
       const base = originalSnapshot ?? item
-      const headerPatch: { title?: string; mealSlot?: MealSlot } = {}
+      const headerPatch: { title?: string; loggedAt?: string; mealSlot?: MealSlot } = {}
       if (title.trim() && title.trim() !== base.title) headerPatch.title = title.trim()
-      if (mealSlot !== base.mealSlot) headerPatch.mealSlot = mealSlot
+      if (timeHHMM !== initialTimeHHMM) {
+        headerPatch.loggedAt = buildLoggedAtIso(base.logDate, timeHHMM)
+        headerPatch.mealSlot = legacyMealSlotForTime(timeHHMM)
+      }
       if (Object.keys(headerPatch).length > 0) {
         await patchFoodLog(targetId, headerPatch)
       }
@@ -422,8 +444,9 @@
 <Sheet
   open={Boolean(item)}
   title={item?.title ?? 'Edit Meal'}
-  description={item?.logDate}
+  description={item ? `${item.logDate} · ${formatClockReadable(timeHHMM)}` : undefined}
   onclose={handleClose}
+  class="h-dvh max-h-dvh rounded-none sm:h-auto sm:max-h-[90dvh] sm:rounded-t-2xl"
   bodyClass="space-y-4"
 >
   {#snippet headerExtra()}
@@ -630,22 +653,32 @@
           </div>
         {/if}
 
-        <!-- Meal Slot -->
-        <div class="space-y-1.5">
-          <span class="text-xs font-semibold text-fg">Meal Slot</span>
-          <div class="flex flex-wrap items-center gap-1.5">
-            {#each MEAL_SLOTS as slot (slot.id)}
+        <!-- Time Eaten -->
+        <div class="space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-semibold text-fg">Time Eaten</span>
+            <label class="inline-flex items-center gap-1.5 rounded-xl border border-primary/45 bg-sidebar-accent px-2.5 py-1.5 text-xs font-bold text-sidebar-accent-fg cursor-pointer">
+              <Clock class="h-3.5 w-3.5 text-primary" />
+              <input
+                type="time"
+                aria-label="Time eaten"
+                bind:value={timeHHMM}
+                class="bg-transparent font-mono text-xs font-bold text-sidebar-accent-fg focus:outline-none cursor-pointer"
+              />
+            </label>
+          </div>
+          <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            {#each DAY_TIME_SLOTS as slot (slot.id)}
               <button
                 type="button"
-                aria-pressed={mealSlot === slot.id}
-                onclick={() => (mealSlot = slot.id)}
-                class={`min-h-10 rounded-full px-3.5 text-xs font-medium border transition cursor-pointer ${
-                  mealSlot === slot.id
+                onclick={() => (timeHHMM = slot.defaultTime)}
+                class={`min-h-9 shrink-0 rounded-full px-3 text-xs font-semibold border transition cursor-pointer ${
+                  timeHHMM === slot.defaultTime
                     ? 'bg-primary text-primary-fg border-primary'
                     : 'bg-surface-raised text-muted border-border hover:text-fg'
                 }`}
               >
-                {slot.label}
+                {slot.quickLabel}
               </button>
             {/each}
           </div>

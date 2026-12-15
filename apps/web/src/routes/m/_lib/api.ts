@@ -367,7 +367,8 @@ export async function fetchDayLogs(date: string, memberId?: string | null, membe
 export interface CreateFoodLogPayload {
   memberId?: string
   logDate: string
-  mealSlot: MealSlot
+  loggedAt?: string
+  mealSlot?: MealSlot
   productId?: string | null
   title: string
   rawInputText?: string

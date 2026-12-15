@@ -79,7 +79,8 @@ const CreateFoodLogItemInputSchema = z.object({
 const CreateFoodLogSchema = z.object({
   memberId: z.string().uuid().nullable().optional(),
   logDate: z.string().regex(ISO_DATE_RE, 'logDate must be YYYY-MM-DD').optional(),
-  mealSlot: z.enum(['breakfast', 'lunch', 'dinner', 'snack', 'drink']).default('snack'),
+  loggedAt: z.string().datetime({ offset: true }).optional(),
+  mealSlot: z.enum(['breakfast', 'lunch', 'dinner', 'snack', 'drink']).optional(),
   productId: z.string().uuid().nullable().optional(),
   recipeId: z.string().uuid().nullable().optional(),
   captureGroupId: z.string().uuid().nullable().optional(),
@@ -269,6 +270,18 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     const member = await resolveMemberForHousehold(householdId, user.id, body.memberId)
     const db = getDb()
     const logDate = body.logDate ?? getTodayDateString()
+    const parsedLoggedAt = body.loggedAt ? new Date(body.loggedAt) : undefined
+    const effectiveLoggedAt =
+      parsedLoggedAt && !Number.isNaN(parsedLoggedAt.getTime()) ? parsedLoggedAt : undefined
+    const inferredSlot = ((): 'breakfast' | 'lunch' | 'dinner' | 'snack' | 'drink' => {
+      if (body.mealSlot) return body.mealSlot
+      const refDate = effectiveLoggedAt ?? new Date()
+      const h = refDate.getHours()
+      if (h >= 5 && h < 11) return 'breakfast'
+      if (h >= 11 && h < 15) return 'lunch'
+      if (h >= 17 && h < 21) return 'dinner'
+      return 'snack'
+    })()
     const shouldQueue = Boolean(body.enqueueSolidify)
 
     // --- PATH 1: Recipe Instantiation (`recipeId` with 5-tier household bindings) ---
@@ -287,7 +300,8 @@ export const POST: RequestHandler = async ({ locals, request }) => {
             householdId,
             memberId: member.id,
             logDate,
-            mealSlot: body.mealSlot,
+            mealSlot: inferredSlot,
+            ...(effectiveLoggedAt ? { loggedAt: effectiveLoggedAt } : {}),
             productId: null,
             recipeId: recipe.id,
             recipeRevisionUsed: recipe.currentRevision,
@@ -483,7 +497,8 @@ export const POST: RequestHandler = async ({ locals, request }) => {
             householdId,
             memberId: member.id,
             logDate,
-            mealSlot: body.mealSlot,
+            mealSlot: inferredSlot,
+            ...(effectiveLoggedAt ? { loggedAt: effectiveLoggedAt } : {}),
             productId: null,
             recipeId: body.recipeId ?? null,
             captureGroupId: body.captureGroupId ?? null,
@@ -646,7 +661,8 @@ export const POST: RequestHandler = async ({ locals, request }) => {
         householdId,
         memberId: member.id,
         logDate,
-        mealSlot: body.mealSlot,
+        mealSlot: inferredSlot,
+        ...(effectiveLoggedAt ? { loggedAt: effectiveLoggedAt } : {}),
         productId: activeProduct?.id ?? null,
         recipeId: body.recipeId ?? null,
         captureGroupId: body.captureGroupId ?? null,

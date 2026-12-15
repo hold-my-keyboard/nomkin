@@ -24,6 +24,7 @@ const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const UpdateFoodLogSchema = z.object({
   memberId: z.string().uuid().optional(),
   logDate: z.string().regex(ISO_DATE_RE, 'logDate must be YYYY-MM-DD').optional(),
+  loggedAt: z.string().datetime({ offset: true }).optional(),
   mealSlot: z.enum(['breakfast', 'lunch', 'dinner', 'snack', 'drink']).optional(),
   productId: z.string().uuid().nullable().optional(),
   title: z.string().trim().min(1).max(300).optional(),
@@ -138,6 +139,10 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
 
       if (body.memberId !== undefined) updates.memberId = body.memberId
       if (body.logDate !== undefined) updates.logDate = body.logDate
+      if (body.loggedAt !== undefined) {
+        const dt = new Date(body.loggedAt)
+        if (!Number.isNaN(dt.getTime())) updates.loggedAt = dt
+      }
       if (body.mealSlot !== undefined) updates.mealSlot = body.mealSlot
       if (body.productId !== undefined) updates.productId = body.productId
       if (body.title !== undefined) updates.title = body.title
