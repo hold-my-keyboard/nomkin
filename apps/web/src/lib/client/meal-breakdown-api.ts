@@ -440,6 +440,8 @@ export function isMealLikeLog(
 export function itemNeedsBrand(
   item: Pick<FoodLogItemDTO, 'isAmbiguous' | 'enrichmentStatus' | 'productId'>,
 ): boolean {
+  if (item.enrichmentStatus === 'verified' && !item.isAmbiguous) return false
+  if (item.enrichmentStatus === 'queued' || item.enrichmentStatus === 'researching') return false
   return Boolean(item.isAmbiguous || item.enrichmentStatus === 'needs_confirm' || !item.productId)
 }
 
@@ -1465,6 +1467,55 @@ export async function fetchProductsByIds(ids: readonly string[]): Promise<Hydrat
   return out
 }
 
+const CLIENT_SEARCH_STOPWORDS = new Set([
+  'with',
+  'and',
+  'for',
+  'the',
+  'of',
+  'on',
+  'in',
+  'at',
+  'to',
+  'by',
+  'from',
+  'some',
+  'my',
+  'home',
+  'made',
+  'homemade',
+  'fresh',
+  'style',
+  'plus',
+])
+
+function cleanSearchTokens(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/\bmayonaise\b/g, 'mayonnaise')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .split(' ')
+    .filter((t) => t.length >= 2 && !CLIENT_SEARCH_STOPWORDS.has(t))
+}
+
+function productMatchesMeaningfulQuery(queryTokens: readonly string[], prod: HydratedProductPreviewDTO): boolean {
+  if (queryTokens.length === 0) return true
+  const hayTokens = new Set(cleanSearchTokens(`${prod.brand ?? ''} ${prod.name} ${prod.canonicalKey ?? ''}`))
+  if (hayTokens.size === 0) return false
+  let hits = 0
+  for (const qt of queryTokens) {
+    const stem = qt.length > 3 && qt.endsWith('s') ? qt.slice(0, -1) : qt
+    for (const ht of hayTokens) {
+      const hStem = ht.length > 3 && ht.endsWith('s') ? ht.slice(0, -1) : ht
+      if (ht === qt || hStem === stem) {
+        hits++
+        break
+      }
+    }
+  }
+  return hits / queryTokens.length >= 0.45
+}
+
 export async function searchCatalogAndPantry(
   query: string,
   options?: {
@@ -1472,7 +1523,8 @@ export async function searchCatalogAndPantry(
     limit?: number
   },
 ): Promise<PantryCatalogMatch[]> {
-  const q = query.trim()
+  const cleanedTokens = cleanSearchTokens(query)
+  const q = cleanedTokens.length > 0 ? cleanedTokens.join(' ') : query.trim()
   const qs = new URLSearchParams()
   if (q) qs.set('q', q)
   qs.set('limit', String(options?.limit ?? 16))
@@ -1515,6 +1567,8 @@ export async function searchCatalogAndPantry(
   const pushUnique = (prod: HydratedProductPreviewDTO) => {
     if (!prod?.id || seenIds.has(prod.id)) return
     if (prod.status === 'quarantined' || prod.status === 'archived') return
+    // Filter out unrelated stopword hits (e.g. "Ramen bowl with beef" for "chicken salad")
+    if (cleanedTokens.length > 0 && !productMatchesMeaningfulQuery(cleanedTokens, prod)) return
     seenIds.add(prod.id)
     allProducts.push(prod)
   }

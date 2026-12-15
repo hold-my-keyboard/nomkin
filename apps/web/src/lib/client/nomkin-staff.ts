@@ -1,6 +1,6 @@
 export type NomkinStaffId = 'chef' | 'researcher' | 'vision' | 'shopper' | 'scribe' | 'chat'
 
-export type NomkinMood = 'idle' | 'dance' | 'wiggle' | 'think' | 'celebrate'
+export type NomkinMood = 'idle' | 'walk' | 'dance' | 'wiggle' | 'think' | 'celebrate' | 'oops'
 
 export interface NomkinStaffMember {
   id: NomkinStaffId
@@ -15,47 +15,47 @@ export interface NomkinStaffMember {
 export const NOMKIN_STAFF: Record<NomkinStaffId, NomkinStaffMember> = {
   chef: {
     id: 'chef',
-    name: 'Chef Nomkin',
-    role: 'Meals & Kitchen',
+    name: 'Miso',
+    role: 'Meal Chef',
     sprite: '/brand/staff/chef.png',
     defaultMood: 'dance',
     bubbleAccent: 'border-primary/45',
     quips: [
-      'Cooking up your meal breakdown!',
-      'Tasting macros and balancing portions…',
-      'Plating your food timeline!',
+      'Breaking down your meal ingredients…',
+      'Balancing macros and portions!',
+      'Plating everything onto your timeline!',
     ],
   },
   researcher: {
     id: 'researcher',
-    name: 'Scout Nomkin',
-    role: 'Nutrition Detective',
+    name: 'Scout',
+    role: 'Label Detective',
     sprite: '/brand/staff/researcher.png',
     defaultMood: 'wiggle',
     bubbleAccent: 'border-xp/50',
     quips: [
-      'Sniffing out real nutrition labels…',
-      'Inspecting calories & serving sizes!',
+      'Sniffing out verified nutrition labels…',
+      'Checking real calories & serving sizes!',
       'Cross-checking USDA & store labels…',
     ],
   },
   vision: {
     id: 'vision',
-    name: 'Lens Nomkin',
-    role: 'Photo & Label Scanner',
+    name: 'Snap',
+    role: 'Photo Scanner',
     sprite: '/brand/staff/vision.png',
     defaultMood: 'wiggle',
     bubbleAccent: 'border-gold/55',
     quips: [
       'Zooming in on your photo!',
       'Reading every detail on the label…',
-      'Estimating portions like a pro!',
+      'Sizing up portions like a pro!',
     ],
   },
   shopper: {
     id: 'shopper',
-    name: 'Cart Nomkin',
-    role: 'Store & Deals Scout',
+    name: 'Dash',
+    role: 'Store Runner',
     sprite: '/brand/staff/shopper.png',
     defaultMood: 'dance',
     bubbleAccent: 'border-streak/50',
@@ -67,28 +67,28 @@ export const NOMKIN_STAFF: Record<NomkinStaffId, NomkinStaffMember> = {
   },
   scribe: {
     id: 'scribe',
-    name: 'Scribe Nomkin',
-    role: 'Cookbook & Recipes',
+    name: 'Quill',
+    role: 'Cookbook Keeper',
     sprite: '/brand/staff/scribe.png',
     defaultMood: 'think',
     bubbleAccent: 'border-level/50',
     quips: [
-      'Flipping through the cookbook…',
-      'Hunting tasty recipes for your crew!',
+      'Flipping through your cookbooks…',
+      'Gathering tasty recipes for your crew!',
       'Inking ingredients & cook steps…',
     ],
   },
   chat: {
     id: 'chat',
-    name: 'Buddy Nomkin',
-    role: 'Kitchen Coach',
+    name: 'Pip',
+    role: 'Kitchen Buddy',
     sprite: '/brand/staff/chat.png',
     defaultMood: 'dance',
     bubbleAccent: 'border-primary/50',
     quips: [
       'Thinking through your question…',
       'Checking your day so nothing duplicates!',
-      'Got your back — let me check!',
+      'Got your back — let me look!',
     ],
   },
 }
@@ -118,17 +118,21 @@ export function staffForAgentId(agentId: string | null | undefined): NomkinStaff
 export function staffForJobType(jobType: string | null | undefined): NomkinStaffMember {
   switch ((jobType ?? '').toLowerCase()) {
     case 'solidify_log':
+    case 'generate_meal_plan':
     case 'plan_week':
       return NOMKIN_STAFF.chef
     case 'research_product':
       return NOMKIN_STAFF.researcher
     case 'analyze_meal_photo':
       return NOMKIN_STAFF.vision
+    case 'scout_stores':
+    case 'scout_deals':
     case 'discover_stores':
     case 'match_recipe_stores':
       return NOMKIN_STAFF.shopper
     case 'hunt_recipes':
     case 'import_recipe':
+    case 'promote_recipe':
     case 'canonicalize_recipe':
       return NOMKIN_STAFF.scribe
     default:
@@ -171,10 +175,83 @@ export function staffForToolName(toolName: string | null | undefined): NomkinSta
   ) {
     return NOMKIN_STAFF.chef
   }
-  if (name.includes('day_food_logs') || name.includes('duplicate')) {
-    return NOMKIN_STAFF.chat
-  }
   return NOMKIN_STAFF.chat
+}
+
+/**
+ * Strips robotic prefixes & raw hex UUIDs from job titles before displaying to humans.
+ */
+export function humanizeJobTitle(rawTitle: string | null | undefined): string {
+  const t = (rawTitle ?? '').trim()
+  if (!t) return 'your meal'
+  if (/^researching\s+food\s+log\s+[0-9a-f-]{6,}$/i.test(t)) {
+    return 'your meal'
+  }
+  const quoted = t.match(/^researching\s+"(.+)"$/i)
+  if (quoted?.[1]) return quoted[1].trim()
+  return t.replace(/^researching\s+/i, '').trim() || t
+}
+
+/**
+ * Turns raw provider/network/worker error strings into crisp, helpful explanations.
+ */
+export function friendlyJobError(rawError: string | null | undefined): string {
+  const raw = (rawError ?? '').trim()
+  if (!raw) return 'Something went wrong in the background worker — tap Retry or check Details.'
+  const low = raw.toLowerCase()
+  if (low.includes('401') || low.includes('unauthorized') || low.includes('invalid_api_key') || low.includes('invalid token')) {
+    return 'AI or search credentials rejected (HTTP 401) — check your API key in Settings.'
+  }
+  if (low.includes('429') || low.includes('rate limit') || low.includes('quota')) {
+    return 'AI provider hit a rate limit (429) — give it a moment and tap Retry.'
+  }
+  if (low.includes('timeout') || low.includes('timed out') || low.includes('aborted')) {
+    return 'Lookups took too long and timed out — tap Retry to run it again.'
+  }
+  if (low.includes('econnrefused') || low.includes('unreachable') || low.includes('fetch failed')) {
+    return 'Could not reach the AI worker service — check connection or tap Retry.'
+  }
+  if (low.includes('no ready') || low.includes('not configured') || low.includes('missing api key')) {
+    return 'No AI chat provider is configured yet — set one up in AI Providers settings.'
+  }
+  return raw.length > 150 ? `${raw.slice(0, 147)}…` : raw
+}
+
+export function routeIdleTips(pathname: string): readonly string[] {
+  if (pathname.startsWith('/log') || pathname === '/m' || pathname === '/m/') {
+    return [
+      'Tap any 15-minute slot on the timeline to log what you ate!',
+      'Homemade meals auto-split into ingredients — tap any pill to save it as a recipe!',
+      'Drag me around the page or chat with me anytime!',
+    ]
+  }
+  if (pathname.startsWith('/meals')) {
+    return [
+      'Quill can hunt new recipes or import any recipe URL straight into your cookbook!',
+      'Click any recipe to edit ingredients or match them to your local stores.',
+    ]
+  }
+  if (pathname.startsWith('/catalog')) {
+    return [
+      'Ask Scout to hunt down real nutrition cards and lower-cal swaps!',
+      'Verified product cards get reused automatically whenever you log meals.',
+    ]
+  }
+  if (pathname.startsWith('/stores')) {
+    return [
+      'Dash can discover nearby stores, check deals, and split your grocery list!',
+    ]
+  }
+  if (pathname.startsWith('/chat')) {
+    return [
+      'Tell me what you ate with a photo — I’ll check your timeline so nothing duplicates!',
+    ]
+  }
+  return [
+    'Your daily rollup stays live — jump to Food Log whenever you’re ready to add a meal!',
+    'Click any bar on the 7-Day Trend to jump straight to that day’s timeline.',
+    'Tap me anytime or drag me wherever you want on the page!',
+  ]
 }
 
 export function friendlyToolSpeech(toolName: string | null | undefined, detail?: string | null): string {
@@ -190,7 +267,7 @@ export function friendlyToolSpeech(toolName: string | null | undefined, detail?:
     return 'Updating your existing food entry cleanly!'
   }
   if (name === 'search_catalog') {
-    return cleanDetail ? `Checking our pantry & catalog for ${cleanDetail}…` : 'Checking the product catalog…'
+    return cleanDetail ? `Checking catalog for ${cleanDetail}…` : 'Checking the product catalog…'
   }
   if (name === 'research_product') {
     return cleanDetail ? `Inspecting real nutrition labels for ${cleanDetail}…` : 'Sniffing out verified nutrition labels…'
@@ -202,7 +279,7 @@ export function friendlyToolSpeech(toolName: string | null | undefined, detail?:
     return 'Checking evidence-based nutrition science…'
   }
   if (name === 'pantry_lookup') {
-    return 'Peeking inside your fridge & pantry…'
+    return 'Checking your saved kitchen staples…'
   }
   if (name === 'recipe_search' || name === 'get_recipe_wiki') {
     return 'Flipping through your cookbooks…'

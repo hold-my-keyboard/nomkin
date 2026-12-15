@@ -361,6 +361,24 @@
     }
   }
 
+  async function handleLooksGoodGeneric() {
+    if (saving || researching) return
+    saving = true
+    inlineError = null
+    try {
+      const res = await updateLogItem(logId, item.id, {
+        clearAmbiguity: true,
+        enrichmentStatus: 'verified',
+      })
+      onUpdated(res.log)
+      triggerResolvedFlash()
+    } catch (err) {
+      inlineError = err instanceof Error ? err.message : 'Failed to confirm ingredient'
+    } finally {
+      saving = false
+    }
+  }
+
   async function handleRemove() {
     if (removing || saving) return
     removing = true
@@ -597,7 +615,7 @@
     </div>
   </div>
 
-  <!-- Live Dancing Scout Nomkin Speech Bubble (Replaces sterile technical log wall!) -->
+  <!-- Live Dancing Scout Speech Bubble (Replaces sterile technical log wall!) -->
   {#if researching}
     <div
       class="rounded-2xl border border-xp/45 bg-sidebar-accent/35 p-3 space-y-2.5"
@@ -654,17 +672,30 @@
   {:else if needsBrand}
     <!-- Inline 3-Way Uncertain / Needs-Brand Resolver (Zero Modal Hop!) -->
     <div class="rounded-xl border border-warning/35 bg-surface/90 p-3 space-y-2.5">
-      <div class="flex items-start gap-2 text-xs">
-        <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
-        <p class="text-fg/95 leading-snug">
-          {#if item.clarifyingQuestion}
-            {item.clarifyingQuestion}
-          {:else if item.ambiguityReason}
-            {item.ambiguityReason}
-          {:else}
-            Pick the exact brand from Pantry/Catalog, or enter the brand below so AI can pull the real nutrition label.
-          {/if}
-        </p>
+      <div class="flex items-start justify-between gap-2 text-xs">
+        <div class="flex items-start gap-2 min-w-0">
+          <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
+          <p class="text-fg/95 leading-snug">
+            {#if item.clarifyingQuestion}
+              {item.clarifyingQuestion}
+            {:else if item.ambiguityReason}
+              {item.ambiguityReason}
+            {:else}
+              Homemade or generic? Tap <strong>Looks Good</strong> — or clarify details/brand below to pull a store label.
+            {/if}
+          </p>
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          disabled={saving || researching}
+          onclick={handleLooksGoodGeneric}
+          class="h-7 shrink-0 px-2.5 text-[11px]"
+          title="Keep as homemade / generic whole food without picking a store brand"
+        >
+          <CheckCircle2 class="h-3 w-3 text-success" /> Looks Good
+        </Button>
       </div>
 
       <!-- Way 1: High-Contrast Quick-Pick Chips -->
@@ -720,7 +751,7 @@
           type="text"
           bind:value={brandHint}
           disabled={researching}
-          placeholder='Enter exact brand & item, e.g. "Oroweat 12 Grains & Seeds Bread"'
+          placeholder='Optional: specify brand or detail (e.g. "Duke’s Light Mayo")'
           class={`min-w-0 flex-1 rounded-lg border border-input bg-bg/60 px-3 text-xs text-fg placeholder:text-muted focus:border-primary focus:outline-none ${variant === 'mobile' ? 'h-10' : 'h-9'}`}
         />
         <Button
@@ -730,7 +761,7 @@
           disabled={researching || saving}
           class={variant === 'mobile' ? 'h-10 shrink-0' : 'h-9 shrink-0 px-3.5'}
         >
-          <Sparkles class="h-3.5 w-3.5" /> Research Real Product
+          <Sparkles class="h-3.5 w-3.5" /> Look Up
         </Button>
       </form>
     </div>

@@ -545,6 +545,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
           householdId,
           memberId: member.id,
           scope: householdScope(householdId),
+          title: (body.rawInputText || body.title).trim().slice(0, 80),
         })
       }
 
@@ -696,6 +697,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
         householdId,
         memberId: member.id,
         scope: householdScope(householdId),
+        title: (rawCaptureText || body.title).trim().slice(0, 80),
       })
     }
 

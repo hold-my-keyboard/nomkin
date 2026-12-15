@@ -4,6 +4,7 @@
   interface Props {
     staff?: NomkinStaffId | NomkinStaffMember
     mood?: NomkinMood
+    facing?: 'left' | 'right'
     speech?: string | null
     subtext?: string | null
     size?: 'sm' | 'md' | 'lg'
@@ -16,6 +17,7 @@
   let {
     staff = 'chef',
     mood,
+    facing = 'right',
     speech = null,
     subtext = null,
     size = 'md',
@@ -30,6 +32,8 @@
 
   const animClass = $derived.by(() => {
     switch (effectiveMood) {
+      case 'walk':
+        return 'nomkin-anim-walk'
       case 'dance':
         return 'nomkin-anim-dance'
       case 'wiggle':
@@ -38,6 +42,10 @@
         return 'nomkin-anim-think'
       case 'celebrate':
         return 'nomkin-anim-celebrate'
+      case 'oops':
+        return 'nomkin-anim-oops'
+      case 'idle':
+        return 'nomkin-anim-idle'
       default:
         return ''
     }
@@ -66,6 +74,13 @@
       >
         ★
       </span>
+    {:else if effectiveMood === 'oops'}
+      <span
+        aria-hidden="true"
+        class="pointer-events-none absolute -top-2 -right-1 inline-flex h-4 w-4 items-center justify-center rounded-full bg-danger text-[10px] font-black text-white shadow-sm animate-bounce"
+      >
+        !
+      </span>
     {:else if thinking}
       <span
         aria-hidden="true"
@@ -77,15 +92,20 @@
       </span>
     {/if}
 
-    <img
-      src={member.sprite}
-      alt={member.name}
-      class={`${spriteSizes[size]} pixel-art drop-shadow-sm ${animClass}`}
-    />
+    <div class={facing === 'left' ? '-scale-x-100' : ''}>
+      <img
+        src={member.sprite}
+        alt={member.name}
+        draggable="false"
+        class={`${spriteSizes[size]} pixel-art drop-shadow-sm ${animClass}`}
+      />
+    </div>
     <span
       aria-hidden="true"
       class={`mt-0.5 rounded-full bg-black/40 blur-[1px] ${shadowSizes[size]} ${
-        effectiveMood === 'dance' || effectiveMood === 'celebrate' ? 'nomkin-shadow' : 'opacity-25'
+        effectiveMood === 'dance' || effectiveMood === 'celebrate' || effectiveMood === 'walk'
+          ? 'nomkin-shadow'
+          : 'opacity-25'
       }`}
     ></span>
   </div>
@@ -96,7 +116,9 @@
       <button
         type="button"
         {onclick}
-        class={`relative min-w-0 max-w-xs sm:max-w-sm rounded-2xl rounded-bl-sm border bg-surface px-3 py-2 text-left shadow-sm transition hover:brightness-105 cursor-pointer ${member.bubbleAccent}`}
+        class={`relative min-w-0 max-w-xs sm:max-w-sm rounded-2xl rounded-bl-sm border bg-surface px-3 py-2 text-left shadow-sm transition hover:brightness-105 cursor-pointer ${
+          effectiveMood === 'oops' ? 'border-danger/55' : member.bubbleAccent
+        }`}
       >
         <div class="flex items-center gap-1.5">
           <span class="text-[11px] font-extrabold tracking-tight text-fg">{member.name}</span>
@@ -111,7 +133,9 @@
       </button>
     {:else}
       <div
-        class={`relative min-w-0 max-w-xs sm:max-w-sm rounded-2xl rounded-bl-sm border bg-surface px-3 py-2 text-left shadow-sm ${member.bubbleAccent}`}
+        class={`relative min-w-0 max-w-xs sm:max-w-sm rounded-2xl rounded-bl-sm border bg-surface px-3 py-2 text-left shadow-sm ${
+          effectiveMood === 'oops' ? 'border-danger/55' : member.bubbleAccent
+        }`}
       >
         <div class="flex items-center gap-1.5">
           <span class="text-[11px] font-extrabold tracking-tight text-fg">{member.name}</span>

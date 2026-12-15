@@ -30,6 +30,7 @@
     type ThemePreference,
   } from '@meal-plan/ui'
   import { appState } from '$lib/client/state.svelte'
+  import JobQueueDrawer from '$lib/components/JobQueueDrawer.svelte'
   import { createMobileShellContext } from './_lib/context.svelte'
 
   interface Props {
@@ -132,6 +133,9 @@
         </div>
 
         <div class="flex items-center gap-1 shrink-0">
+          {#if shell.user?.id}
+            <JobQueueDrawer compact={true} userId={shell.user.id} />
+          {/if}
           {#if shell.totalPendingCount > 0}
             <button
               type="button"

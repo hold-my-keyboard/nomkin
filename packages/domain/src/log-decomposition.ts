@@ -185,6 +185,217 @@ export const LogDecompositionPlanSchema = z.object({
 
 export type LogDecompositionPlan = z.infer<typeof LogDecompositionPlanSchema>
 
+const PRODUCT_KIND_ALIASES: Record<string, ProductKind> = {
+  packaged_sku: 'packaged_sku',
+  packaged: 'packaged_sku',
+  branded: 'packaged_sku',
+  brand: 'packaged_sku',
+  condiment: 'packaged_sku',
+  drink: 'packaged_sku',
+  beverage: 'packaged_sku',
+  snack: 'packaged_sku',
+  whole_food: 'whole_food',
+  whole: 'whole_food',
+  fresh: 'whole_food',
+  generic: 'whole_food',
+  homemade: 'whole_food',
+  produce: 'whole_food',
+  meat: 'whole_food',
+  poultry: 'whole_food',
+  seafood: 'whole_food',
+  dairy: 'whole_food',
+  prepared_retail: 'prepared_retail',
+  deli: 'prepared_retail',
+  bakery: 'prepared_retail',
+  prepared: 'prepared_retail',
+  restaurant_menu: 'restaurant_menu',
+  restaurant: 'restaurant_menu',
+  fast_food: 'restaurant_menu',
+  takeout: 'restaurant_menu',
+  supplement: 'supplement',
+}
+
+function coercePositiveNum(v: unknown, fallback: number): number {
+  const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v.trim()) : Number.NaN
+  return Number.isFinite(n) && n > 0 ? n : fallback
+}
+
+function coerceNonNegNum(v: unknown): number | undefined {
+  const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v.trim()) : Number.NaN
+  return Number.isFinite(n) && n >= 0 ? n : undefined
+}
+
+function normalizeProductKind(v: unknown): ProductKind | undefined {
+  if (typeof v !== 'string') return undefined
+  const key = v.trim().toLowerCase().replace(/[\s-]+/g, '_')
+  return PRODUCT_KIND_ALIASES[key]
+}
+
+function normalizeMealSlotHint(v: unknown): 'breakfast' | 'lunch' | 'dinner' | 'snack' | 'drink' | null {
+  if (typeof v !== 'string') return null
+  const low = v.trim().toLowerCase()
+  if (low === 'breakfast' || low === 'lunch' || low === 'dinner' || low === 'snack' || low === 'drink') {
+    return low
+  }
+  if (low === 'beverage' || low === 'soda' || low === 'coffee') return 'drink'
+  return null
+}
+
+function normalizeConstraintList(raw: unknown): unknown[] {
+  if (!Array.isArray(raw)) return []
+  const validFields = new Set<string>(LOCKABLE_NUTRITION_FIELDS)
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((c) => {
+      const fieldRaw = typeof c.field === 'string' ? c.field.trim() : ''
+      const field = validFields.has(fieldRaw) ? fieldRaw : fieldRaw === 'kcal' ? 'calories' : null
+      const val = coerceNonNegNum(c.value)
+      if (!field || val === undefined) return null
+      const mode = c.mode === 'per_unit' ? 'per_unit' : 'total'
+      return {
+        field,
+        mode,
+        value: val,
+        unit: typeof c.unit === 'string' ? c.unit : field === 'calories' ? 'kcal' : 'g',
+        rawFragment: typeof c.rawFragment === 'string' && c.rawFragment.trim() ? c.rawFragment : `${val}`,
+        appliesToHint: typeof c.appliesToHint === 'string' ? c.appliesToHint : null,
+        source:
+          c.source === 'manual_edit' || c.source === 'scale_reading' || c.source === 'label_override'
+            ? c.source
+            : 'utterance',
+      }
+    })
+    .filter(Boolean)
+}
+
+/**
+ * Coerces common LLM JSON quirks (string numbers, synonym productKinds, `grams: 0`,
+ * omitted optional arrays/rawInput) before strict Zod validation so Stage A never
+ * silently discards a good AI meal decomposition!
+ */
+export function normalizeStageAPlanJson(raw: unknown, rawInput: string): unknown {
+  if (!raw || typeof raw !== 'object') return raw
+  const obj = raw as Record<string, unknown>
+  const rawEntries = Array.isArray(obj.entries) ? obj.entries : []
+
+  const entries = rawEntries
+    .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === 'object'))
+    .map((entry) => {
+      const rawComps = Array.isArray(entry.components) ? entry.components : []
+      const components = rawComps
+        .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+        .map((comp) => {
+          const name = typeof comp.name === 'string' ? cleanClausePrefix(comp.name) : ''
+          if (!name) return null
+          const gramsRaw = coercePositiveNum(comp.grams, 0)
+          const estRaw =
+            comp.estimatedMacros && typeof comp.estimatedMacros === 'object'
+              ? (comp.estimatedMacros as Record<string, unknown>)
+              : null
+          const estCal = estRaw ? coerceNonNegNum(estRaw.calories) : undefined
+          const estimatedMacros =
+            estRaw && estCal !== undefined
+              ? {
+                  calories: estCal,
+                  proteinG: coerceNonNegNum(estRaw.proteinG) ?? 0,
+                  carbsG: coerceNonNegNum(estRaw.carbsG) ?? 0,
+                  fatG: coerceNonNegNum(estRaw.fatG) ?? 0,
+                  ...(coerceNonNegNum(estRaw.fiberG) !== undefined ? { fiberG: coerceNonNegNum(estRaw.fiberG) } : {}),
+                  ...(coerceNonNegNum(estRaw.sugarG) !== undefined ? { sugarG: coerceNonNegNum(estRaw.sugarG) } : {}),
+                  ...(coerceNonNegNum(estRaw.addedSugarG) !== undefined
+                    ? { addedSugarG: coerceNonNegNum(estRaw.addedSugarG) }
+                    : {}),
+                  ...(coerceNonNegNum(estRaw.saturatedFatG) !== undefined
+                    ? { saturatedFatG: coerceNonNegNum(estRaw.saturatedFatG) }
+                    : {}),
+                  ...(coerceNonNegNum(estRaw.sodiumMg) !== undefined
+                    ? { sodiumMg: coerceNonNegNum(estRaw.sodiumMg) }
+                    : {}),
+                  ...(coerceNonNegNum(estRaw.cholesterolMg) !== undefined
+                    ? { cholesterolMg: coerceNonNegNum(estRaw.cholesterolMg) }
+                    : {}),
+                }
+              : undefined
+
+          return {
+            name,
+            canonicalKey:
+              typeof comp.canonicalKey === 'string' && comp.canonicalKey.trim()
+                ? comp.canonicalKey.trim().toLowerCase()
+                : normalizeCanonicalIngredientKey(name),
+            rawText: typeof comp.rawText === 'string' && comp.rawText.trim() ? comp.rawText.trim() : name,
+            quantity: coercePositiveNum(comp.quantity, 1),
+            unit: typeof comp.unit === 'string' && comp.unit.trim() ? comp.unit.trim() : 'serving',
+            grams: gramsRaw > 0 ? gramsRaw : null,
+            brandHint: typeof comp.brandHint === 'string' && comp.brandHint.trim() ? comp.brandHint.trim() : null,
+            productKind: normalizeProductKind(comp.productKind),
+            isAmbiguous: typeof comp.isAmbiguous === 'boolean' ? comp.isAmbiguous : undefined,
+            ambiguityReason:
+              typeof comp.ambiguityReason === 'string' && comp.ambiguityReason.trim()
+                ? comp.ambiguityReason.trim()
+                : null,
+            clarifyingQuestion:
+              typeof comp.clarifyingQuestion === 'string' && comp.clarifyingQuestion.trim()
+                ? comp.clarifyingQuestion.trim()
+                : null,
+            userConstraints: normalizeConstraintList(comp.userConstraints),
+            ...(estimatedMacros ? { estimatedMacros } : {}),
+          }
+        })
+        .filter(Boolean)
+
+      const entryKindRaw = typeof entry.entryKind === 'string' ? entry.entryKind.trim().toLowerCase() : ''
+      const entryKind =
+        entryKindRaw === 'product' ||
+        entryKindRaw === 'meal' ||
+        entryKindRaw === 'recipe' ||
+        entryKindRaw === 'quick_manual'
+          ? entryKindRaw
+          : components.length > 1
+            ? 'meal'
+            : 'product'
+
+      const title =
+        typeof entry.title === 'string' && entry.title.trim()
+          ? entry.title.trim()
+          : (components[0] as { name?: string } | undefined)?.name ?? rawInput.trim()
+
+      return {
+        entryKind,
+        title,
+        mealSlotHint: normalizeMealSlotHint(entry.mealSlotHint),
+        servings: coercePositiveNum(entry.servings, 1),
+        productKind: normalizeProductKind(entry.productKind),
+        isStandaloneSideOrDrink: Boolean(entry.isStandaloneSideOrDrink),
+        components,
+        userConstraints: normalizeConstraintList(entry.userConstraints),
+        recipeMatch: entry.recipeMatch && typeof entry.recipeMatch === 'object' ? entry.recipeMatch : null,
+      }
+    })
+
+  const classRaw = typeof obj.classification === 'string' ? obj.classification.trim().toLowerCase() : ''
+  const classification =
+    classRaw === 'single_product' ||
+    classRaw === 'composed_meal' ||
+    classRaw === 'compound_multi_entry' ||
+    classRaw === 'existing_recipe_match'
+      ? classRaw
+      : entries.length > 1
+        ? 'compound_multi_entry'
+        : entries[0]?.entryKind === 'meal'
+          ? 'composed_meal'
+          : 'single_product'
+
+  return {
+    classification,
+    rawInput: typeof obj.rawInput === 'string' && obj.rawInput.trim() ? obj.rawInput : rawInput,
+    entries,
+    globalConstraints: normalizeConstraintList(obj.globalConstraints),
+    clarifications: Array.isArray(obj.clarifications) ? obj.clarifications : [],
+    ...(typeof obj.notes === 'string' ? { notes: obj.notes } : {}),
+  }
+}
+
 /* ============================================================================
  * Deterministic User-Stated Constraint Extraction
  * ============================================================================ */
@@ -350,19 +561,116 @@ function toTitleCase(input: string): string {
     .join(' ')
 }
 
+export function normalizeCommonFoodTypos(input: string): string {
+  return input
+    .replace(/\bmayonaise\b/gi, 'mayonnaise')
+    .replace(/\bhome\s+made\b/gi, 'homemade')
+    .replace(/\bavacado\b/gi, 'avocado')
+    .replace(/\bbrocoli\b/gi, 'broccoli')
+    .replace(/\byogart\b/gi, 'yogurt')
+    .replace(/\bchiken\b/gi, 'chicken')
+    .replace(/\bsandwhich\b/gi, 'sandwich')
+}
+
+export function cleanClausePrefix(input: string): string {
+  return normalizeCommonFoodTypos(input)
+    .replace(/^(?:and|with|plus|on|in|some|my|a\s+side\s+of|side\s+of|made\s+with)\s+/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+const HOMEMADE_SALAD_RE = /\b(?:homemade\s+)?(chicken|tuna|egg)\s+salad\b/i
+const LIGHT_MAYO_MODIFIER_RE =
+  /\b(light|lite|low[- ]?fat|reduced[- ]?fat|regular|real|duke'?s?|hellmann'?s?)?\s*(?:mayo|mayonnaise)\b/i
+
+function maybeExpandHomemadeCompositeClause(clause: string): DecomposedComponent[] | null {
+  const cleaned = cleanClausePrefix(clause)
+  const saladMatch = cleaned.match(HOMEMADE_SALAD_RE)
+  if (!saladMatch) return null
+  const isHomemadeOrModified = /\bhomemade\b/i.test(cleaned) || /\b(?:with|using|made\s+with)\b/i.test(cleaned)
+  if (!isHomemadeOrModified) return null
+
+  const baseKind = saladMatch[1]!.toLowerCase()
+  const mayoMatch = cleaned.match(LIGHT_MAYO_MODIFIER_RE)
+  const mayoLabel = mayoMatch
+    ? mayoMatch[1]
+      ? `${mayoMatch[1].toLowerCase().startsWith('l') ? 'light' : mayoMatch[1].trim()} mayonnaise`
+      : 'mayonnaise'
+    : 'mayonnaise'
+
+  const baseComp: DecomposedComponent =
+    baseKind === 'chicken'
+      ? {
+          name: 'cooked chicken breast',
+          canonicalKey: 'cooked_chicken_breast',
+          rawText: 'cooked chicken breast',
+          quantity: 4,
+          unit: 'oz',
+          grams: 113,
+          productKind: 'whole_food',
+          isAmbiguous: false,
+          userConstraints: [],
+          estimatedMacros: { calories: 186, proteinG: 35, carbsG: 0, fatG: 4, fiberG: 0 },
+        }
+      : baseKind === 'tuna'
+        ? {
+            name: 'canned light tuna in water',
+            canonicalKey: 'canned_tuna',
+            rawText: 'canned tuna',
+            quantity: 1,
+            unit: 'can',
+            grams: 113,
+            productKind: 'whole_food',
+            isAmbiguous: false,
+            userConstraints: [],
+            estimatedMacros: { calories: 100, proteinG: 22, carbsG: 0, fatG: 1, fiberG: 0 },
+          }
+        : {
+            name: 'hard-boiled eggs',
+            canonicalKey: 'eggs',
+            rawText: 'hard-boiled eggs',
+            quantity: 2,
+            unit: 'egg',
+            grams: 100,
+            productKind: 'whole_food',
+            isAmbiguous: false,
+            userConstraints: [],
+            estimatedMacros: { calories: 144, proteinG: 12.6, carbsG: 1.1, fatG: 9.5, fiberG: 0 },
+          }
+
+  const isLightMayo = /\b(?:light|lite|low[- ]?fat|reduced[- ]?fat)\b/i.test(mayoLabel)
+  const mayoComp: DecomposedComponent = {
+    name: mayoLabel,
+    canonicalKey: isLightMayo ? 'light_mayonnaise' : 'mayonnaise',
+    rawText: mayoLabel,
+    quantity: 1.5,
+    unit: 'tbsp',
+    grams: 22,
+    productKind: 'packaged_sku',
+    isAmbiguous: false,
+    userConstraints: [],
+    estimatedMacros: isLightMayo
+      ? { calories: 55, proteinG: 0, carbsG: 1.5, fatG: 5, fiberG: 0 }
+      : { calories: 140, proteinG: 0, carbsG: 0, fatG: 15, fiberG: 0 },
+  }
+
+  return [baseComp, mayoComp]
+}
+
 function buildComponentFromClause(clause: string, productKind?: ProductKind): DecomposedComponent {
-  const constraints = extractUserStatedConstraints(clause)
-  const stripped = stripConstraintFragments(clause, constraints)
-  const parsed = parseTypedIngredientLine(stripped || clause)
+  const cleanedClause = cleanClausePrefix(clause)
+  const constraints = extractUserStatedConstraints(cleanedClause)
+  const stripped = stripConstraintFragments(cleanedClause, constraints)
+  const parsed = parseTypedIngredientLine(stripped || cleanedClause)
 
   const qty = parsed.quantity ?? 1
   const unit = parsed.unit ?? 'serving'
-  const cleanName = parsed.canonicalName.trim() || stripped || clause.trim()
+  const cleanName = cleanClausePrefix(parsed.canonicalName.trim() || stripped || cleanedClause)
 
   return {
     name: cleanName,
     canonicalKey: parsed.canonicalKey || normalizeCanonicalIngredientKey(cleanName),
-    rawText: clause.trim(),
+    rawText: cleanedClause,
     quantity: qty > 0 ? qty : 1,
     unit,
     grams: parsed.grams,
@@ -491,16 +799,19 @@ export function heuristicDecomposeCapture(rawText: string): LogDecompositionPlan
       continue
     }
 
-    // Split inner components on "+", " on <qty>", and " and a <drink>"
-    const innerParts = seg
+    // Split inner components on "+", " on <qty>", " and a <drink>", and " with <homemade/qty>"
+    const normalizedSeg = normalizeCommonFoodTypos(seg)
+    const innerParts = normalizedSeg
       .split(/\s*\+\s*|\s+\bon\s+(?=(?:a|an|one|two|three|four|\d+)\s+)/i)
       .flatMap((part) =>
         part.split(/\s+\band\s+(?=(?:a|an|one|two|three|\d+)\s+(?:can|bottle|glass|cup|side|order)\b)/i),
       )
       .flatMap((part) =>
-        part.split(/\s+\bwith\s+(?=(?:a|an|one|two|three|\d+)\s+(?:can|bottle|glass|cup|side|order)\b)/i),
+        part.split(
+          /\s+\bwith\s+(?=(?:homemade\b|(?:a|an|one|two|three|\d+)\s+(?:can|bottle|glass|cup|side|order|tbsp|tsp|oz|slices?|pieces?)\b))/i,
+        ),
       )
-      .map((s) => s.trim())
+      .map((s) => cleanClausePrefix(s))
       .filter(Boolean)
 
     for (const part of innerParts) {
@@ -521,7 +832,12 @@ export function heuristicDecomposeCapture(rawText: string): LogDecompositionPlan
           userConstraints: comp.userConstraints,
         })
       } else {
-        mealComponents.push(buildComponentFromClause(part))
+        const expanded = maybeExpandHomemadeCompositeClause(part)
+        if (expanded) {
+          mealComponents.push(...expanded)
+        } else {
+          mealComponents.push(buildComponentFromClause(part))
+        }
       }
     }
   }

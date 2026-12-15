@@ -26,11 +26,14 @@ import {
 import {
   LogDecompositionPlanSchema,
   checkAtomicProductCandidate,
+  cleanClausePrefix,
   constraintsToUserMacroLocks,
   extractUserStatedConstraints,
   heuristicDecomposeCapture,
   multiplyServingMacros,
   normalizeCanonicalIngredientKey,
+  normalizeCommonFoodTypos,
+  normalizeStageAPlanJson,
   reconcileComponentMacros,
   recomputeFoodLogRollup,
   resolveProductServingMultiplier,
@@ -260,43 +263,54 @@ function stageBImageAutofindEnabled(): boolean {
   return process.env.NODE_ENV !== 'test'
 }
 
+/**
+ * Only truly opaque packaged mystery foods (where macros swing 200+ kcal by brand
+ * and the user gave no calories or brand) should prompt optional brand confirmation.
+ * Everyday whole foods, meats, produce, bread, condiments, and homemade ingredients
+ * resolve cleanly without nagging the user for a brand!
+ */
 const GENERIC_AMBIGUOUS_KEYS = new Set([
-  'bread',
-  'wheat_bread',
-  'white_bread',
-  'sourdough_bread',
-  'tuna',
-  'canned_tuna',
-  'tuna_can',
-  'mayo',
-  'mayonnaise',
-  'cheese',
-  'cheddar_cheese',
-  'milk',
-  'yogurt',
-  'greek_yogurt',
-  'tortilla',
-  'wrap',
   'protein_bar',
   'protein_shake',
-  'cereal',
-  'granola',
-  'salad_dressing',
-  'ranch',
-  'sausage',
-  'bacon',
-  'ham',
-  'turkey',
-  'deli_turkey',
-  'chips',
-  'crackers',
-  'pasta_sauce',
-  'marinara',
-  'ice_cream',
+  'meal_replacement_shake',
 ])
 
 const WHOLE_FOOD_UNAMBIGUOUS_RE =
-  /\b(?:egg|eggs|banana|apple|orange|strawberr|blueberr|avocado|broccoli|spinach|carrot|tomato|cucumber|onion|garlic|potato|sweet potato|chicken breast|salmon|steak|rice|oats|almonds|walnuts|water|black coffee)\b/i
+  /\b(?:egg|eggs|chicken|turkey|beef|pork|steak|bacon|ham|lamb|salmon|tuna|shrimp|cod|tilapia|fish|tofu|tempeh|banana|apple|orange|grape|grapes|peach|pear|mango|pineapple|watermelon|melon|berr(?:y|ies)|strawberr|blueberr|raspberr|blackberr|avocado|broccoli|spinach|kale|lettuce|greens|celery|carrot|tomato|cucumber|onion|scallion|garlic|pepper|bell\s+pepper|jalapeno|mushroom|zucchini|squash|corn|peas|green\s+beans|asparagus|cauliflower|cabbage|pickle|relish|olives|lemon|lime|potato|sweet\s+potato|rice|quinoa|oats|oatmeal|pasta|beans|black\s+beans|chickpeas|lentils|almonds|walnuts|peanuts|cashews|pecans|chia|flax|seeds|butter|olive\s+oil|avocado\s+oil|oil|honey|maple\s+syrup|salt|vinegar|broth|stock|mayo|mayonnaise|mustard|ketchup|salsa|hummus|sour\s+cream|cream\s+cheese|cottage\s+cheese|cheese|milk|yogurt|water|black\s+coffee|coffee|tea)\b/i
+
+const HOMEMADE_OR_WHOLE_PREP_RE =
+  /\b(?:home\s*-?\s*made|house\s*-?\s*made|from\s+scratch|freshly\s+made|cooked|grilled|baked|roasted|boiled|hard-?boiled|poached|shredded|diced|chopped|steamed|sauteed|scrambled|fried|rotisserie|raw|fresh|plain)\b/i
+
+const SEARCH_STOPWORDS = new Set([
+  'with',
+  'and',
+  'for',
+  'the',
+  'of',
+  'on',
+  'in',
+  'at',
+  'to',
+  'by',
+  'from',
+  'some',
+  'my',
+  'home',
+  'made',
+  'homemade',
+  'fresh',
+  'freshly',
+  'style',
+  'plus',
+  'extra',
+  'regular',
+  'classic',
+  'original',
+  'into',
+  'onto',
+  'over',
+  'using',
+])
 
 function formatProductDisplayName(brand: string | null | undefined, name: string): string {
   const cleanName = name.trim()
@@ -310,14 +324,14 @@ const CONFECTIONERY_NOISE_RE =
   /\b(?:milky\s+way|cadbury|reese'?s?|snickers|m&m'?s?|hershey'?s?|mars|nestle|chocolate|candy|candies|marshmallow|gumm(?:y|ies)|easter|fudge|caramel|frosting|icing|cookie|cookies|cake|brownie|donut|doughnut|pastry|ice\s+cream|jelly\s+bean|nougat|truffle)\b/i
 
 const USDA_UNREQUESTED_VARIANT_RE =
-  /\b(?:dried|powder(?:ed)?|dehydrated|substitute|imitation|yolk\s+only|whites?\s+only|eggnog|eggplant|noodle|pasta|mayonnaise|salad\s+dressing|babyfood|infant|formula|fast\s+foods|restaurant|frozen\s+entree|fruit\s+bread|bread,\s*fruit|sweet\s+bread|cinnamon\s+raisin)\b/i
+  /\b(?:dried|powder(?:ed)?|dehydrated|substitute|imitation|yolk\s+only|whites?\s+only|eggnog|eggplant|noodle|pasta|salad\s+dressing|babyfood|infant|formula|fast\s+foods|restaurant|frozen\s+entree|fruit\s+bread|bread,\s*fruit|sweet\s+bread|cinnamon\s+raisin)\b/i
 
 function tokenize(text: string): string[] {
-  return text
+  return normalizeCommonFoodTypos(text)
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, ' ')
     .split(' ')
-    .filter((t) => t.length >= 2)
+    .filter((t) => t.length >= 2 && !SEARCH_STOPWORDS.has(t))
 }
 
 function stemToken(tok: string): string {
@@ -356,7 +370,9 @@ function scoreProductNameMatch(
 
   const hayText = `${prod.brand ?? ''} ${prod.name} ${prod.canonicalKey ?? ''}`.toLowerCase()
   const hayWords = new Set(tokenize(hayText))
-  const fullQueryText = `${brandHint ?? ''} ${cleanQuery}`.toLowerCase()
+  const fullQueryText = normalizeCommonFoodTypos(`${brandHint ?? ''} ${cleanQuery}`)
+    .toLowerCase()
+    .replace(/\bmayo\b/g, 'mayonnaise')
 
   // Hard reject candy/chocolate/dessert noise unless the user explicitly asked for it!
   if (
@@ -733,14 +749,17 @@ export function createLogSolidifier(params: {
       'Return ONLY a single valid JSON object matching LogDecompositionPlanSchema (no prose outside JSON).',
       '',
       'CRITICAL DECOMPOSITION RULES:',
-      '1. NEVER invent homemade or assembled Product Cards. Homemade composed meals (e.g., "Tuna Egg Salad Sandwich") MUST be ONE entry with entryKind="meal" and atomic components[] (e.g., canned tuna, light mayo, eggs, wheat bread).',
+      '1. NEVER invent homemade or assembled Product Cards. Homemade dishes & composed meals (e.g., "homemade chicken salad with light mayonnaise on 2 slices bread", "tuna egg salad sandwich", "homemade beef chili") MUST be ONE entry with entryKind="meal", a clean recipe-ready title (e.g., "Homemade Chicken Salad Sandwich"), and REAL atomic ingredients in components[] (e.g., cooked chicken breast 4 oz, light mayonnaise 1.5 tbsp, celery 0.25 cup, wheat bread 2 slices).',
+      '   - NEVER leave a whole phrase like "with homemade chicken salad with light mayo" as a single component! ALWAYS break homemade dishes into their actual ingredients with realistic portions AND USDA-grounded estimatedMacros.',
       '2. SEPARATE standalone drinks and sides (e.g., "one can of pepsi (160 calories)", soda, coffee, chips alongside a homemade sandwich) into SEPARATE entries with entryKind="product", isStandaloneSideOrDrink=true, mealSlotHint="drink" (for beverages).',
       '3. RESTAURANT COMBOS (e.g., "Big Mac meal with medium fries and Diet Coke", Chick-fil-A combo, Chipotle bowl + chips) MUST be separate atomic entries with entryKind="product" and productKind="restaurant_menu" (NOT decomposed into homemade bun + beef patty + lettuce!).',
       '4. EXISTING RECIPES: If the user refers to one of the household/global recipes below (e.g. "Ryan\'s Tuna Fish Sandwich #1 with double tuna and no bread"), set classification="existing_recipe_match", populate recipeMatch={ recipeId, title, confidence, modifications: [{ action: "add"|"remove"|"scale"|"substitute", ingredientName, factor?, replacementName?, note? }] }.',
       '5. USER-DECLARED NUMBERS (IRONCLAD LOCKS): Preserve exact user numbers in userConstraints[] on the exact component or entry they apply to:',
       '   - "two pieces of wheat bread 100 calories each" -> bread component gets quantity=2, unit="slice", userConstraints=[{ field:"calories", mode:"per_unit", value:100, unit:"kcal", rawFragment:"100 calories each", source:"utterance" }].',
       '   - "one can of pepsi (160 calories)" -> Pepsi entry & component get userConstraints=[{ field:"calories", mode:"total", value:160, unit:"kcal", rawFragment:"(160 calories)", source:"utterance" }].',
-      '6. AMBIGUITY: If a component is generic without a brand (e.g., "tuna can", "wheat bread") and not obvious whole food like eggs, set isAmbiguous=true with a short clarifyingQuestion (e.g. "Which brand of wheat bread did you use?").',
+      '6. NO STUPID BRAND NAGGING: Whole foods (chicken, eggs, beef, pork, turkey, fish, veggies, fruit, rice, oats, butter, oil), homemade ingredients, basic condiments (light mayo, mayonnaise, mustard, ketchup), and any item where the user ALREADY stated calories MUST have isAmbiguous=false and clarifyingQuestion=null! Chicken is just chicken — NEVER ask what brand of chicken or homemade salad the user used.',
+      '   - ONLY set isAmbiguous=true if an item is genuinely opaque and impossible to estimate (e.g., "mystery protein bar" with no brand and no calories).',
+      '7. ALWAYS include realistic USDA-grounded "estimatedMacros": { "calories", "proteinG", "carbsG", "fatG", "fiberG" } for the logged quantity on EVERY component so nutrition is accurate immediately.',
       '',
       'JSON shape:',
       '{',
@@ -758,8 +777,9 @@ export function createLogSolidifier(params: {
       '        {',
       '          "name": string, "canonicalKey": string, "rawText": string,',
       '          "quantity": number, "unit": string, "grams": number | null,',
-      '          "brandHint": string | null, "productKind": string,',
+      '          "brandHint": string | null, "productKind": "whole_food" | "packaged_sku" | "prepared_retail" | "restaurant_menu" | "supplement",',
       '          "isAmbiguous": boolean, "ambiguityReason": string | null, "clarifyingQuestion": string | null,',
+      '          "estimatedMacros": { "calories": number, "proteinG": number, "carbsG": number, "fatG": number, "fiberG": number },',
       '          "userConstraints": [{ "field": string, "mode": "total"|"per_unit", "value": number, "unit": string, "rawFragment": string, "source": "utterance" }]',
       '        }',
       '      ],',
@@ -864,7 +884,8 @@ export function createLogSolidifier(params: {
         .join('\n')
 
       const rawJson = extractJsonObject(textResponse)
-      const parsed = rawJson ? LogDecompositionPlanSchema.safeParse(rawJson) : null
+      const normalizedJson = rawJson ? normalizeStageAPlanJson(rawJson, rawText) : null
+      const parsed = normalizedJson ? LogDecompositionPlanSchema.safeParse(normalizedJson) : null
       if (parsed?.success) {
         return {
           plan: attachMissingConstraints(parsed.data, stage0.userConstraints),
@@ -878,7 +899,7 @@ export function createLogSolidifier(params: {
         plan: applyDeterministicRecipeMatch(heuristicDecomposeCapture(rawText), stage0, rawText),
         usedAgent: false,
         directSolidifiedByTools: false,
-        agentError: null,
+        agentError: parsed ? `Stage A schema fallback: ${parsed.error.issues[0]?.message ?? 'invalid JSON'}` : null,
       }
     } catch (err) {
       return {
@@ -1171,8 +1192,9 @@ export function createLogSolidifier(params: {
     householdId?: string | null
   }): Promise<StoredProductRecord[]> {
     const cleanUpc = params.upc?.replace(/[^0-9]/g, '') || undefined
-    const q = `${params.brandHint ?? ''} ${params.query}`.trim()
-    const key = params.canonicalKey?.trim().toLowerCase() || normalizeCanonicalIngredientKey(params.query)
+    const cleanedQuery = cleanClausePrefix(params.query)
+    const q = `${params.brandHint ?? ''} ${cleanedQuery}`.trim()
+    const key = params.canonicalKey?.trim().toLowerCase() || normalizeCanonicalIngredientKey(cleanedQuery)
     const hhId = isUuid(params.householdId) ? params.householdId : null
 
     // 1. Try Meilisearch (always re-hydrated & filtered by status='active' in Postgres!)
@@ -1341,7 +1363,11 @@ export function createLogSolidifier(params: {
         .map((p) => ({ p, score: scoreProductNameMatch(comp.name, comp.brandHint, p, canonicalKey) }))
         .sort((a, b) => b.score - a.score)
 
-      const candidateIds = scoredCatalog.slice(0, 3).map((x) => x.p.id)
+      // NEVER suggest score-0 or unrelated stopword collisions (e.g. "Ramen bowl with beef" for chicken salad!)
+      const candidateIds = scoredCatalog
+        .filter((x) => x.score >= 0.45)
+        .slice(0, 3)
+        .map((x) => x.p.id)
       const bestCatalog = scoredCatalog[0]
 
       if (bestCatalog && (Boolean(upcMatch) || bestCatalog.score >= 0.72)) {
@@ -1416,9 +1442,10 @@ export function createLogSolidifier(params: {
         if (!signal.aborted && !comp.brandHint && comp.productKind !== 'restaurant_menu') {
           try {
             // Query ONLY USDA whole-food/generic datasets (NEVER Branded Easter candy like "MILKY WAY EGGS"!)
-            const usdaQuery = WHOLE_FOOD_UNAMBIGUOUS_RE.test(comp.name) && /\beggs?\b/i.test(comp.name)
+            const cleanedUsdaName = cleanClausePrefix(comp.name)
+            const usdaQuery = WHOLE_FOOD_UNAMBIGUOUS_RE.test(cleanedUsdaName) && /\beggs?\b/i.test(cleanedUsdaName)
               ? 'egg whole cooked hard-boiled'
-              : comp.name
+              : cleanedUsdaName
             const usdaHits = await withTimeout(
               searchUsdaFoodDataCentral(usdaQuery, process.env.USDA_FDC_API_KEY ?? 'DEMO_KEY', 8, {
                 dataTypes: ['Foundation', 'SR Legacy', 'Survey (FNDDS)'],
@@ -1674,11 +1701,19 @@ export function createLogSolidifier(params: {
           }))
 
       const normAmbigKey = canonicalKey.replace(/[\s-]+/g, '_')
+      const isWholeOrHomemade =
+        comp.productKind === 'whole_food' ||
+        WHOLE_FOOD_UNAMBIGUOUS_RE.test(comp.name) ||
+        HOMEMADE_OR_WHOLE_PREP_RE.test(comp.name) ||
+        HOMEMADE_OR_WHOLE_PREP_RE.test(comp.rawText ?? '')
+      const hasUserCalorieLock = Boolean(mergedLocks.calories)
       const isGenericUnbranded =
         !userSpecifiedMatchedBrand &&
+        !isWholeOrHomemade &&
+        !hasUserCalorieLock &&
         resolution!.source !== 'pantry' &&
         resolution!.source !== 'default' &&
-        !WHOLE_FOOD_UNAMBIGUOUS_RE.test(comp.name) &&
+        resolution!.source !== 'usda' &&
         (Boolean(comp.isAmbiguous) || GENERIC_AMBIGUOUS_KEYS.has(normAmbigKey))
 
       const isAmbiguous =
@@ -1688,7 +1723,7 @@ export function createLogSolidifier(params: {
         isGenericUnbranded
 
       const clarifyingQuestion = isAmbiguous
-        ? comp.clarifyingQuestion ?? `Which brand or exact product did you use for ${comp.name}?`
+        ? comp.clarifyingQuestion ?? `Optional: pick your exact product for ${comp.name}, or tap Looks Good.`
         : null
 
       return {
@@ -1705,7 +1740,7 @@ export function createLogSolidifier(params: {
         matchConfidence: resolution!.confidence,
         isAmbiguous,
         ambiguityReason: isAmbiguous
-          ? failedReason ?? comp.ambiguityReason ?? 'Generic ingredient without specific brand — confirm or pick your brand'
+          ? failedReason ?? comp.ambiguityReason ?? 'Optional brand check — confirm or pick your preferred product'
           : null,
         clarifyingQuestion,
         candidateProductIds: resolution!.candidateIds,
@@ -1715,11 +1750,22 @@ export function createLogSolidifier(params: {
       }
     }
 
-    // Unresolved / timed-out / partial failure fallback — never loses user locks or crashes whole meal!
+    // No linked SKU — check if AI/USDA gave grounded nutrition for a whole/homemade/locked ingredient!
     const reconciled = reconcileComponentMacros(comp.estimatedMacros ?? {}, mergedLocks, {
       quantity: comp.quantity,
       productName: comp.name,
     })
+
+    const isWholeOrHomemadeUnlinked =
+      comp.productKind === 'whole_food' ||
+      WHOLE_FOOD_UNAMBIGUOUS_RE.test(comp.name) ||
+      HOMEMADE_OR_WHOLE_PREP_RE.test(comp.name) ||
+      HOMEMADE_OR_WHOLE_PREP_RE.test(comp.rawText ?? '')
+    const hasGroundedCalories = reconciled.effectiveMacros.calories > 0
+    const acceptWithoutBrand =
+      !failedReason &&
+      hasGroundedCalories &&
+      (isWholeOrHomemadeUnlinked || Boolean(mergedLocks.calories) || comp.isAmbiguous === false)
 
     return {
       productId: null,
@@ -1731,17 +1777,28 @@ export function createLogSolidifier(params: {
       servings: comp.quantity,
       grams: comp.grams ?? null,
       ...reconciled.effectiveMacros,
-      enrichmentStatus: 'needs_confirm',
-      matchConfidence: 'unresolved',
-      isAmbiguous: true,
-      ambiguityReason: failedReason
-        ? `Research incomplete (${failedReason.slice(0, 120)})`
-        : comp.ambiguityReason ?? 'Could not match an active catalog product yet',
-      clarifyingQuestion: comp.clarifyingQuestion ?? `Which brand or product did you use for ${comp.name}?`,
+      enrichmentStatus: acceptWithoutBrand ? 'verified' : 'needs_confirm',
+      matchConfidence: acceptWithoutBrand ? 'medium' : 'unresolved',
+      isAmbiguous: !acceptWithoutBrand,
+      ambiguityReason: acceptWithoutBrand
+        ? null
+        : failedReason
+          ? `Research incomplete (${failedReason.slice(0, 120)})`
+          : comp.ambiguityReason ?? 'Could not verify macros yet — confirm portion or pick a product',
+      clarifyingQuestion: acceptWithoutBrand
+        ? null
+        : comp.clarifyingQuestion ??
+          (isWholeOrHomemadeUnlinked
+            ? `Adjust portion/macros for ${comp.name} if needed, or tap Looks Good.`
+            : `Optional: clarify details or brand for ${comp.name}, or tap Looks Good.`),
       candidateProductIds: resolution?.candidateIds ?? [],
       officialLabelMacrosJson: reconciled.officialLabelNotice,
       userLocksJson: reconciled.userLocks,
-      notes: failedReason ? `Partial failure fallback: ${failedReason.slice(0, 140)}` : null,
+      notes: failedReason
+        ? `Partial failure fallback: ${failedReason.slice(0, 140)}`
+        : acceptWithoutBrand
+          ? 'Whole-food / homemade nutrition estimate'
+          : null,
     }
   }
 
@@ -1873,11 +1930,11 @@ export function createLogSolidifier(params: {
       const rawText = (log.rawInputText || log.title).trim()
       await step('Checking local catalog', 10, rawText.slice(0, 160))
 
-      // Resolve AI provider availability (prefer household scope, fallback to 'site')
+      // Resolve AI provider availability (prefer household scope, fallback to 'site', and auto-pick ready chat provider if agent default isn't ready!)
       const agentCfg = await providers.getAgentConfig('log-solidifier')
       const resolvedOverrides = resolveSessionOverrides(options?.sessionOverrides)
-      const effectiveProviderId = resolvedOverrides.providerId ?? agentCfg?.providerId
-      const effectiveModelId = resolvedOverrides.modelId ?? agentCfg?.modelId
+      let effectiveProviderId = resolvedOverrides.providerId ?? agentCfg?.providerId
+      let effectiveModelId = resolvedOverrides.modelId ?? agentCfg?.modelId
 
       let effectiveScope: SecretScope = scope
       const scopedChatExec =
@@ -1897,6 +1954,28 @@ export function createLogSolidifier(params: {
         if (siteReady) {
           effectiveScope = 'site'
           canRunAgent = true
+        }
+      }
+
+      // If agent config points to an unconfigured provider/model, fall back to any enabled ready chat provider on effectiveScope!
+      if (canRunAgent && !resolvedOverrides.providerId) {
+        const currentExec =
+          effectiveProviderId && effectiveModelId
+            ? await providers.resolveChatExecution(effectiveProviderId, effectiveModelId, effectiveScope)
+            : null
+        if (!currentExec?.ok) {
+          const chatRecords = await providers.listProviderRecords('chat', effectiveScope).catch(() => [])
+          for (const rec of chatRecords) {
+            if (!rec.enabled) continue
+            const modelCandidate = rec.configJson?.defaultModel || rec.configJson?.modelIds?.[0]
+            if (!modelCandidate) continue
+            const probe = await providers.resolveChatExecution(rec.id, modelCandidate, effectiveScope)
+            if (probe.ok) {
+              effectiveProviderId = rec.id
+              effectiveModelId = modelCandidate
+              break
+            }
+          }
         }
       }
 

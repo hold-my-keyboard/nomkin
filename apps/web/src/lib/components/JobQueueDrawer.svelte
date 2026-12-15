@@ -23,14 +23,17 @@
     mergeJob,
     type AiJobDTO,
   } from '$lib/client/jobs-api'
+  import { humanizeJobTitle, staffForJobType } from '$lib/client/nomkin-staff'
   import NomkinStage from '$lib/components/nomkin/NomkinStage.svelte'
 
   interface Props {
     /** Compact pill (icon-only when idle) for tight mobile headers. */
     compact?: boolean
+    /** Optional explicit user ID (used on mobile shell where appState.user may not be hydrated). */
+    userId?: string | null
   }
 
-  let { compact = false }: Props = $props()
+  let { compact = false, userId = null }: Props = $props()
 
   let open = $state(false)
   let jobs = $state<AiJobDTO[]>([])
@@ -52,6 +55,15 @@
   const recentJobs = $derived(jobs.filter((j) => !isActiveJob(j)).slice(0, 25))
   const counts = $derived(countJobs(jobs))
   const unseenFailures = $derived(recentJobs.filter((j) => j.status === 'failed' && !seenFailedIds.has(j.id)).length)
+  /** Surface any failure that occurred within the last 10 minutes (or during this session) right on the live stage! */
+  const stageFailedJobs = $derived.by(() => {
+    const cutoff = now - 10 * 60_000
+    return recentJobs.filter((j) => {
+      if (j.status !== 'failed' || seenFailedIds.has(j.id)) return false
+      const ts = new Date(j.completedAt ?? j.updatedAt).getTime()
+      return Number.isFinite(ts) ? ts >= cutoff : true
+    })
+  })
 
   function notifyTransition(job: AiJobDTO) {
     if (isActiveJob(job)) {
@@ -101,8 +113,10 @@
     watchedActive.clear()
   }
 
+  const effectiveUserId = $derived(userId ?? appState.user?.id ?? null)
+
   $effect(() => {
-    const uid = appState.user?.id ?? null
+    const uid = effectiveUserId
     if (uid && uid !== subscribedUserId) {
       subscribedUserId = uid
       connect()
@@ -225,7 +239,7 @@
   }
 </script>
 
-{#if appState.user}
+{#if effectiveUserId}
   <button
     type="button"
     onclick={() => (open = true)}
@@ -284,9 +298,9 @@
             <article class="rounded-xl border border-primary/25 bg-surface-raised p-3 space-y-2.5 shadow-2xs">
               <div class="flex items-start justify-between gap-2">
                 <div class="min-w-0 flex-1">
-                  <p class="truncate text-sm font-semibold text-fg" title={job.title}>{job.title}</p>
+                  <p class="truncate text-sm font-semibold text-fg" title={job.title}>{humanizeJobTitle(job.title)}</p>
                   <p class="text-[11px] text-muted">
-                    {JOB_TYPE_LABELS[job.jobType]} · {job.status === 'queued' ? 'Queued' : elapsed(job)}
+                    {staffForJobType(job.jobType).name} · {JOB_TYPE_LABELS[job.jobType]} · {job.status === 'queued' ? 'Queued' : elapsed(job)}
                     {#if job.attempts > 1}· attempt {job.attempts}{/if}
                   </p>
                 </div>
@@ -361,7 +375,7 @@
                   {/if}
                 </div>
                 <div class="min-w-0 flex-1">
-                  <p class="truncate text-xs font-semibold text-fg" title={job.title}>{job.title}</p>
+                  <p class="truncate text-xs font-semibold text-fg" title={job.title}>{humanizeJobTitle(job.title)}</p>
                   {#if job.status === 'failed' && job.errorText}
                     <p class="line-clamp-2 text-[11px] text-danger">{job.errorText}</p>
                   {:else if job.status === 'completed'}
@@ -428,11 +442,18 @@
     </div>
   </Sheet>
 
-  <!-- Global Live Dancing Nomkin Staff Stage (appears automatically when any AI job runs) -->
+  <!-- Global Live Roaming Crew Stage (Portaled directly to document.body — never clipped!) -->
   <NomkinStage
     {activeJobs}
+    failedJobs={stageFailedJobs}
     recentCompletedJob={lastCompletedJob}
+    connectionStatus={connection}
     onOpenQueue={() => (open = true)}
+    onRetryJob={(job) => void runAction(job, 'retry')}
+    onCancelJob={(job) => void runAction(job, 'cancel')}
+    onDismissJob={(job) => {
+      seenFailedIds = new Set([...seenFailedIds, job.id])
+    }}
   />
 {/if}
 

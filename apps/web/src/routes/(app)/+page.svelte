@@ -387,7 +387,7 @@
   </div>
 
   <!-- Row 1: Daily Kcal & Macro Rollup + 7-Day Trend -->
-  <div class="grid grid-cols-1 xl:grid-cols-12 gap-5">
+  <div data-crew-target="macros" class="grid grid-cols-1 xl:grid-cols-12 gap-5">
     <Card
       class="xl:col-span-7"
       title={appState.isKidProfile ? 'Today’s Growth & Nourishment' : 'Today’s Kcal & Macros'}
@@ -592,6 +592,7 @@
             {@const img = entry.productImageUrl ?? null}
             <a
               href={logHref(entry)}
+              data-log-id={entry.id}
               class="group flex items-center justify-between gap-3 rounded-lg px-2 py-2.5 transition hover:bg-hover/65"
             >
               <div class="flex min-w-0 items-center gap-2.5">

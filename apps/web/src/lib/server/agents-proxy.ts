@@ -65,7 +65,7 @@ export async function callAgentsJson<T = Record<string, unknown>>(
 
 export function triggerSolidifyAsync(
   logId: string,
-  payload?: { householdId?: string; memberId?: string; scope?: string; forceReset?: boolean },
+  payload?: { householdId?: string; memberId?: string; scope?: string; title?: string; forceReset?: boolean },
 ): void {
   const url = `${getAgentsUrl()}/api/solidify/${encodeURIComponent(logId)}`
   void fetch(url, {

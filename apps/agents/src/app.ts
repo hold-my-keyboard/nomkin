@@ -1,6 +1,8 @@
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
+import { eq } from 'drizzle-orm'
 import { z } from 'zod'
+import { foodLogs } from '@meal-plan/db'
 import {
   AGENT_EFFORTS,
   AGENT_ROSTER,
@@ -482,6 +484,7 @@ export function createAgentsApp(options?: CreateAgentsAppOptions) {
       jobId?: string
       householdId?: string
       memberId?: string
+      title?: string
       scope?: string
       sessionOverrides?: AgentSessionOverrides
     }
@@ -501,12 +504,29 @@ export function createAgentsApp(options?: CreateAgentsAppOptions) {
         if (existingJob) {
           jobId = existingJob.id
         } else {
+          let readableLabel = typeof body.title === 'string' ? body.title.trim().slice(0, 80) : ''
+          if (!readableLabel && isUuid(logId)) {
+            readableLabel = await dbRuntime.runSafe<string>(
+              async (db) => {
+                const [row] = await db
+                  .select({ title: foodLogs.title, rawInputText: foodLogs.rawInputText })
+                  .from(foodLogs)
+                  .where(eq(foodLogs.id, logId))
+                  .limit(1)
+                return (row?.rawInputText || row?.title || '').trim().slice(0, 80)
+              },
+              () => {
+                const mem = dbRuntime.memory.foodLogs.get(logId)
+                return (mem?.rawInputText || mem?.title || '').trim().slice(0, 80)
+              },
+            )
+          }
           const created = await solidifier.jobs
             .createAiJob({
               householdId: body.householdId ?? null,
               memberId: body.memberId ?? null,
               jobType: 'solidify_log',
-              title: `Researching food log ${logId.slice(0, 8)}`,
+              title: readableLabel ? `Researching "${readableLabel}"` : 'Researching your meal',
               status: 'queued',
               payload: {
                 logId,

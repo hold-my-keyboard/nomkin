@@ -132,7 +132,7 @@
   }
 </script>
 
-<div class="relative overflow-hidden rounded-2xl border border-border bg-surface nk-card">
+<div data-crew-target="timeline" class="relative overflow-hidden rounded-2xl border border-border bg-surface nk-card">
   <!-- Subtle Top Strip: Scrollable 15-min Scale + Jump to Now -->
   <div class="flex items-center justify-between gap-2 border-b border-border bg-surface-raised/85 px-3 py-1.5 text-[11px]">
     <span class="font-mono text-muted">15-min timeline · tap any slot to add</span>
@@ -237,6 +237,7 @@
                   {@const active = selectedLogId === entry.id}
                   <button
                     type="button"
+                    data-log-id={entry.id}
                     onclick={() => onSelectLog(entry)}
                     class={`relative z-20 inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-left transition cursor-pointer active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 ${
                       active

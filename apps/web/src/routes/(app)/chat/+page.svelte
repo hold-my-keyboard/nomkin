@@ -53,8 +53,8 @@
   const ASSISTANTS = [
     {
       id: 'kitchen-chat',
-      name: 'Buddy Nomkin',
-      blurb: 'Smart kitchen coach — chat naturally, attach label photos, log meals & prevent duplicates.',
+      name: 'Pip',
+      blurb: 'Smart kitchen buddy — chat naturally, attach label photos, log meals & prevent duplicates.',
       staffId: 'chat' as const,
       icon: ChefHat,
       starters: [
@@ -66,7 +66,7 @@
     },
     {
       id: 'meal-planner',
-      name: 'Chef Nomkin',
+      name: 'Miso',
       blurb: 'Weekly family meal plans built from your cookbooks, deals and goals.',
       staffId: 'chef' as const,
       icon: CalendarDays,
@@ -79,7 +79,7 @@
     },
     {
       id: 'store-scout',
-      name: 'Cart Nomkin',
+      name: 'Dash',
       blurb: 'Local stores, weekly deals and smarter shopping trips.',
       staffId: 'shopper' as const,
       icon: Store,

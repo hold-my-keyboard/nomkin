@@ -142,6 +142,48 @@ body {
   }
 }
 
+@keyframes nomkin-walk {
+  0%, 100% {
+    transform: translateY(0) rotate(-3deg) scale(1.03, 0.97);
+  }
+  25% {
+    transform: translateY(-6px) rotate(2deg) scale(0.97, 1.04);
+  }
+  50% {
+    transform: translateY(0) rotate(3deg) scale(1.03, 0.97);
+  }
+  75% {
+    transform: translateY(-6px) rotate(-2deg) scale(0.97, 1.04);
+  }
+}
+
+@keyframes nomkin-oops {
+  0%, 100% {
+    transform: translateX(0) rotate(0deg);
+  }
+  20% {
+    transform: translateX(-3px) rotate(-9deg);
+  }
+  40% {
+    transform: translateX(3px) rotate(9deg);
+  }
+  60% {
+    transform: translateX(-2px) rotate(-6deg);
+  }
+  80% {
+    transform: translateX(2px) rotate(5deg);
+  }
+}
+
+@keyframes nomkin-idle {
+  0%, 100% {
+    transform: translateY(0) scale(1, 1);
+  }
+  50% {
+    transform: translateY(-2px) scale(1.02, 0.98);
+  }
+}
+
 @keyframes nomkin-shadow-pulse {
   0%, 100% {
     transform: scaleX(1);
@@ -165,6 +207,15 @@ body {
 .nomkin-anim-celebrate {
   animation: nomkin-celebrate 0.75s ease-in-out infinite;
 }
+.nomkin-anim-walk {
+  animation: nomkin-walk 0.44s ease-in-out infinite;
+}
+.nomkin-anim-oops {
+  animation: nomkin-oops 0.65s ease-in-out infinite;
+}
+.nomkin-anim-idle {
+  animation: nomkin-idle 2.4s ease-in-out infinite;
+}
 .nomkin-shadow {
   animation: nomkin-shadow-pulse 1.05s ease-in-out infinite;
 }
@@ -174,6 +225,9 @@ body {
   .nomkin-anim-wiggle,
   .nomkin-anim-think,
   .nomkin-anim-celebrate,
+  .nomkin-anim-walk,
+  .nomkin-anim-oops,
+  .nomkin-anim-idle,
   .nomkin-shadow {
     animation: none;
   }
