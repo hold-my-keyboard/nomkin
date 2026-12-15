@@ -60,21 +60,21 @@
       starters: [
         'Around 10 am I had tuna with 2 eggs and 1 tbsp mayo on 2 slices of 100 cal bread',
         'What have I logged so far today and how much protein do I have left?',
-        'What can I make for dinner tonight with what’s in my pantry?',
-        'Suggest a high-protein swap for my afternoon snack',
+        'Suggest a high-protein meal I can build from verified products',
+        'Find a lower-calorie alternative for my coffee creamer',
       ],
     },
     {
       id: 'meal-planner',
       name: 'Chef Nomkin',
-      blurb: 'Weekly family meal plans built from your pantry, deals and goals.',
+      blurb: 'Weekly family meal plans built from your cookbooks, deals and goals.',
       staffId: 'chef' as const,
       icon: CalendarDays,
       starters: [
-        'Plan 5 quick weeknight dinners my whole family will eat',
+        'Plan 5 quick weeknight meals my whole family will eat',
         'Build a high-protein meal prep plan for this week',
-        'Use up what’s expiring in my fridge in this week’s meals',
-        'Plan kid-friendly lunches with a little more veggies',
+        'Build a balanced 7-day meal plan around our calorie targets',
+        'Find kid-friendly meal ideas with extra protein and veggies',
       ],
     },
     {

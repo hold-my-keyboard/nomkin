@@ -43,7 +43,7 @@
   import ServingsPicker from './ServingsPicker.svelte'
   import { deleteFoodLog } from '../_lib/api'
   import {
-    DAY_TIME_SLOTS,
+    QUICK_TIME_PRESETS,
     buildLoggedAtIso,
     extractTimeHHMM,
     formatClockReadable,
@@ -668,17 +668,17 @@
             </label>
           </div>
           <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-            {#each DAY_TIME_SLOTS as slot (slot.id)}
+            {#each QUICK_TIME_PRESETS as preset (preset.time)}
               <button
                 type="button"
-                onclick={() => (timeHHMM = slot.defaultTime)}
+                onclick={() => (timeHHMM = preset.time)}
                 class={`min-h-9 shrink-0 rounded-full px-3 text-xs font-semibold border transition cursor-pointer ${
-                  timeHHMM === slot.defaultTime
+                  timeHHMM === preset.time
                     ? 'bg-primary text-primary-fg border-primary'
                     : 'bg-surface-raised text-muted border-border hover:text-fg'
                 }`}
               >
-                {slot.quickLabel}
+                {preset.label}
               </button>
             {/each}
           </div>

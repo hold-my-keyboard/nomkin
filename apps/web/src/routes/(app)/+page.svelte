@@ -1,43 +1,34 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
-  import { goto } from '$app/navigation'
   import { exponentialMovingAverage } from '@meal-plan/domain'
-  import { Badge, Button, Card, MacroRing, VoiceInput } from '@meal-plan/ui'
+  import { Badge, Button, Card, MacroRing } from '@meal-plan/ui'
   import {
+    AlertTriangle,
     ArrowRight,
-    Bot,
-    Camera,
     CalendarDays,
     CheckCircle2,
     ChefHat,
-    Clock,
     Loader2,
-    Plus,
+    PackageSearch,
     RefreshCw,
-    ScanSearch,
     SlidersHorizontal,
     Sprout,
+    Store,
     TrendingUp,
+    UtensilsCrossed,
     X,
-    Zap,
   } from '@lucide/svelte'
   import {
     api,
     type FoodLogDTO,
+    type LocalStoreDTO,
     type LogsDayResponse,
     type MealPlanEntryDTO,
     type RollingDaySummary,
   } from '$lib/client/api'
-  import { computeTotalsFromPerServing, formatServings } from '$lib/client/log-math'
   import { appState, startOfWeekIso, todayIso } from '$lib/client/state.svelte'
-  import {
-    buildLoggedAtIso,
-    extractTimeHHMM,
-    legacyMealSlotForTime,
-    type DayTimeSlotId,
-  } from '$lib/client/time-slots'
-  import AddFoodModal, { type AddFoodMode } from '$lib/components/log/AddFoodModal.svelte'
-  import DayTimeline from '$lib/components/log/DayTimeline.svelte'
+  import { displayClockForLog, resolveMinutesForLog } from '$lib/client/time-slots'
+  import ProductThumb from '../m/_components/ProductThumb.svelte'
 
   /** Extra rolling summary returned by GET /api/logs (not yet on the shared DTO). */
   interface Rolling7dSummary {
@@ -55,23 +46,9 @@
   let loading = $state(true)
   let dayData = $state<DayResponse | null>(null)
   let mealPlan = $state<MealPlanEntryDTO[]>([])
-
-  // Quick log bar & modal
-  let quickText = $state('')
-  let quickTimeHHMM = $state(extractTimeHHMM(new Date()))
-  let quickSubmitting = $state(false)
-  let loggingDinner = $state(false)
-  let addModalOpen = $state(false)
-  let addModalSlot = $state<DayTimeSlotId | null>(null)
-  let addModalMode = $state<AddFoodMode>('describe')
+  let stores = $state<LocalStoreDTO[]>([])
   let pollTimer: ReturnType<typeof setInterval> | null = null
   let starterBannerDismissed = $state(false)
-
-  function openAddModal(slotId: DayTimeSlotId | null = null, mode: AddFoodMode = 'describe') {
-    addModalSlot = slotId
-    addModalMode = mode
-    addModalOpen = true
-  }
 
   function starterBannerKey(memberId: string): string {
     return `meal-plan:dismiss-starter-profile-banner:v1:${memberId}`
@@ -96,13 +73,33 @@
 
   const today = todayIso()
   const weekStart = startOfWeekIso(today)
-  const todayLabel = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })
+  const todayLabel = new Date().toLocaleDateString(undefined, {
+    weekday: 'long',
+    month: 'short',
+    day: 'numeric',
+  })
 
   const logs = $derived<FoodLogDTO[]>(dayData?.logs ?? [])
+  const sortedLogs = $derived.by(() =>
+    [...logs].sort((a, b) => resolveMinutesForLog(a) - resolveMinutesForLog(b)),
+  )
   const pendingLogs = $derived(
     logs.filter((l) => l.enrichmentStatus === 'queued' || l.enrichmentStatus === 'researching'),
   )
   const reviewLogs = $derived(logs.filter((l) => l.enrichmentStatus === 'needs_confirm'))
+
+  const approvedStores = $derived(stores.filter((s) => s.approved))
+
+  /** Chronological rollup of this week's planned meals (upcoming first, no special-casing). */
+  const weekPlanEntries = $derived.by(() => {
+    const upcoming = mealPlan
+      .filter((e) => e.planDate >= today)
+      .sort((a, b) => a.planDate.localeCompare(b.planDate) || a.title.localeCompare(b.title))
+    if (upcoming.length > 0) return upcoming.slice(0, 6)
+    return [...mealPlan]
+      .sort((a, b) => a.planDate.localeCompare(b.planDate) || a.title.localeCompare(b.title))
+      .slice(0, 6)
+  })
 
   const targets = $derived({
     calories: dayData?.target?.calories ?? appState.activeMember?.dailyCalorieTarget ?? 2000,
@@ -121,7 +118,7 @@
     return onPlaceholderHeightWeight || onStarterCalories
   })
 
-  /** Log rows already store TOTAL macros (servings multiplied) — just sum them. */
+  /** Log rows already store TOTAL macros (servings multiplied) — sum directly. */
   function sumLogs(rows: FoodLogDTO[]) {
     const t = rows.reduce(
       (acc, l) => {
@@ -157,7 +154,6 @@
     { key: 'fiber', label: 'Fiber', value: totals.fiberG, target: targets.fiberG, color: 'var(--color-macro-fiber)' },
   ])
 
-  // 7-day trend from GET /api/logs `rolling7d` (falls back to rolling7Days).
   const trendDays = $derived<Array<RollingDaySummary & { count?: number }>>(
     dayData?.rolling7d?.days ?? dayData?.rolling7Days ?? [],
   )
@@ -201,27 +197,20 @@
       .join(' ')
   })
 
-  const tonightsDinner = $derived(
-    mealPlan.find((e) => e.planDate === today && e.mealSlot === 'dinner') ??
-      mealPlan.find((e) => e.planDate === today) ??
-      null,
-  )
-  const dinnerAlreadyLogged = $derived(
-    !!tonightsDinner && logs.some((l) => l.recipeId && l.recipeId === tonightsDinner.recipeId),
-  )
-
   async function loadDashboard(silent = false) {
     if (!silent) loading = true
     try {
-      const [logsRes, planRes] = await Promise.allSettled([
+      const [logsRes, planRes, storesRes] = await Promise.allSettled([
         api.getLogs(today, appState.activeMemberId),
         api.getMealPlan(weekStart),
+        api.listStores(),
       ])
       if (logsRes.status === 'fulfilled') {
         dayData = logsRes.value as DayResponse
         appState.pendingSolidifyCount = logsRes.value.pendingQueueCount
       }
       if (planRes.status === 'fulfilled') mealPlan = planRes.value
+      if (storesRes.status === 'fulfilled') stores = storesRes.value
     } finally {
       if (!silent) loading = false
     }
@@ -232,7 +221,7 @@
     void loadDashboard()
   })
 
-  // Poll while any entry is still queued/researching so inline status stays live.
+  // Keep rollup totals fresh while background nutrition jobs are running.
   $effect(() => {
     const active = pendingLogs.length > 0
     if (pollTimer) {
@@ -256,98 +245,26 @@
     if (pollTimer) clearInterval(pollTimer)
   })
 
-  async function submitQuickLog(text = quickText) {
-    const trimmed = text.trim()
-    if (!trimmed || quickSubmitting) return
-    quickSubmitting = true
-    try {
-      await api.createLog({
-        memberId: appState.activeMemberId,
-        logDate: today,
-        loggedAt: buildLoggedAtIso(today, quickTimeHHMM),
-        mealSlot: legacyMealSlotForTime(quickTimeHHMM),
-        title: trimmed,
-        rawInputText: trimmed,
-        captureMethod: 'voice',
-        enqueueSolidify: true,
-        servings: 1,
-      })
-      quickText = ''
-      quickTimeHHMM = extractTimeHHMM(new Date())
-      appState.pushToast('Logged — Nomkin is researching nutrition…', 'success')
-      await loadDashboard(true)
-    } catch (err) {
-      appState.pushToast(err instanceof Error ? err.message : 'Quick log failed', 'danger')
-    } finally {
-      quickSubmitting = false
-    }
-  }
-
-  async function logPlannedDinner() {
-    if (!tonightsDinner || loggingDinner) return
-    const portion =
-      (appState.activeMemberId ? tonightsDinner.memberPortionsJson?.[appState.activeMemberId] : undefined) ?? 1
-    const recipe = tonightsDinner.recipe
-    const hasNutrition = !!recipe && typeof recipe.caloriesPerServing === 'number' && recipe.caloriesPerServing > 0
-    loggingDinner = true
-    try {
-      if (hasNutrition && recipe) {
-        // Per-serving × portion → TOTAL macros before POST.
-        const t = computeTotalsFromPerServing(
-          {
-            calories: recipe.caloriesPerServing,
-            proteinG: recipe.proteinPerServingG,
-            carbsG: recipe.carbsPerServingG,
-            fatG: recipe.fatPerServingG,
-            fiberG: recipe.fiberPerServingG,
-          },
-          portion,
-        )
-        await api.createLog({
-          memberId: appState.activeMemberId,
-          logDate: today,
-          mealSlot: 'dinner',
-          recipeId: tonightsDinner.recipeId,
-          title: tonightsDinner.title,
-          captureMethod: 'planned_meal',
-          servings: portion,
-          calories: t.calories,
-          proteinG: t.proteinG,
-          carbsG: t.carbsG,
-          fatG: t.fatG,
-          fiberG: t.fiberG,
-        })
-      } else {
-        // No recipe nutrition on file — let the researcher solidify it.
-        await api.createLog({
-          memberId: appState.activeMemberId,
-          logDate: today,
-          mealSlot: 'dinner',
-          recipeId: tonightsDinner.recipeId,
-          title: tonightsDinner.title,
-          rawInputText: tonightsDinner.title,
-          captureMethod: 'planned_meal',
-          servings: portion,
-          enqueueSolidify: true,
-        })
-      }
-      appState.pushToast(`Logged "${tonightsDinner.title}" (${formatServings(portion)})`, 'success')
-      await loadDashboard(true)
-    } catch (err) {
-      appState.pushToast(err instanceof Error ? err.message : 'Could not log planned dinner', 'danger')
-    } finally {
-      loggingDinner = false
-    }
-  }
-
   function logHref(entry: FoodLogDTO): string {
     return `/log?date=${encodeURIComponent(entry.logDate)}&focus=${encodeURIComponent(entry.id)}`
+  }
+
+  function planEntryHref(entry: MealPlanEntryDTO): string {
+    if (entry.recipeId) return `/meals/recipes/${encodeURIComponent(entry.recipeId)}`
+    return '/meals?tab=calendar'
   }
 
   function dayShort(iso: string): string {
     const [y, m, d] = iso.split('-').map(Number)
     const dt = new Date(y ?? 2026, (m ?? 1) - 1, d ?? 1)
     return dt.toLocaleDateString(undefined, { weekday: 'short' })
+  }
+
+  function formatPlanDateChip(iso: string): string {
+    if (iso === today) return 'Today'
+    const [y, m, d] = iso.split('-').map(Number)
+    const dt = new Date(y ?? 2026, (m ?? 1) - 1, d ?? 1)
+    return dt.toLocaleDateString(undefined, { weekday: 'short', month: 'numeric', day: 'numeric' })
   }
 
   function pct(value: number, target: number): number {
@@ -358,6 +275,10 @@
   function fmt1(n: number): string {
     return Number.isInteger(n) ? String(n) : n.toFixed(1)
   }
+
+  function isPending(entry: FoodLogDTO): boolean {
+    return entry.enrichmentStatus === 'queued' || entry.enrichmentStatus === 'researching'
+  }
 </script>
 
 <div class="space-y-5">
@@ -365,13 +286,21 @@
   <div class="flex flex-wrap items-center justify-between gap-3">
     <div class="min-w-0">
       <h2 class="text-xl font-bold text-fg">
-        {appState.activeMember ? `${appState.activeMember.displayName}’s Today` : 'Today'}
+        {appState.activeMember ? `${appState.activeMember.displayName}’s Dashboard` : 'Dashboard'}
       </h2>
-      <p class="text-xs text-muted mt-0.5">{todayLabel}</p>
+      <p class="text-xs text-muted mt-0.5">{todayLabel} · Daily nutrition rollup &amp; overview</p>
     </div>
-    <Button size="sm" variant="ghost" onclick={() => loadDashboard()} disabled={loading}>
-      <RefreshCw class={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
-    </Button>
+    <div class="flex items-center gap-2">
+      <Button size="sm" variant="ghost" onclick={() => loadDashboard()} disabled={loading}>
+        <RefreshCw class={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
+      </Button>
+      <a
+        href="/log"
+        class="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-fg shadow-xs transition hover:brightness-110"
+      >
+        <UtensilsCrossed class="h-3.5 w-3.5" /> Open Food Log <ArrowRight class="h-3.5 w-3.5" />
+      </a>
+    </div>
   </div>
 
   {#if showStarterTargetBanner}
@@ -394,142 +323,74 @@
     </div>
   {/if}
 
-  <!-- Quick Log Bar -->
-  <Card>
-    <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-      <label
-        class="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-primary/40 bg-sidebar-accent px-3 text-xs font-bold text-sidebar-accent-fg cursor-pointer"
-        title="Time eaten"
-      >
-        <Clock class="h-3.5 w-3.5 text-primary" />
-        <input
-          type="time"
-          aria-label="Time eaten"
-          bind:value={quickTimeHHMM}
-          class="bg-transparent font-mono text-xs font-bold text-sidebar-accent-fg focus:outline-none cursor-pointer"
-        />
-      </label>
-      <div class="flex-1 min-w-0">
-        <VoiceInput
-          bind:value={quickText}
-          sttReady={appState.sttReady}
-          ariaLabel="Quick food log"
-          placeholder="What did you eat? Type or dictate — nutrition is researched automatically"
-          onsubmit={(val) => submitQuickLog(val)}
-        />
-      </div>
-      <div class="flex gap-2 shrink-0">
-        <Button
-          variant="secondary"
-          size="md"
-          class="h-10"
-          onclick={() => openAddModal(null, 'photo')}
-          aria-label="Log from plate photo"
-        >
-          <Camera class="h-4 w-4 text-primary" /> <span class="hidden md:inline">Photo</span>
-        </Button>
-        <Button
-          variant="primary"
-          size="md"
-          class="h-10"
-          disabled={!quickText.trim() || quickSubmitting}
-          onclick={() => submitQuickLog()}
-        >
-          {#if quickSubmitting}
-            <Loader2 class="h-4 w-4 animate-spin" /> Saving…
-          {:else}
-            <Zap class="h-4 w-4" /> Log
-          {/if}
-        </Button>
-      </div>
-    </div>
-
-    {#if pendingLogs.length > 0 || reviewLogs.length > 0}
-      <div class="mt-3 flex flex-wrap items-center gap-1.5 text-[11px]">
-        {#each pendingLogs as entry (entry.id)}
-          <a
-            href={logHref(entry)}
-            class="inline-flex max-w-full items-center gap-1 rounded-full border border-primary/30 bg-sidebar-accent px-2.5 py-1 font-medium text-sidebar-accent-fg hover:brightness-110"
-            title="Open in Food Log"
-          >
-            <Loader2 class="h-3 w-3 shrink-0 animate-spin" />
-            <span class="truncate">{entry.title}</span>
-            <span class="text-muted shrink-0">· {entry.enrichmentStatus === 'queued' ? 'queued' : 'researching'}</span>
-          </a>
-        {/each}
-        {#each reviewLogs as entry (entry.id)}
-          <a
-            href={logHref(entry)}
-            class="inline-flex max-w-full items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-2.5 py-1 font-medium text-fg hover:brightness-110"
-            title="Review in Food Log"
-          >
-            <Clock class="h-3 w-3 shrink-0 text-warning" />
-            <span class="truncate">{entry.title}</span>
-            <span class="text-muted shrink-0">· needs review</span>
-          </a>
-        {/each}
-      </div>
-    {/if}
-  </Card>
-
-  <!-- Quick AI Actions -->
+  <!-- Core App Pillars (Navigation Hub — no inline logging on dashboard) -->
   <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
-    <button
-      type="button"
-      onclick={() => openAddModal(null, 'photo')}
-      class="group flex items-center gap-2.5 rounded-xl border border-border bg-surface px-3 py-2.5 text-left transition hover:border-primary/40 hover:bg-surface-raised cursor-pointer"
-    >
-      <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sidebar-accent text-primary">
-        <Camera class="h-4 w-4" />
-      </span>
-      <span class="min-w-0">
-        <span class="block text-xs font-semibold text-fg">Scan Meal Photo</span>
-        <span class="block text-[11px] text-muted truncate">Calibrated plate vision</span>
-      </span>
-    </button>
     <a
-      href="/chat"
-      class="group flex items-center gap-2.5 rounded-xl border border-border bg-surface px-3 py-2.5 transition hover:border-primary/40 hover:bg-surface-raised"
+      href="/log"
+      class="group flex items-center gap-2.5 rounded-xl border border-border bg-surface px-3 py-2.5 transition hover:border-primary/45 hover:bg-surface-raised nk-card"
     >
-      <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sidebar-accent text-primary">
-        <Bot class="h-4 w-4" />
+      <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-sidebar-accent text-primary">
+        <UtensilsCrossed class="h-4 w-4" />
       </span>
       <span class="min-w-0">
-        <span class="block text-xs font-semibold text-fg">Ask Kitchen AI</span>
-        <span class="block text-[11px] text-muted truncate">Recipes, swaps, nutrition</span>
+        <span class="block text-xs font-bold text-fg group-hover:text-primary transition">Food Log</span>
+        <span class="block text-[11px] text-muted truncate tabular-nums">
+          {logs.length > 0 ? `${logs.length} today · ${totals.calories} kcal` : 'Open 15-min day timeline'}
+        </span>
       </span>
     </a>
+
     <a
       href="/meals"
-      class="group flex items-center gap-2.5 rounded-xl border border-border bg-surface px-3 py-2.5 transition hover:border-primary/40 hover:bg-surface-raised"
+      class="group flex items-center gap-2.5 rounded-xl border border-border bg-surface px-3 py-2.5 transition hover:border-primary/45 hover:bg-surface-raised nk-card"
     >
-      <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sidebar-accent text-primary">
-        <CalendarDays class="h-4 w-4" />
+      <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-sidebar-accent text-primary">
+        <ChefHat class="h-4 w-4" />
       </span>
       <span class="min-w-0">
-        <span class="block text-xs font-semibold text-fg">Plan This Week’s Meals</span>
-        <span class="block text-[11px] text-muted truncate">Pantry + deals aware</span>
+        <span class="block text-xs font-bold text-fg group-hover:text-primary transition">Meals &amp; Cookbooks</span>
+        <span class="block text-[11px] text-muted truncate tabular-nums">
+          {mealPlan.length > 0 ? `${mealPlan.length} planned this week` : 'Recipes & weekly meal plan'}
+        </span>
       </span>
     </a>
+
     <a
       href="/catalog"
-      class="group flex items-center gap-2.5 rounded-xl border border-border bg-surface px-3 py-2.5 transition hover:border-primary/40 hover:bg-surface-raised"
+      class="group flex items-center gap-2.5 rounded-xl border border-border bg-surface px-3 py-2.5 transition hover:border-primary/45 hover:bg-surface-raised nk-card"
     >
-      <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sidebar-accent text-primary">
-        <ScanSearch class="h-4 w-4" />
+      <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-sidebar-accent text-primary">
+        <PackageSearch class="h-4 w-4" />
       </span>
       <span class="min-w-0">
-        <span class="block text-xs font-semibold text-fg">Research a Product</span>
-        <span class="block text-[11px] text-muted truncate">Verified nutrition cards</span>
+        <span class="block text-xs font-bold text-fg group-hover:text-primary transition">Product Catalog</span>
+        <span class="block text-[11px] text-muted truncate">Verified product cards &amp; AI finder</span>
+      </span>
+    </a>
+
+    <a
+      href="/stores"
+      class="group flex items-center gap-2.5 rounded-xl border border-border bg-surface px-3 py-2.5 transition hover:border-primary/45 hover:bg-surface-raised nk-card"
+    >
+      <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-sidebar-accent text-primary">
+        <Store class="h-4 w-4" />
+      </span>
+      <span class="min-w-0">
+        <span class="block text-xs font-bold text-fg group-hover:text-primary transition">Stores &amp; Groceries</span>
+        <span class="block text-[11px] text-muted truncate tabular-nums">
+          {approvedStores.length > 0
+            ? `${approvedStores.length} approved ${approvedStores.length === 1 ? 'store' : 'stores'}`
+            : 'Local stores, deals & hauls'}
+        </span>
       </span>
     </a>
   </div>
 
-  <!-- Macro Progress Hero + 7-Day Trend -->
+  <!-- Row 1: Daily Kcal & Macro Rollup + 7-Day Trend -->
   <div class="grid grid-cols-1 xl:grid-cols-12 gap-5">
     <Card
       class="xl:col-span-7"
-      title={appState.isKidProfile ? 'Today’s Growth & Nourishment' : 'Today’s Macros'}
+      title={appState.isKidProfile ? 'Today’s Growth & Nourishment' : 'Today’s Kcal & Macros'}
       subtitle={appState.isKidProfile
         ? 'Protein, fiber and wholesome energy — no deficit counters'
         : `Target ${targets.calories} kcal · ${targets.proteinG}g P · ${targets.carbsG}g C · ${targets.fatG}g F · ${targets.fiberG}g fiber`}
@@ -538,7 +399,7 @@
         {#if appState.isKidProfile}
           <Badge tone="success"><Sprout class="h-3 w-3" /> Growth Mode</Badge>
         {:else}
-          <a href="/log" class="text-xs font-medium text-primary hover:underline">Full Log →</a>
+          <a href="/log" class="text-xs font-medium text-primary hover:underline">Food Log →</a>
         {/if}
       {/snippet}
 
@@ -583,14 +444,19 @@
         </div>
       </div>
 
-      <div class="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-border pt-3 text-xs text-muted">
+      <div class="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-border pt-3 text-xs text-muted">
         <span>Added sugar <strong class="text-fg tabular-nums">{fmt1(totals.addedSugarG)}g</strong></span>
         <span>Sodium <strong class="text-fg tabular-nums">{totals.sodiumMg} mg</strong></span>
-        <span>Entries <strong class="text-fg tabular-nums">{logs.length}</strong></span>
+        <span>Logged <strong class="text-fg tabular-nums">{logs.length}</strong></span>
         {#if pendingLogs.length > 0}
-          <span class="inline-flex items-center gap-1 text-primary">
-            <Loader2 class="h-3 w-3 animate-spin" /> {pendingLogs.length} still researching — totals will update
-          </span>
+          <a href="/log" class="inline-flex items-center gap-1 text-primary hover:underline">
+            <Loader2 class="h-3 w-3 animate-spin" /> {pendingLogs.length} researching — totals updating
+          </a>
+        {/if}
+        {#if reviewLogs.length > 0}
+          <a href="/log" class="inline-flex items-center gap-1 text-warning font-medium hover:underline">
+            <AlertTriangle class="h-3 w-3" /> {reviewLogs.length} needs review
+          </a>
         {/if}
       </div>
     </Card>
@@ -599,8 +465,8 @@
       class="xl:col-span-5"
       title={appState.isKidProfile ? '7-Day Energy Pattern' : '7-Day Trend'}
       subtitle={trendStats.daysLogged > 0
-        ? `${trendStats.daysLogged}/7 days logged`
-        : 'Log meals across the week to see your trend'}
+        ? `${trendStats.daysLogged}/7 days logged · click any day to open its log`
+        : 'Log meals in Food Log to build your 7-day trend'}
     >
       {#snippet actions()}
         <Badge tone="neutral"><TrendingUp class="h-3 w-3" /> EMA</Badge>
@@ -612,13 +478,17 @@
             {@const goal = day.targetCalories || targets.calories || 1}
             {@const barH = Math.max(day.calories > 0 ? 4 : 2, Math.round((day.calories / trendScaleMax) * 100))}
             {@const over = !appState.isKidProfile && day.calories > goal * 1.05}
-            <div class="flex h-full flex-1 min-w-0 flex-col items-center justify-end gap-1">
+            <a
+              href={`/log?date=${encodeURIComponent(day.date)}`}
+              title={`Open Food Log for ${day.date} (${Math.round(day.calories)} kcal)`}
+              class="group/bar flex h-full flex-1 min-w-0 flex-col items-center justify-end gap-1 rounded-md transition hover:bg-hover/40"
+            >
               <span class="text-[10px] font-medium text-muted tabular-nums truncate max-w-full">
                 {day.calories > 0 ? Math.round(day.calories) : '—'}
               </span>
               <div class="relative flex w-full max-w-9 flex-1 items-end">
                 <div
-                  class={`w-full rounded-md transition-all duration-300 ${
+                  class={`w-full rounded-md transition-all duration-300 group-hover/bar:brightness-110 ${
                     day.calories === 0 ? 'bg-border/60' : over ? 'bg-warning/80' : 'bg-primary/80'
                   }`}
                   style={`height:${barH}%`}
@@ -627,12 +497,11 @@
               <span class={`text-[11px] ${day.date === today ? 'text-primary font-bold' : 'text-muted font-medium'}`}>
                 {dayShort(day.date)}
               </span>
-            </div>
+            </a>
           {/each}
         </div>
 
         {#if trendDays.length > 0}
-          <!-- Target line + EMA overlay aligned to the bar area (value label above, day label below) -->
           <div class="pointer-events-none absolute inset-x-0 top-[calc(0.5rem+19px)] bottom-[21px]">
             {#if !appState.isKidProfile}
               <div
@@ -677,115 +546,219 @@
     </Card>
   </div>
 
-  <!-- Today's Food Timeline + Tonight's Dinner -->
+  <!-- Row 2: Read-Only Today's Meals Rollup + Weekly Plan & Stores Snapshot -->
   <div class="grid grid-cols-1 xl:grid-cols-12 gap-5">
     <Card
-      class="xl:col-span-8"
-      title="Today’s Food Timeline"
-      subtitle={logs.length
-        ? `${logs.length} ${logs.length === 1 ? 'entry' : 'entries'} · ${totals.calories} kcal · ${fmt1(totals.proteinG)}g P · ${fmt1(totals.carbsG)}g C · ${fmt1(totals.fatG)}g F`
-        : 'Tap + on any time window to log what you ate'}
+      class="xl:col-span-7"
+      title="Today’s Meals Rollup"
+      subtitle={sortedLogs.length > 0
+        ? `${sortedLogs.length} ${sortedLogs.length === 1 ? 'item' : 'items'} · ${totals.calories} kcal · ${fmt1(totals.proteinG)}g P · ${fmt1(totals.carbsG)}g C · ${fmt1(totals.fatG)}g F`
+        : 'Read-only summary of today’s logged foods'}
     >
       {#snippet actions()}
-        <div class="flex items-center gap-2">
-          <Button size="sm" variant="primary" onclick={() => openAddModal(null, 'describe')}>
-            <Plus class="h-3.5 w-3.5" /> Add
-          </Button>
-          <a href="/log" class="text-xs font-medium text-primary hover:underline">Full Day →</a>
-        </div>
+        <a href="/log" class="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline">
+          Manage in Food Log <ArrowRight class="h-3.5 w-3.5" />
+        </a>
       {/snippet}
 
       {#if loading && !dayData}
-        <div class="py-8 flex items-center justify-center gap-2 text-xs text-muted">
-          <Loader2 class="h-4 w-4 animate-spin text-primary" /> Loading today’s timeline…
+        <div class="py-10 flex items-center justify-center gap-2 text-xs text-muted">
+          <Loader2 class="h-4 w-4 animate-spin text-primary" /> Loading today’s rollup…
+        </div>
+      {:else if sortedLogs.length === 0}
+        <div class="py-8 text-center space-y-3">
+          <img
+            src="/brand/nomkin-icon.png"
+            alt="Nomkin"
+            class="h-12 w-12 mx-auto rounded-2xl border border-border pixel-art opacity-90"
+          />
+          <div>
+            <p class="text-sm font-semibold text-fg">Nothing logged yet today</p>
+            <p class="mt-0.5 text-xs text-muted">Use Food Log to add meals on your 15-minute day timeline.</p>
+          </div>
+          <a
+            href="/log"
+            class="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-semibold text-primary-fg hover:brightness-110 transition"
+          >
+            Open Food Log <ArrowRight class="h-3.5 w-3.5" />
+          </a>
         </div>
       {:else}
-        <DayTimeline
-          {logs}
-          selectedDate={today}
-          isPediatric={appState.isKidProfile}
-          compact={true}
-          onAddToSlot={(slotId) => openAddModal(slotId, 'describe')}
-          onSelectLog={(entry) => void goto(`/log?date=${encodeURIComponent(entry.logDate)}&focus=${encodeURIComponent(entry.id)}`)}
-        />
+        <div class="divide-y divide-border/70 -mx-1">
+          {#each sortedLogs as entry (entry.id)}
+            {@const clock = displayClockForLog(entry)}
+            {@const pending = isPending(entry)}
+            {@const review = entry.enrichmentStatus === 'needs_confirm'}
+            {@const img = entry.productImageUrl ?? null}
+            <a
+              href={logHref(entry)}
+              class="group flex items-center justify-between gap-3 rounded-lg px-2 py-2.5 transition hover:bg-hover/65"
+            >
+              <div class="flex min-w-0 items-center gap-2.5">
+                <span class="inline-flex w-14 shrink-0 items-center justify-center rounded-md border border-border/70 bg-surface-raised px-1.5 py-0.5 font-mono text-[10px] font-semibold text-muted tabular-nums">
+                  {clock || '—'}
+                </span>
+
+                {#if img}
+                  <ProductThumb src={img} alt={entry.title} size="sm" class="h-7 w-7 shrink-0 rounded-lg" />
+                {:else if pending}
+                  <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-sidebar-accent text-primary">
+                    <Loader2 class="h-3.5 w-3.5 animate-spin" />
+                  </span>
+                {:else if review}
+                  <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-warning/15 text-warning">
+                    <AlertTriangle class="h-3.5 w-3.5" />
+                  </span>
+                {:else}
+                  <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-surface-raised border border-border text-primary">
+                    {#if entry.entryKind === 'meal' || (entry.items && entry.items.length > 1)}
+                      <UtensilsCrossed class="h-3.5 w-3.5" />
+                    {:else}
+                      <CheckCircle2 class="h-3.5 w-3.5 text-success" />
+                    {/if}
+                  </span>
+                {/if}
+
+                <div class="min-w-0">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <span class="truncate text-xs font-semibold text-fg group-hover:text-primary transition">
+                      {entry.title}
+                    </span>
+                    {#if entry.servings && Math.abs(entry.servings - 1) > 0.01}
+                      <span class="shrink-0 rounded bg-surface-raised border border-border px-1 py-0.25 text-[10px] font-semibold text-muted tabular-nums">
+                        ×{fmt1(entry.servings)}
+                      </span>
+                    {/if}
+                  </div>
+                  <div class="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-muted tabular-nums">
+                    {#if pending}
+                      <span class="text-primary font-medium">Researching nutrition…</span>
+                    {:else if review}
+                      <span class="text-warning font-medium">Needs confirmation</span>
+                    {:else}
+                      <span class="text-macro-protein font-medium">{fmt1(entry.proteinG)}g P</span>
+                      <span>· {fmt1(entry.carbsG)}g C</span>
+                      <span>· {fmt1(entry.fatG)}g F</span>
+                    {/if}
+                  </div>
+                </div>
+              </div>
+
+              <div class="flex shrink-0 items-center gap-2">
+                {#if !appState.isKidProfile}
+                  <span class="text-xs font-bold text-fg tabular-nums">
+                    {pending && !entry.calories ? '…' : `${Math.round(entry.calories)} kcal`}
+                  </span>
+                {/if}
+                <ArrowRight class="h-3.5 w-3.5 text-muted opacity-0 group-hover:opacity-100 transition" />
+              </div>
+            </a>
+          {/each}
+        </div>
       {/if}
     </Card>
 
-    <Card class="xl:col-span-4" title="Tonight’s Dinner" subtitle="From this week’s meal plan">
+    <Card
+      class="xl:col-span-5"
+      title="Weekly Plan &amp; Stores"
+      subtitle={mealPlan.length > 0
+        ? `${mealPlan.length} planned ${mealPlan.length === 1 ? 'meal' : 'meals'} this week`
+        : 'Schedule recipes and track approved stores'}
+    >
       {#snippet actions()}
-        <a href="/meals" class="text-xs font-medium text-primary hover:underline">Plan →</a>
+        <a href="/meals?tab=calendar" class="text-xs font-medium text-primary hover:underline">Meal Plan →</a>
       {/snippet}
 
-      {#if tonightsDinner}
-        {@const myPortion =
-          (appState.activeMemberId ? tonightsDinner.memberPortionsJson?.[appState.activeMemberId] : undefined) ?? 1}
-        <div class="space-y-3">
-          <div class="flex items-start gap-2.5 min-w-0">
-            <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sidebar-accent text-primary">
-              <ChefHat class="h-5 w-5" />
-            </div>
-            <div class="min-w-0">
-              <h4 class="text-sm font-bold text-fg">{tonightsDinner.title}</h4>
-              {#if tonightsDinner.recipe && tonightsDinner.recipe.caloriesPerServing > 0}
-                <p class="mt-0.5 text-xs text-muted tabular-nums">
-                  {Math.round(tonightsDinner.recipe.caloriesPerServing)} kcal · {tonightsDinner.recipe.proteinPerServingG}g P per serving
-                </p>
-              {/if}
+      <div class="space-y-4">
+        {#if weekPlanEntries.length > 0}
+          <div class="space-y-1.5">
+            {#each weekPlanEntries as entry (entry.id)}
+              <a
+                href={planEntryHref(entry)}
+                class="group flex items-center justify-between gap-2.5 rounded-xl border border-border bg-surface-raised/70 px-3 py-2 transition hover:border-primary/45 hover:bg-hover/60"
+              >
+                <div class="flex min-w-0 items-center gap-2.5">
+                  <span
+                    class={`shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                      entry.planDate === today
+                        ? 'bg-sidebar-accent text-sidebar-accent-fg border border-primary/35'
+                        : 'bg-surface border border-border text-muted'
+                    }`}
+                  >
+                    {formatPlanDateChip(entry.planDate)}
+                  </span>
+                  <div class="min-w-0">
+                    <p class="truncate text-xs font-semibold text-fg group-hover:text-primary transition">
+                      {entry.title}
+                    </p>
+                    {#if entry.recipe && entry.recipe.caloriesPerServing > 0}
+                      <p class="text-[10px] text-muted tabular-nums">
+                        {Math.round(entry.recipe.caloriesPerServing)} kcal · {fmt1(entry.recipe.proteinPerServingG)}g P / serving
+                      </p>
+                    {/if}
+                  </div>
+                </div>
+                <ArrowRight class="h-3.5 w-3.5 shrink-0 text-muted group-hover:text-primary transition" />
+              </a>
+            {/each}
+          </div>
+        {:else}
+          <div class="rounded-xl border border-dashed border-border bg-surface-raised/50 p-4 text-center space-y-2">
+            <CalendarDays class="h-6 w-6 text-muted mx-auto" />
+            <p class="text-xs text-muted">No meals scheduled for this week yet.</p>
+            <div class="flex flex-wrap items-center justify-center gap-2 pt-0.5">
+              <a
+                href="/meals?tab=calendar"
+                class="inline-flex h-7 items-center gap-1 rounded-lg bg-primary px-2.5 text-[11px] font-semibold text-primary-fg hover:brightness-110"
+              >
+                Open Meal Planner <ArrowRight class="h-3 w-3" />
+              </a>
+              <a
+                href="/meals"
+                class="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-surface px-2.5 text-[11px] font-semibold text-fg hover:bg-hover"
+              >
+                Cookbooks
+              </a>
             </div>
           </div>
+        {/if}
 
-          {#if appState.members.length > 1}
+        <!-- Approved Stores Snapshot -->
+        <div class="border-t border-border pt-3 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="flex items-center gap-1.5 text-xs font-semibold text-fg">
+              <Store class="h-3.5 w-3.5 text-primary" /> Approved Stores
+            </span>
+            <a href="/stores" class="text-[11px] font-medium text-primary hover:underline">
+              Stores &amp; Lists →
+            </a>
+          </div>
+          {#if approvedStores.length > 0}
             <div class="flex flex-wrap gap-1.5">
-              {#each appState.members as member (member.id)}
-                <Badge tone={member.id === appState.activeMember?.id ? 'success' : 'neutral'}>
-                  {member.displayName}: {tonightsDinner.memberPortionsJson?.[member.id] ?? 1}×
-                </Badge>
+              {#each approvedStores.slice(0, 5) as store (store.id)}
+                <a
+                  href="/stores"
+                  class="inline-flex items-center gap-1 rounded-full border border-border bg-surface-raised px-2.5 py-0.5 text-[11px] font-medium text-fg hover:border-primary/50"
+                >
+                  <span>{store.name}</span>
+                </a>
               {/each}
-            </div>
-          {/if}
-
-          {#if dinnerAlreadyLogged}
-            <p class="flex items-center gap-1.5 text-xs text-success">
-              <CheckCircle2 class="h-3.5 w-3.5" /> Logged in today’s journal
-            </p>
-          {:else}
-            <Button size="sm" variant="primary" class="w-full" disabled={loggingDinner} onclick={logPlannedDinner}>
-              {#if loggingDinner}
-                <Loader2 class="h-3.5 w-3.5 animate-spin" />
-              {:else}
-                <CheckCircle2 class="h-3.5 w-3.5" />
+              {#if approvedStores.length > 5}
+                <a
+                  href="/stores"
+                  class="inline-flex items-center rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-muted hover:text-fg"
+                >
+                  +{approvedStores.length - 5} more
+                </a>
               {/if}
-              1-Tap Log ({formatServings(myPortion)})
-            </Button>
+            </div>
+          {:else}
+            <p class="text-[11px] text-muted">
+              No approved local stores yet — <a href="/stores" class="text-primary font-medium hover:underline">find stores near you</a>.
+            </p>
           {/if}
         </div>
-      {:else}
-        <div class="py-5 text-center space-y-2.5">
-          <ChefHat class="h-7 w-7 text-muted mx-auto" />
-          <p class="text-xs text-muted">No dinner planned for tonight.</p>
-          <a
-            href="/meals"
-            class="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-fg hover:brightness-110"
-          >
-            Plan This Week <ArrowRight class="h-3.5 w-3.5" />
-          </a>
-        </div>
-      {/if}
+      </div>
     </Card>
   </div>
 </div>
-
-<AddFoodModal
-  bind:open={addModalOpen}
-  logDate={today}
-  initialSlot={addModalSlot}
-  initialMode={addModalMode}
-  memberId={appState.activeMemberId}
-  householdId={appState.household?.id ?? null}
-  sttReady={appState.sttReady}
-  chatReady={appState.chatReady}
-  dinnerwareProfiles={appState.household?.dinnerwareProfiles ?? []}
-  onclose={() => (addModalOpen = false)}
-  onsaved={() => void loadDashboard(true)}
-  ontoast={(msg, tone) => appState.pushToast(msg, tone)}
-/>

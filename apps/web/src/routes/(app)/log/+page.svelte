@@ -17,7 +17,6 @@
     type HydratedDayLogsResponse,
   } from '$lib/client/meal-breakdown-api'
   import { appState, shiftIsoDate, todayIso } from '$lib/client/state.svelte'
-  import type { DayTimeSlotId } from '$lib/client/time-slots'
   import AddFoodModal, { type AddFoodMode } from '$lib/components/log/AddFoodModal.svelte'
   import DayTimeline, { type TimelineEntry } from '$lib/components/log/DayTimeline.svelte'
   import LogDetailModal from '$lib/components/log/LogDetailModal.svelte'
@@ -35,7 +34,7 @@
 
   // Add Food Modal state
   let addModalOpen = $state(false)
-  let addModalSlot = $state<DayTimeSlotId | null>(null)
+  let addModalTime = $state<string | null>(null)
   let addModalMode = $state<AddFoodMode>('describe')
 
   // Detail / Breakdown Modal state (keyed by ID so polling keeps it fresh)
@@ -165,8 +164,8 @@
     if (pollTimer) clearInterval(pollTimer)
   })
 
-  function openAddModal(slotId: DayTimeSlotId | null = null, mode: AddFoodMode = 'describe') {
-    addModalSlot = slotId
+  function openAddModal(timeHHMM: string | null = null, mode: AddFoodMode = 'describe') {
+    addModalTime = timeHHMM
     addModalMode = mode
     addModalOpen = true
   }
@@ -308,7 +307,7 @@
       {selectedDate}
       isPediatric={appState.isKidProfile}
       {selectedLogId}
-      onAddToSlot={(slotId) => openAddModal(slotId, 'describe')}
+      onAddAtTime={(hhmm) => openAddModal(hhmm, 'describe')}
       onSelectLog={handleSelectTimelineLog}
     />
   {/if}
@@ -318,7 +317,7 @@
 <AddFoodModal
   bind:open={addModalOpen}
   logDate={selectedDate}
-  initialSlot={addModalSlot}
+  initialTime={addModalTime}
   initialMode={addModalMode}
   memberId={appState.activeMemberId}
   householdId={appState.household?.id ?? null}

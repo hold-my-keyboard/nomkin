@@ -1,93 +1,31 @@
 import type { MealSlot } from './api'
 
-export type DayTimeSlotId =
-  | 'early_morning'
-  | 'late_morning'
-  | 'midday'
-  | 'afternoon'
-  | 'evening'
-  | 'late_night'
-
-export interface DayTimeSlotDef {
-  id: DayTimeSlotId
-  label: string
-  shortLabel: string
-  rangeLabel: string
-  /** Inclusive start hour (0..23) in local time. */
-  startHour: number
-  /** Exclusive end hour (0..24) in local time; late_night wraps past midnight (21..24 + 0..5). */
-  endHour: number
-  /** Default HH:MM when user clicks "+" on this slot outside its current live window. */
-  defaultTime: string
-  /** Quick preset label shown in the Add Food modal's "When" bar. */
-  quickLabel: string
-}
-
-export const DAY_TIME_SLOTS: readonly DayTimeSlotDef[] = [
-  {
-    id: 'early_morning',
-    label: 'Early Morning',
-    shortLabel: 'Early AM',
-    rangeLabel: '5a – 9a',
-    startHour: 5,
-    endHour: 9,
-    defaultTime: '07:30',
-    quickLabel: '7:30a',
-  },
-  {
-    id: 'late_morning',
-    label: 'Late Morning',
-    shortLabel: 'Late AM',
-    rangeLabel: '9a – 12p',
-    startHour: 9,
-    endHour: 12,
-    defaultTime: '10:00',
-    quickLabel: '10a',
-  },
-  {
-    id: 'midday',
-    label: 'Midday',
-    shortLabel: 'Midday',
-    rangeLabel: '12p – 3p',
-    startHour: 12,
-    endHour: 15,
-    defaultTime: '12:30',
-    quickLabel: '12:30p',
-  },
-  {
-    id: 'afternoon',
-    label: 'Afternoon',
-    shortLabel: 'Afternoon',
-    rangeLabel: '3p – 6p',
-    startHour: 15,
-    endHour: 18,
-    defaultTime: '15:30',
-    quickLabel: '3:30p',
-  },
-  {
-    id: 'evening',
-    label: 'Evening',
-    shortLabel: 'Evening',
-    rangeLabel: '6p – 9p',
-    startHour: 18,
-    endHour: 21,
-    defaultTime: '18:30',
-    quickLabel: '6:30p',
-  },
-  {
-    id: 'late_night',
-    label: 'Late Night',
-    shortLabel: 'Late',
-    rangeLabel: '9p – 5a',
-    startHour: 21,
-    endHour: 29,
-    defaultTime: '21:30',
-    quickLabel: '9:30p',
-  },
+export const QUICK_TIME_PRESETS: ReadonlyArray<{ label: string; time: string }> = [
+  { label: '7a', time: '07:00' },
+  { label: '9a', time: '09:00' },
+  { label: '12p', time: '12:00' },
+  { label: '3p', time: '15:00' },
+  { label: '6p', time: '18:00' },
+  { label: '9p', time: '21:00' },
 ]
 
 function pad2(n: number): string {
   return String(Math.max(0, Math.floor(n))).padStart(2, '0')
+}
+
+export function formatHourLabel(hour24: number): string {
+  const h = ((Math.floor(hour24) % 24) + 24) % 24
+  const suffix = h >= 12 ? 'PM' : 'AM'
+  const h12 = h % 12 === 0 ? 12 : h % 12
+  return `${h12} ${suffix}`
+}
+
+export function formatSlotShort(hour24: number, minute: number): string {
+  const h = ((Math.floor(hour24) % 24) + 24) % 24
+  const m = Math.max(0, Math.min(59, Math.floor(minute)))
+  const suffix = h >= 12 ? 'p' : 'a'
+  const h12 = h % 12 === 0 ? 12 : h % 12
+  return `${h12}:${pad2(m)}${suffix}`
 }
 
 export function toLocalIsoDate(d: Date = new Date()): string {
@@ -105,11 +43,7 @@ export function formatClockShort(input: string | Date | null | undefined): strin
   if (!input) return ''
   const dt = input instanceof Date ? input : new Date(input)
   if (Number.isNaN(dt.getTime())) return ''
-  const h24 = dt.getHours()
-  const mins = dt.getMinutes()
-  const suffix = h24 >= 12 ? 'p' : 'a'
-  const h12 = h24 % 12 === 0 ? 12 : h24 % 12
-  return `${h12}:${pad2(mins)}${suffix}`
+  return formatSlotShort(dt.getHours(), dt.getMinutes())
 }
 
 export function formatClockReadable(timeHHMM: string): string {
@@ -122,23 +56,9 @@ export function formatClockReadable(timeHHMM: string): string {
   return `${h12}:${pad2(mins)} ${suffix}`
 }
 
-export function timeSlotForHour(hour24: number): DayTimeSlotId {
-  const h = ((Math.floor(hour24) % 24) + 24) % 24
-  if (h >= 5 && h < 9) return 'early_morning'
-  if (h >= 9 && h < 12) return 'late_morning'
-  if (h >= 12 && h < 15) return 'midday'
-  if (h >= 15 && h < 18) return 'afternoon'
-  if (h >= 18 && h < 21) return 'evening'
-  return 'late_night'
-}
-
-export function getTimeSlotDef(id: DayTimeSlotId): DayTimeSlotDef {
-  return DAY_TIME_SLOTS.find((s) => s.id === id) ?? DAY_TIME_SLOTS[2]!
-}
-
 /**
  * Quietly maps an HH:MM local time to a legacy MealSlot enum for DB backwards-compatibility
- * without exposing "Breakfast / Lunch / Dinner" terminology in the UI.
+ * without exposing Breakfast / Lunch / Dinner labels in the UI.
  */
 export function legacyMealSlotForTime(timeHHMM: string): MealSlot {
   const [hRaw] = timeHHMM.split(':').map(Number)
@@ -149,18 +69,18 @@ export function legacyMealSlotForTime(timeHHMM: string): MealSlot {
   return 'snack'
 }
 
-function legacyMealSlotToTimeSlot(mealSlot: MealSlot | string | null | undefined): DayTimeSlotId {
+function legacyMealSlotDefaultMinutes(mealSlot: MealSlot | string | null | undefined): number {
   switch (mealSlot) {
     case 'breakfast':
-      return 'early_morning'
+      return 8 * 60
     case 'lunch':
-      return 'midday'
+      return 12 * 60
     case 'dinner':
-      return 'evening'
+      return 18 * 60
     case 'drink':
-      return 'late_morning'
+      return 10 * 60
     default:
-      return 'afternoon'
+      return 15 * 60
   }
 }
 
@@ -183,22 +103,25 @@ export function buildLoggedAtIso(logDate: string, timeHHMM: string): string {
 }
 
 /**
- * Smart default HH:MM when clicking "+" on a specific time slot (or clicking the global "+ Log" button).
- * - If viewing Today and the live clock is already inside `slotId` (or no slotId was passed), returns current HH:MM.
- * - Otherwise returns the crisp midpoint default for that time slot (e.g. "12:30").
+ * Returns the initial HH:MM for AddFoodModal:
+ * - If an explicit slot time (e.g. "10:15") was clicked, uses it directly (or current live minute if clicking the active 15-min slot on Today!).
+ * - If null/undefined (global "+ Add" button), uses current live HH:MM.
  */
-export function defaultTimeForSlot(
-  slotId: DayTimeSlotId | null | undefined,
+export function resolveInitialModalTime(
+  clickedHHMM: string | null | undefined,
   logDate: string,
   now: Date = new Date(),
 ): string {
-  const today = toLocalIsoDate(now)
   const liveHHMM = `${pad2(now.getHours())}:${pad2(now.getMinutes())}`
-  if (!slotId) return liveHHMM
-  if (logDate === today && timeSlotForHour(now.getHours()) === slotId) {
-    return liveHHMM
+  if (!clickedHHMM || !/^\d{2}:\d{2}$/.test(clickedHHMM)) return liveHHMM
+  if (logDate === toLocalIsoDate(now)) {
+    const [h, m] = clickedHHMM.split(':').map(Number)
+    const liveBucket = Math.floor(now.getMinutes() / 15) * 15
+    if (h === now.getHours() && m === liveBucket) {
+      return liveHHMM
+    }
   }
-  return getTimeSlotDef(slotId).defaultTime
+  return clickedHHMM
 }
 
 export interface TimelineLogLike {
@@ -216,66 +139,58 @@ export interface TimelineLogLike {
 }
 
 /**
- * Places any food log into its chronological time slot:
- * - Same-day entries (or any entry with a timestamp on `logDate` or within the 00:00–04:59 post-midnight tail): uses `loggedAt` local hour.
- * - Historical entries created retroactively on a completely different date BEFORE exact timestamps existed: gracefully falls back to legacy `mealSlot` so old history stays intuitive.
+ * Resolves the total minutes from midnight (0..1439) for a log on `log.logDate`.
  */
-export function resolveTimeSlotForLog(log: TimelineLogLike): DayTimeSlotId {
+export function resolveMinutesForLog(log: TimelineLogLike): number {
   if (log.loggedAt) {
     const dt = new Date(log.loggedAt)
     if (!Number.isNaN(dt.getTime())) {
-      const localDateOfTimestamp = toLocalIsoDate(dt)
-      if (localDateOfTimestamp === log.logDate) {
-        return timeSlotForHour(dt.getHours())
+      if (toLocalIsoDate(dt) === log.logDate) {
+        return dt.getHours() * 60 + dt.getMinutes()
       }
-      // Also allow immediate next-day early hours (00:00–04:59) as late_night of logDate
-      const [y, m, d] = log.logDate.split('-').map(Number)
-      if (Number.isFinite(y) && Number.isFinite(m) && Number.isFinite(d)) {
-        const nextDay = new Date(y!, m! - 1, d! + 1)
-        if (localDateOfTimestamp === toLocalIsoDate(nextDay) && dt.getHours() < 5) {
-          return 'late_night'
-        }
-      }
-      // Legacy retroactively logged entry on a different date without explicit timestamp
       if (log.mealSlot) {
-        return legacyMealSlotToTimeSlot(log.mealSlot)
+        return legacyMealSlotDefaultMinutes(log.mealSlot)
       }
-      return timeSlotForHour(dt.getHours())
+      return dt.getHours() * 60 + dt.getMinutes()
     }
   }
-  return legacyMealSlotToTimeSlot(log.mealSlot)
+  return legacyMealSlotDefaultMinutes(log.mealSlot)
 }
 
 /**
- * Returns the display clock string for a pill (e.g. "12:20p"), or empty string if the row is a legacy
- * retroactively logged entry whose timestamp belonged to a different calendar day.
+ * Maps any minute-of-day (0..1439) to its 15-minute slot index (0..95).
  */
+export function quarterSlotIndexForMinutes(totalMinutes: number): number {
+  const clamped = Math.max(0, Math.min(1439, Math.floor(totalMinutes)))
+  return Math.floor(clamped / 15)
+}
+
 export function displayClockForLog(log: TimelineLogLike): string {
   if (!log.loggedAt) return ''
   const dt = new Date(log.loggedAt)
   if (Number.isNaN(dt.getTime())) return ''
-  const tsDate = toLocalIsoDate(dt)
-  if (tsDate === log.logDate) return formatClockShort(dt)
-  const [y, m, d] = log.logDate.split('-').map(Number)
-  if (Number.isFinite(y) && Number.isFinite(m) && Number.isFinite(d)) {
-    const nextDay = new Date(y!, m! - 1, d! + 1)
-    if (tsDate === toLocalIsoDate(nextDay) && dt.getHours() < 5) {
-      return formatClockShort(dt)
-    }
-  }
+  if (toLocalIsoDate(dt) === log.logDate) return formatClockShort(dt)
   return ''
 }
 
-export interface TimelineSlotBucket<T extends TimelineLogLike> {
-  def: DayTimeSlotDef
+export interface QuarterSlotRow<T extends TimelineLogLike> {
+  /** 0..95 index across the 24-hour day (each slot = 15 minutes). */
+  slotIndex: number
+  hour: number
+  minute: 0 | 15 | 30 | 45
+  /** Canonical HH:MM for this 15-min slot, e.g. "09:15". */
+  timeHHMM: string
+  /** Short readable clock, e.g. "9:15a". */
+  shortTime: string
+  /** Hour gutter label on `:00` slots ("9 AM"), null on `:15 / :30 / :45`. */
+  hourLabel: string | null
+  /** Subtle quarter marker (":15", ":30", ":45") on non-hour slots. */
+  minuteTick: string | null
   items: T[]
-  totalCalories: number
-  totalProteinG: number
-  totalCarbsG: number
-  totalFatG: number
-  isCurrentWindow: boolean
-  hasPending: boolean
-  needsConfirmCount: number
+  isCurrentSlot: boolean
+  /** Exact 0..100% offset inside THIS 15-minute slot where the live clock line sits. */
+  nowOffsetPct: number | null
+  nowClockLabel: string | null
 }
 
 function sortTimestampKey(log: TimelineLogLike): number {
@@ -284,58 +199,71 @@ function sortTimestampKey(log: TimelineLogLike): number {
   return Number.isFinite(t) ? t : 0
 }
 
-export function groupLogsByTimeSlots<T extends TimelineLogLike>(
+/**
+ * Builds all 96 exact 15-minute vertical slots (12:00 AM → 11:45 PM) for a day,
+ * with every logged item placed in its exact 15-minute interval and the live
+ * current-time horizontal indicator placed to the exact minute.
+ */
+export function groupLogsByQuarterHour<T extends TimelineLogLike>(
   logs: readonly T[],
   selectedDate: string,
   now: Date = new Date(),
-): TimelineSlotBucket<T>[] {
+): {
+  slots: QuarterSlotRow<T>[]
+  isToday: boolean
+  currentSlotIndex: number | null
+  firstLoggedSlotIndex: number | null
+} {
   const isToday = selectedDate === toLocalIsoDate(now)
-  const currentSlotId = isToday ? timeSlotForHour(now.getHours()) : null
+  const liveTotalMinutes = now.getHours() * 60 + now.getMinutes()
+  const currentSlotIndex = isToday ? quarterSlotIndexForMinutes(liveTotalMinutes) : null
+  const liveMinInsideQuarter = (now.getMinutes() % 15) + now.getSeconds() / 60
+  const liveOffsetPct = Math.round((liveMinInsideQuarter / 15) * 1000) / 10
+  const liveClockLabel = formatClockShort(now)
 
-  const map = new Map<DayTimeSlotId, T[]>()
-  for (const def of DAY_TIME_SLOTS) map.set(def.id, [])
+  const bySlot = new Map<number, T[]>()
+  let firstLoggedSlotIndex: number | null = null
 
   for (const log of logs) {
-    const slotId = resolveTimeSlotForLog(log)
-    map.get(slotId)!.push(log)
+    const idx = quarterSlotIndexForMinutes(resolveMinutesForLog(log))
+    const list = bySlot.get(idx) ?? []
+    list.push(log)
+    bySlot.set(idx, list)
+    if (firstLoggedSlotIndex === null || idx < firstLoggedSlotIndex) {
+      firstLoggedSlotIndex = idx
+    }
   }
 
-  return DAY_TIME_SLOTS.map((def) => {
-    const items = (map.get(def.id) ?? []).slice().sort((a, b) => {
+  const slots: QuarterSlotRow<T>[] = []
+  for (let slotIndex = 0; slotIndex < 96; slotIndex++) {
+    const hour = Math.floor(slotIndex / 4)
+    const minute = ((slotIndex % 4) * 15) as 0 | 15 | 30 | 45
+    const items = (bySlot.get(slotIndex) ?? []).slice().sort((a, b) => {
       const dt = sortTimestampKey(a) - sortTimestampKey(b)
       if (dt !== 0) return dt
       return (a.captureGroupIndex ?? 0) - (b.captureGroupIndex ?? 0)
     })
 
-    let totalCalories = 0
-    let totalProteinG = 0
-    let totalCarbsG = 0
-    let totalFatG = 0
-    let hasPending = false
-    let needsConfirmCount = 0
-
-    for (const it of items) {
-      totalCalories += Number(it.calories) || 0
-      totalProteinG += Number(it.proteinG) || 0
-      totalCarbsG += Number(it.carbsG) || 0
-      totalFatG += Number(it.fatG) || 0
-      if (it.enrichmentStatus === 'queued' || it.enrichmentStatus === 'researching') {
-        hasPending = true
-      } else if (it.enrichmentStatus === 'needs_confirm') {
-        needsConfirmCount += 1
-      }
-    }
-
-    return {
-      def,
+    const isCurrentSlot = currentSlotIndex === slotIndex
+    slots.push({
+      slotIndex,
+      hour,
+      minute,
+      timeHHMM: `${pad2(hour)}:${pad2(minute)}`,
+      shortTime: formatSlotShort(hour, minute),
+      hourLabel: minute === 0 ? formatHourLabel(hour) : null,
+      minuteTick: minute === 0 ? null : `:${pad2(minute)}`,
       items,
-      totalCalories: Math.round(totalCalories),
-      totalProteinG: Math.round(totalProteinG * 10) / 10,
-      totalCarbsG: Math.round(totalCarbsG * 10) / 10,
-      totalFatG: Math.round(totalFatG * 10) / 10,
-      isCurrentWindow: currentSlotId === def.id,
-      hasPending,
-      needsConfirmCount,
-    }
-  })
+      isCurrentSlot,
+      nowOffsetPct: isCurrentSlot ? liveOffsetPct : null,
+      nowClockLabel: isCurrentSlot ? liveClockLabel : null,
+    })
+  }
+
+  return {
+    slots,
+    isToday,
+    currentSlotIndex,
+    firstLoggedSlotIndex,
+  }
 }

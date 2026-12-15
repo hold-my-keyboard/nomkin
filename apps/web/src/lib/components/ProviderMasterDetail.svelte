@@ -209,7 +209,7 @@
 
   // Live STT Mic Test & TTS Speak Test
   let sttTestOutput = $state('')
-  let ttsSampleText = $state('Tonight we are making air fryer chicken fajitas with 45 grams of protein per serving.')
+  let ttsSampleText = $state('Air fryer chicken fajitas with 45 grams of protein per serving.')
   let speakingTest = $state(false)
 
   // Web Research (Kagi & SearXNG) State (Site Scope Only)

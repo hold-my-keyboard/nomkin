@@ -36,14 +36,13 @@
     type VisionMealComponentDTO,
   } from '$lib/client/meal-breakdown-api'
   import {
-    DAY_TIME_SLOTS,
+    QUICK_TIME_PRESETS,
     buildLoggedAtIso,
-    defaultTimeForSlot,
     extractTimeHHMM,
     formatClockReadable,
     legacyMealSlotForTime,
+    resolveInitialModalTime,
     toLocalIsoDate,
-    type DayTimeSlotId,
   } from '$lib/client/time-slots'
   import ProductThumb from '../../../routes/m/_components/ProductThumb.svelte'
 
@@ -65,7 +64,7 @@
   interface Props {
     open?: boolean
     logDate: string
-    initialSlot?: DayTimeSlotId | null
+    initialTime?: string | null
     initialMode?: AddFoodMode
     memberId?: string | null
     householdId?: string | null
@@ -88,7 +87,7 @@
   let {
     open = $bindable(false),
     logDate,
-    initialSlot = null,
+    initialTime = null,
     initialMode = 'describe',
     memberId = null,
     householdId = null,
@@ -271,7 +270,7 @@
       untrack(() => {
         resetAll()
         mode = initialMode
-        timeHHMM = defaultTimeForSlot(initialSlot, logDate, new Date())
+        timeHHMM = resolveInitialModalTime(initialTime, logDate, new Date())
         if (effectiveDinnerware.length > 0) {
           selectedDinnerwareId = effectiveDinnerware[0]!.id
         }
@@ -807,18 +806,17 @@
             </button>
           {/if}
 
-          {#each DAY_TIME_SLOTS as slot (slot.id)}
+          {#each QUICK_TIME_PRESETS as preset (preset.time)}
             <button
               type="button"
-              onclick={() => (timeHHMM = slot.defaultTime)}
+              onclick={() => (timeHHMM = preset.time)}
               class={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
-                timeHHMM === slot.defaultTime
+                timeHHMM === preset.time
                   ? 'border-primary bg-primary text-primary-fg'
                   : 'border-border bg-surface text-muted hover:text-fg hover:bg-hover'
               }`}
-              title={`${slot.label} (${slot.rangeLabel})`}
             >
-              {slot.quickLabel}
+              {preset.label}
             </button>
           {/each}
         </div>

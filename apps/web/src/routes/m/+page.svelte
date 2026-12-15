@@ -12,7 +12,6 @@
   import { Badge, Button, Card, MacroRing } from '@meal-plan/ui'
   import { api as webApi } from '$lib/client/api'
   import { fetchDayLogsWithItems } from '$lib/client/meal-breakdown-api'
-  import type { DayTimeSlotId } from '$lib/client/time-slots'
   import AddFoodModal, { type AddFoodMode } from '$lib/components/log/AddFoodModal.svelte'
   import DayTimeline, { type TimelineEntry } from '$lib/components/log/DayTimeline.svelte'
   import PromoteToGlobalModal from '$lib/components/cookbooks/PromoteToGlobalModal.svelte'
@@ -66,7 +65,7 @@
 
   // Full-screen Add Food modal
   let addModalOpen = $state(false)
-  let addModalSlot = $state<DayTimeSlotId | null>(null)
+  let addModalTime = $state<string | null>(null)
   let addModalMode = $state<AddFoodMode>('describe')
 
   // Full-screen Edit/Breakdown sheet
@@ -224,8 +223,8 @@
     }
   })
 
-  function openAddModal(slotId: DayTimeSlotId | null = null, mode: AddFoodMode = 'describe') {
-    addModalSlot = slotId
+  function openAddModal(timeHHMM: string | null = null, mode: AddFoodMode = 'describe') {
+    addModalTime = timeHHMM
     addModalMode = mode
     addModalOpen = true
   }
@@ -432,9 +431,9 @@
       logs={combinedLogs}
       {selectedDate}
       isPediatric={shell.isPediatric}
-      compact={true}
+      compact={false}
       selectedLogId={editingItemId}
-      onAddToSlot={(slotId) => openAddModal(slotId, 'describe')}
+      onAddAtTime={(hhmm) => openAddModal(hhmm, 'describe')}
       onSelectLog={handleSelectTimelineLog}
     />
   </section>
@@ -444,7 +443,7 @@
 <AddFoodModal
   bind:open={addModalOpen}
   logDate={selectedDate}
-  initialSlot={addModalSlot}
+  initialTime={addModalTime}
   initialMode={addModalMode}
   memberId={shell.activeMember?.id ?? null}
   householdId={shell.household?.id ?? null}

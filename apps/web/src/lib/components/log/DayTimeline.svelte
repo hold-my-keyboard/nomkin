@@ -1,17 +1,12 @@
 <script lang="ts">
-  import { Badge } from '@meal-plan/ui'
+  import { tick } from 'svelte'
   import {
     AlertTriangle,
     CheckCircle2,
+    Clock,
     CloudOff,
-    CloudSun,
     Loader2,
-    Moon,
     Plus,
-    Sun,
-    SunMedium,
-    Sunrise,
-    Sunset,
     UtensilsCrossed,
   } from '@lucide/svelte'
   import {
@@ -21,8 +16,7 @@
   } from '$lib/client/meal-breakdown-api'
   import {
     displayClockForLog,
-    groupLogsByTimeSlots,
-    type DayTimeSlotId,
+    groupLogsByQuarterHour,
     type TimelineLogLike,
   } from '$lib/client/time-slots'
   import ProductThumb from '../../../routes/m/_components/ProductThumb.svelte'
@@ -48,9 +42,8 @@
     selectedDate: string
     isPediatric?: boolean
     compact?: boolean
-    hideEmptySlots?: boolean
     selectedLogId?: string | null
-    onAddToSlot: (slotId: DayTimeSlotId) => void
+    onAddAtTime: (timeHHMM: string) => void
     onSelectLog: (log: TimelineEntry) => void
   }
 
@@ -59,26 +52,56 @@
     selectedDate,
     isPediatric = false,
     compact = false,
-    hideEmptySlots = false,
     selectedLogId = null,
-    onAddToSlot,
+    onAddAtTime,
     onSelectLog,
   }: Props = $props()
 
-  // Live clock tick every 60s so the "NOW" time slot stays accurate while left open
+  let scrollEl = $state<HTMLDivElement | null>(null)
+  let lastAutoScrolledDate = ''
+
+  // Live clock tick every 30s so the horizontal NOW line glides cleanly minute-by-minute
   let nowTick = $state(Date.now())
   $effect(() => {
     if (typeof window === 'undefined') return
     const t = setInterval(() => {
       nowTick = Date.now()
-    }, 60_000)
+    }, 30_000)
     return () => clearInterval(t)
   })
 
-  const buckets = $derived.by(() => {
-    const all = groupLogsByTimeSlots(logs, selectedDate, new Date(nowTick))
-    if (!hideEmptySlots) return all
-    return all.filter((b) => b.items.length > 0 || b.isCurrentWindow)
+  const timeline = $derived(groupLogsByQuarterHour(logs, selectedDate, new Date(nowTick)))
+
+  function scrollToSlotIndex(slotIndex: number, behavior: ScrollBehavior = 'auto') {
+    if (!scrollEl) return
+    const rowEl = scrollEl.querySelector<HTMLElement>(`[data-slot-index="${slotIndex}"]`)
+    if (!rowEl) return
+    const targetTop = Math.max(0, rowEl.offsetTop - scrollEl.clientHeight * 0.35)
+    scrollEl.scrollTo({ top: targetTop, behavior })
+  }
+
+  export function jumpToNow() {
+    if (timeline.currentSlotIndex !== null) {
+      scrollToSlotIndex(timeline.currentSlotIndex, 'smooth')
+    }
+  }
+
+  // Auto-position the scrollable timeline cleanly when opening or changing days (never hijacks page scroll!)
+  $effect(() => {
+    const dateKey = selectedDate
+    const container = scrollEl
+    if (!container || lastAutoScrolledDate === dateKey) return
+    lastAutoScrolledDate = dateKey
+    void tick().then(() => {
+      if (timeline.currentSlotIndex !== null) {
+        scrollToSlotIndex(timeline.currentSlotIndex, 'auto')
+      } else if (timeline.firstLoggedSlotIndex !== null) {
+        scrollToSlotIndex(Math.max(0, timeline.firstLoggedSlotIndex - 4), 'auto')
+      } else {
+        // Default to 7:00 AM (slot 28) on empty non-today days
+        scrollToSlotIndex(28, 'auto')
+      }
+    })
   })
 
   function fmt1(n: number | null | undefined): string {
@@ -104,245 +127,202 @@
     return isMealLikeLog(entry as unknown as FoodLogWithItemsDTO)
   }
 
-  function itemSummaryPreview(entry: TimelineEntry): string {
-    if (!entry.items || entry.items.length <= 1) return ''
-    return entry.items
-      .slice(0, 4)
-      .map((i) => i.name)
-      .join(' · ') + (entry.items.length > 4 ? ` +${entry.items.length - 4}` : '')
-  }
-
   function thumbUrl(entry: TimelineEntry): string | null {
     return entry.productImageUrl ?? entry.product?.imageUrl ?? null
   }
 </script>
 
-<div class="relative">
-  {#each buckets as bucket, idx (bucket.def.id)}
-    {@const isLast = idx === buckets.length - 1}
-    {@const hasItems = bucket.items.length > 0}
-    <div class="relative flex gap-3 sm:gap-4">
-      <!-- Vertical Timeline Spine & Node -->
-      <div class="flex flex-col items-center shrink-0 w-7 sm:w-8">
+<div class="relative overflow-hidden rounded-2xl border border-border bg-surface nk-card">
+  <!-- Subtle Top Strip: Scrollable 15-min Scale + Jump to Now -->
+  <div class="flex items-center justify-between gap-2 border-b border-border bg-surface-raised/85 px-3 py-1.5 text-[11px]">
+    <span class="font-mono text-muted">15-min timeline · tap any slot to add</span>
+    {#if timeline.isToday && timeline.currentSlotIndex !== null}
+      <button
+        type="button"
+        onclick={jumpToNow}
+        class="inline-flex items-center gap-1 rounded-full border border-streak/45 bg-streak/12 px-2 py-0.5 text-[10px] font-bold text-streak hover:bg-streak hover:text-white transition cursor-pointer"
+      >
+        <Clock class="h-2.5 w-2.5" />
+        Now ({timeline.slots[timeline.currentSlotIndex]?.nowClockLabel})
+      </button>
+    {/if}
+  </div>
+
+  <!-- Scrollable Vertical 15-Minute Grid (96 slots: 12:00 AM → 11:45 PM) -->
+  <div
+    bind:this={scrollEl}
+    class={`relative overflow-y-auto overscroll-contain scroll-smooth ${
+      compact ? 'h-[430px] sm:h-[480px]' : 'h-[68dvh] min-h-[460px] max-h-[820px]'
+    }`}
+  >
+    <div class="relative">
+      {#each timeline.slots as slot (slot.slotIndex)}
+        {@const isHourStart = slot.minute === 0}
+        {@const isHalfHour = slot.minute === 30}
+        {@const hasItems = slot.items.length > 0}
         <div
-          class={`relative z-10 flex h-7 w-7 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-xl border transition ${
-            bucket.isCurrentWindow
-              ? 'border-primary bg-primary text-primary-fg shadow-sm ring-4 ring-primary/15'
+          data-slot-index={slot.slotIndex}
+          class={`group/slot relative flex items-stretch transition-colors ${
+            slot.slotIndex === 0
+              ? ''
+              : isHourStart
+                ? 'border-t border-border'
+                : isHalfHour
+                  ? 'border-t border-border/55'
+                  : 'border-t border-dashed border-border/30'
+          } ${
+            slot.isCurrentSlot
+              ? 'bg-streak/[0.04]'
               : hasItems
-                ? 'border-primary/45 bg-sidebar-accent text-primary'
-                : 'border-border bg-surface text-muted'
-          }`}
-          title={`${bucket.def.label} (${bucket.def.rangeLabel})`}
+                ? 'bg-primary/[0.03]'
+                : 'hover:bg-hover/40'
+          } min-h-[34px]`}
         >
-          {#if bucket.def.id === 'early_morning'}
-            <Sunrise class="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-          {:else if bucket.def.id === 'late_morning'}
-            <Sun class="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-          {:else if bucket.def.id === 'midday'}
-            <SunMedium class="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-          {:else if bucket.def.id === 'afternoon'}
-            <CloudSun class="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-          {:else if bucket.def.id === 'evening'}
-            <Sunset class="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-          {:else}
-            <Moon class="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-          {/if}
-        </div>
-        {#if !isLast}
-          <div
-            class={`w-0.5 flex-1 my-1 rounded-full ${
-              hasItems || bucket.isCurrentWindow ? 'bg-primary/30' : 'bg-border/80'
-            }`}
-          ></div>
-        {/if}
-      </div>
+          <!-- Left Fixed Time Gutter -->
+          <div class="flex w-14 sm:w-16 shrink-0 items-start justify-end border-r border-border/80 pr-2 pt-1.5 select-none">
+            {#if slot.hourLabel}
+              <span
+                class={`font-mono text-[11px] leading-none tabular-nums ${
+                  slot.isCurrentSlot
+                    ? 'font-extrabold text-streak'
+                    : hasItems
+                      ? 'font-bold text-fg'
+                      : 'font-semibold text-fg/75'
+                }`}
+              >
+                {slot.hourLabel}
+              </span>
+            {:else if slot.minuteTick}
+              <span
+                class={`font-mono text-[9px] leading-none tabular-nums transition-opacity ${
+                  hasItems || slot.isCurrentSlot
+                    ? 'font-semibold text-muted opacity-90'
+                    : isHalfHour
+                      ? 'text-muted/55 group-hover/slot:text-muted'
+                      : 'text-muted/35 opacity-60 group-hover/slot:opacity-100'
+                }`}
+              >
+                {slot.minuteTick}
+              </span>
+            {/if}
+          </div>
 
-      <!-- Time Slot Content -->
-      <div class={`min-w-0 flex-1 ${isLast ? '' : compact ? 'pb-2.5' : 'pb-3.5'}`}>
-        {#if !hasItems}
-          <!-- Compact Empty Time Slot Row -->
-          <div
-            class={`flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2 transition ${
-              bucket.isCurrentWindow
-                ? 'border-primary/45 bg-sidebar-accent/35'
-                : 'border-dashed border-border/85 bg-surface/55 hover:border-primary/45 hover:bg-surface'
-            }`}
-          >
-            <button
-              type="button"
-              onclick={() => onAddToSlot(bucket.def.id)}
-              class="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer py-0.5 focus-visible:outline-none"
+          <!-- Live Horizontal Current-Time Indicator Line (exact minute inside this 15-min slot!) -->
+          {#if slot.isCurrentSlot && slot.nowOffsetPct !== null}
+            <div
+              aria-label={`Current time ${slot.nowClockLabel}`}
+              class="pointer-events-none absolute left-0 right-0 z-10 flex items-center"
+              style={`top: ${Math.max(4, Math.min(96, slot.nowOffsetPct))}%; transform: translateY(-50%);`}
             >
-              <span class="text-xs font-semibold text-fg/85">{bucket.def.label}</span>
-              <span class="text-[11px] text-muted tabular-nums">{bucket.def.rangeLabel}</span>
-              {#if bucket.isCurrentWindow}
-                <span class="inline-flex items-center rounded-full bg-primary/15 border border-primary/35 px-1.5 py-0.25 text-[10px] font-bold uppercase tracking-wider text-primary">
-                  Now
+              <div class="relative z-20 flex w-14 sm:w-16 shrink-0 justify-end pr-1">
+                <span class="rounded bg-streak px-1 py-0.5 font-mono text-[9px] font-extrabold leading-none text-white shadow-sm tabular-nums">
+                  {slot.nowClockLabel}
                 </span>
-              {/if}
-            </button>
+              </div>
+              <span class="relative z-20 h-2.5 w-2.5 -ml-1.5 shrink-0 rounded-full bg-streak ring-2 ring-surface shadow-sm"></span>
+              <div class="h-[2px] flex-1 bg-streak/90 shadow-xs"></div>
+            </div>
+          {/if}
 
+          <!-- Right 15-Minute Lane: Summary Pills + Subtle "+" Button -->
+          <div class="relative flex min-w-0 flex-1 items-center justify-between gap-2 px-2 py-1 sm:px-2.5">
+            {#if hasItems}
+              <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                {#each slot.items as entry (entry.id)}
+                  {@const clock = displayClockForLog(entry)}
+                  {@const pending = isPending(entry)}
+                  {@const review = needsAttention(entry)}
+                  {@const meal = isComposedMeal(entry)}
+                  {@const img = !meal ? thumbUrl(entry) : null}
+                  {@const active = selectedLogId === entry.id}
+                  <button
+                    type="button"
+                    onclick={() => onSelectLog(entry)}
+                    class={`relative z-20 inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-left transition cursor-pointer active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 ${
+                      active
+                        ? 'border-primary bg-sidebar-accent shadow-xs'
+                        : review
+                          ? 'border-warning/60 bg-warning/10 hover:border-warning'
+                          : pending
+                            ? 'border-primary/45 bg-sidebar-accent/50 hover:border-primary'
+                            : 'border-border bg-surface-raised hover:border-primary/60 hover:bg-hover/85 shadow-[0_1px_0_0_rgba(0,0,0,0.06)]'
+                    }`}
+                  >
+                    {#if img}
+                      <ProductThumb src={img} alt={entry.title} size="sm" class="h-4.5 w-4.5 shrink-0 rounded-full" />
+                    {:else if entry._offlineLocalId}
+                      <CloudOff class="h-3 w-3 shrink-0 text-warning" />
+                    {:else if pending}
+                      <Loader2 class="h-3 w-3 shrink-0 animate-spin text-primary" />
+                    {:else if review}
+                      <AlertTriangle class="h-3 w-3 shrink-0 text-warning" />
+                    {:else if meal}
+                      <UtensilsCrossed class="h-3 w-3 shrink-0 text-primary" />
+                    {:else}
+                      <CheckCircle2 class="h-3 w-3 shrink-0 text-success" />
+                    {/if}
+
+                    {#if clock}
+                      <span class="font-mono text-[10px] font-semibold text-muted tabular-nums shrink-0">
+                        {clock}
+                      </span>
+                    {/if}
+
+                    <span class="truncate text-xs font-semibold text-fg max-w-[13rem] sm:max-w-[20rem]">
+                      {entry.title}
+                    </span>
+
+                    {#if entry.servings && Math.abs(entry.servings - 1) > 0.01}
+                      <span class="text-[10px] font-semibold text-muted tabular-nums shrink-0">×{fmt1(entry.servings)}</span>
+                    {/if}
+
+                    {#if !isPediatric}
+                      <span class="shrink-0 rounded-full bg-surface px-1.5 py-0.25 text-[10px] font-bold tabular-nums text-fg border border-border/70">
+                        {#if pending && !entry.calories}
+                          …
+                        {:else}
+                          {Math.round(entry.calories)}
+                          <span class="font-normal text-muted">cal</span>
+                          {#if entry.proteinG > 0}
+                            <span class="text-macro-protein ml-0.5">{Math.round(entry.proteinG)}p</span>
+                          {/if}
+                        {/if}
+                      </span>
+                    {/if}
+                  </button>
+                {/each}
+              </div>
+            {:else}
+              <!-- Full-width clickable empty 15-min band -->
+              <button
+                type="button"
+                onclick={() => onAddAtTime(slot.timeHHMM)}
+                aria-label={`Add food at ${slot.shortTime}`}
+                class="h-full min-h-[24px] flex-1 cursor-pointer text-left focus-visible:outline-none"
+              >
+                <span class="hidden sm:inline font-mono text-[10px] text-muted/0 group-hover/slot:text-muted/70 transition">
+                  + {slot.shortTime}
+                </span>
+              </button>
+            {/if}
+
+            <!-- Quick "+" Button for this exact 15-minute slot -->
             <button
               type="button"
-              onclick={() => onAddToSlot(bucket.def.id)}
-              aria-label={`Add food to ${bucket.def.label} (${bucket.def.rangeLabel})`}
-              title={`Add food (${bucket.def.rangeLabel})`}
-              class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-border bg-surface-raised text-muted hover:border-primary hover:bg-primary hover:text-primary-fg active:scale-95 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+              onclick={() => onAddAtTime(slot.timeHHMM)}
+              aria-label={`Add food at ${slot.shortTime}`}
+              title={`Add food at ${slot.shortTime}`}
+              class={`relative z-20 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border transition cursor-pointer active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 ${
+                hasItems || slot.isCurrentSlot
+                  ? 'border-border bg-surface-raised text-fg hover:border-primary hover:bg-primary hover:text-primary-fg'
+                  : 'border-transparent text-muted/50 hover:border-primary hover:bg-primary hover:text-primary-fg sm:opacity-0 sm:group-hover/slot:opacity-100'
+              }`}
             >
-              <Plus class="h-4 w-4" />
+              <Plus class="h-3.5 w-3.5" />
             </button>
           </div>
-        {:else}
-          <!-- Filled Time Slot Card with Summary Pills -->
-          <div
-            class={`overflow-hidden rounded-2xl border bg-surface nk-card transition ${
-              bucket.isCurrentWindow ? 'border-primary/50' : 'border-border'
-            }`}
-          >
-            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border/75 bg-surface-raised/65 px-3.5 py-2">
-              <div class="flex flex-wrap items-center gap-1.5 min-w-0">
-                <span class="text-xs font-bold text-fg">{bucket.def.label}</span>
-                <span class="text-[11px] text-muted tabular-nums">{bucket.def.rangeLabel}</span>
-                {#if bucket.isCurrentWindow}
-                  <span class="inline-flex items-center rounded-full bg-primary/15 border border-primary/35 px-1.5 py-0.25 text-[10px] font-bold uppercase tracking-wider text-primary">
-                    Now
-                  </span>
-                {/if}
-                {#if bucket.hasPending}
-                  <Badge tone="primary">
-                    <Loader2 class="h-2.5 w-2.5 animate-spin" /> Researching
-                  </Badge>
-                {:else if bucket.needsConfirmCount > 0}
-                  <Badge tone="warning">
-                    <AlertTriangle class="h-2.5 w-2.5" /> {bucket.needsConfirmCount} review
-                  </Badge>
-                {/if}
-              </div>
-
-              <div class="flex items-center gap-2 shrink-0">
-                {#if !isPediatric}
-                  <span class="text-[11px] tabular-nums text-muted">
-                    <strong class="font-bold text-fg">{bucket.totalCalories}</strong> kcal
-                    {#if bucket.totalProteinG > 0}
-                      <span class="hidden xs:inline"> · <span class="text-macro-protein font-semibold">{fmt1(bucket.totalProteinG)}g P</span></span>
-                    {/if}
-                  </span>
-                {/if}
-                <button
-                  type="button"
-                  onclick={() => onAddToSlot(bucket.def.id)}
-                  aria-label={`Add food to ${bucket.def.label} (${bucket.def.rangeLabel})`}
-                  title={`Add to ${bucket.def.label}`}
-                  class="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-border bg-surface text-fg hover:border-primary hover:bg-primary hover:text-primary-fg active:scale-95 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
-                >
-                  <Plus class="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
-
-            <!-- Wrapping Summary Pills -->
-            <div class="flex flex-wrap gap-2 p-2.5 sm:p-3">
-              {#each bucket.items as entry (entry.id)}
-                {@const clock = displayClockForLog(entry)}
-                {@const pending = isPending(entry)}
-                {@const review = needsAttention(entry)}
-                {@const meal = isComposedMeal(entry)}
-                {@const img = !meal ? thumbUrl(entry) : null}
-                {@const preview = !compact && meal ? itemSummaryPreview(entry) : ''}
-                {@const active = selectedLogId === entry.id}
-                <button
-                  type="button"
-                  onclick={() => onSelectLog(entry)}
-                  class={`group flex max-w-full items-center gap-2 rounded-2xl border px-2.5 py-2 text-left transition cursor-pointer active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 ${
-                    active
-                      ? 'border-primary bg-sidebar-accent/70 shadow-xs'
-                      : review
-                        ? 'border-warning/50 bg-warning/5 hover:border-warning hover:bg-warning/10'
-                        : pending
-                          ? 'border-primary/40 bg-sidebar-accent/35 hover:border-primary'
-                          : 'border-border bg-surface-raised hover:border-primary/55 hover:bg-hover/70'
-                  }`}
-                >
-                  <!-- Visual Icon / Thumb -->
-                  {#if img}
-                    <ProductThumb
-                      src={img}
-                      alt={entry.title}
-                      size="sm"
-                      class="h-7 w-7 shrink-0 rounded-xl"
-                    />
-                  {:else if entry._offlineLocalId}
-                    <span class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-warning/15 text-warning">
-                      <CloudOff class="h-3.5 w-3.5" />
-                    </span>
-                  {:else if pending}
-                    <span class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary">
-                      <Loader2 class="h-3.5 w-3.5 animate-spin" />
-                    </span>
-                  {:else if review}
-                    <span class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-warning/15 text-warning">
-                      <AlertTriangle class="h-3.5 w-3.5" />
-                    </span>
-                  {:else if meal}
-                    <span class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-sidebar-accent text-primary">
-                      <UtensilsCrossed class="h-3.5 w-3.5" />
-                    </span>
-                  {:else}
-                    <span class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-success/15 text-success">
-                      <CheckCircle2 class="h-3.5 w-3.5" />
-                    </span>
-                  {/if}
-
-                  <!-- Pill Body -->
-                  <div class="min-w-0 flex-1">
-                    <div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                      {#if clock}
-                        <span class="rounded-md bg-surface px-1.5 py-0.5 font-mono text-[10px] font-semibold text-muted tabular-nums border border-border/70">
-                          {clock}
-                        </span>
-                      {/if}
-                      <span class="text-xs font-semibold text-fg leading-snug group-hover:text-primary transition break-words">
-                        {entry.title}
-                      </span>
-                      {#if entry.servings && Math.abs(entry.servings - 1) > 0.01}
-                        <span class="text-[10px] font-semibold text-muted tabular-nums">×{fmt1(entry.servings)}</span>
-                      {/if}
-                      {#if meal && entry.items && entry.items.length > 0}
-                        <span class="rounded-full bg-surface px-1.5 py-0.25 text-[10px] font-medium text-muted border border-border/70">
-                          {entry.items.length} items
-                        </span>
-                      {/if}
-                    </div>
-
-                    {#if preview}
-                      <p class="mt-0.5 text-[10px] text-muted line-clamp-1">{preview}</p>
-                    {/if}
-                  </div>
-
-                  <!-- Pill Calorie / Macro Chip -->
-                  {#if !isPediatric}
-                    <div class="shrink-0 pl-1 text-right tabular-nums">
-                      {#if pending && !entry.calories}
-                        <span class="text-[11px] font-medium text-primary">…</span>
-                      {:else}
-                        <p class="text-xs font-bold text-fg leading-none">
-                          {Math.round(entry.calories)}
-                          <span class="text-[10px] font-normal text-muted">kcal</span>
-                        </p>
-                        {#if entry.proteinG > 0}
-                          <p class="mt-0.5 text-[10px] font-semibold text-macro-protein leading-none">
-                            {fmt1(entry.proteinG)}g P
-                          </p>
-                        {/if}
-                      {/if}
-                    </div>
-                  {/if}
-                </button>
-              {/each}
-            </div>
-          </div>
-        {/if}
-      </div>
+        </div>
+      {/each}
     </div>
-  {/each}
+  </div>
 </div>

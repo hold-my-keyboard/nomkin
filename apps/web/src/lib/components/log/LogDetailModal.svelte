@@ -35,7 +35,7 @@
     type FoodLogWithItemsDTO,
   } from '$lib/client/meal-breakdown-api'
   import {
-    DAY_TIME_SLOTS,
+    QUICK_TIME_PRESETS,
     buildLoggedAtIso,
     extractTimeHHMM,
     formatClockReadable,
@@ -409,17 +409,17 @@
                 </label>
               </div>
               <div class="flex flex-wrap items-center gap-1.5">
-                {#each DAY_TIME_SLOTS as slot (slot.id)}
+                {#each QUICK_TIME_PRESETS as preset (preset.time)}
                   <button
                     type="button"
-                    onclick={() => (timeDraft = slot.defaultTime)}
+                    onclick={() => (timeDraft = preset.time)}
                     class={`rounded-full border px-2.5 py-1 text-[11px] font-semibold cursor-pointer transition ${
-                      timeDraft === slot.defaultTime
+                      timeDraft === preset.time
                         ? 'border-primary bg-primary text-primary-fg'
                         : 'border-border bg-surface text-muted hover:text-fg'
                     }`}
                   >
-                    {slot.quickLabel}
+                    {preset.label}
                   </button>
                 {/each}
               </div>
