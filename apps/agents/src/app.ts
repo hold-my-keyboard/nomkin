@@ -1,0 +1,993 @@
+import { Hono } from 'hono'
+import { cors } from 'hono/cors'
+import { z } from 'zod'
+import {
+  AGENT_EFFORTS,
+  AGENT_ROSTER,
+  AGENT_SPEEDS,
+  type AgentSessionOverrides,
+} from '@meal-plan/ai'
+import type { SecretScope } from '@meal-plan/ai/secrets'
+import { BrowserServiceClient } from '@meal-plan/crawler'
+import { DinnerwareProfileSchema, ScaleReferenceKindSchema } from '@meal-plan/domain'
+import { createRecipeCanonicalizer } from './canonicalizer'
+import { createAgentDbRuntime, isUuid, type InMemoryAgentStore } from './db'
+import { createAgentDocsManager } from './docs'
+import { createJobsRouter } from './jobs'
+import { createOAuthManager, type OAuthManagerOptions } from './oauth'
+import { createProviderManager, parseProviderScope, type ProviderManagerOptions } from './providers'
+import { createRecipeHunter, type RecipeHunterDependencies } from './recipe-hunter'
+import { createAgentRunner, type AgentTurnAttachment } from './runner'
+import { createLogSolidifier } from './solidifier'
+import { createSseResponse } from './sse'
+import { createLocalStoreMatcher, type LocalStoreMatcherDependencies } from './store-matcher'
+import { createVisionAnalyzer } from './vision'
+import { createVoiceService } from './voice'
+
+export interface CreateAgentsAppOptions {
+  databaseUrl?: string
+  disableDb?: boolean
+  disableMeili?: boolean
+  docsDir?: string
+  sourceDocsOverride?: Record<string, string>
+  memoryStore?: InMemoryAgentStore
+  browserClient?: BrowserServiceClient
+  oauthOptions?: OAuthManagerOptions
+  /** Provider manager overrides (e.g. fetch used for background live model discovery in tests). */
+  providerOptions?: ProviderManagerOptions
+  hunterOptions?: Partial<Omit<RecipeHunterDependencies, 'dbRuntime' | 'providers' | 'jobs'>>
+  storeMatcherOptions?: Partial<Omit<LocalStoreMatcherDependencies, 'dbRuntime' | 'providers' | 'runner' | 'jobs'>>
+  startSolidifierPoller?: boolean
+  solidifierPollIntervalMs?: number
+}
+
+const AgentConfigPatchSchema = z.object({
+  providerId: z.string().min(1).optional(),
+  modelId: z.string().min(1).optional(),
+  effort: z.enum(AGENT_EFFORTS).optional(),
+  speed: z.enum(AGENT_SPEEDS).optional(),
+  decisionProviderId: z.string().nullable().optional(),
+  decisionModelId: z.string().nullable().optional(),
+  enabledTools: z.record(z.string(), z.boolean()).optional(),
+})
+
+const TurnBodySchema = z.object({
+  conversationId: z.string().optional(),
+  householdId: z.string().optional(),
+  scope: z.string().optional(),
+  memberId: z.string().optional(),
+  message: z.string().min(1),
+  attachments: z
+    .array(
+      z.object({
+        type: z.enum(['image', 'file']).optional(),
+        mimeType: z.string().min(1),
+        data: z.string().optional(),
+        imageBase64: z.string().optional(),
+        filename: z.string().optional(),
+      }),
+    )
+    .optional(),
+  sessionOverrides: z.record(z.string(), z.unknown()).optional(),
+  voiceMode: z.boolean().optional(),
+  maxSteps: z.number().int().min(1).max(12).optional(),
+  allowedTools: z.array(z.string().min(1)).max(20).optional(),
+})
+
+const AnalyzeMealBodySchema = z.object({
+  imageBase64: z.string().min(1),
+  mimeType: z.string().min(1).default('image/jpeg'),
+  householdId: z.string().optional(),
+  scope: z.string().optional(),
+  dinnerwareId: z.string().optional(),
+  dinnerwareProfile: DinnerwareProfileSchema.optional(),
+  scaleReference: ScaleReferenceKindSchema.optional(),
+  notes: z.string().optional(),
+  imageAspectRatio: z.number().positive().optional(),
+  sessionOverrides: z.record(z.string(), z.unknown()).optional(),
+})
+
+const CanonicalizeRecipeBodySchema = z.object({
+  recipeId: z.string().min(1),
+  householdId: z.string().min(1),
+  scope: z.string().optional(),
+  stream: z.boolean().optional(),
+})
+
+const RecipeHuntBodySchema = z.object({
+  query: z.string().trim().min(1).max(300),
+  householdId: z.string().nullable().optional(),
+  memberId: z.string().nullable().optional(),
+  targetCount: z.number().int().min(1).max(12).optional(),
+  usePantry: z.boolean().optional(),
+  maxMinutes: z.number().int().min(5).max(300).nullable().optional(),
+  maxCalories: z.number().int().min(50).max(3000).nullable().optional(),
+  minProteinG: z.number().min(0).max(200).nullable().optional(),
+  dietaryTags: z.array(z.string().trim().min(1).max(60)).max(12).optional(),
+  equipment: z.array(z.string().trim().min(1).max(60)).max(12).optional(),
+  excludeAllergens: z.array(z.string().trim().min(1).max(60)).max(12).optional(),
+})
+
+const MatchRecipeStoresBodySchema = z.object({
+  householdId: z.string().min(1),
+  memberId: z.string().nullable().optional(),
+  force: z.boolean().optional(),
+  allowResearch: z.boolean().optional(),
+  maxResearchItems: z.number().int().min(0).max(12).optional(),
+  streamDeadlineMs: z.number().int().min(1000).max(180_000).optional(),
+  stream: z.boolean().optional(),
+  background: z.boolean().optional(),
+})
+
+function tryParseScope(raw: unknown): { ok: true; scope?: SecretScope } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) return { ok: true, scope: undefined }
+  if (typeof raw !== 'string') return { ok: false, error: 'Invalid scope value' }
+  try {
+    return { ok: true, scope: parseProviderScope(raw) }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Invalid scope' }
+  }
+}
+
+function resolveHttpScope(
+  bodyScope: unknown,
+  queryScope: unknown,
+): { ok: true; scope?: SecretScope } | { ok: false; error: string } {
+  if (queryScope !== undefined) {
+    const q = tryParseScope(queryScope)
+    if (!q.ok) return q
+  }
+  if (bodyScope !== undefined && bodyScope !== null) {
+    return tryParseScope(bodyScope)
+  }
+  return tryParseScope(queryScope)
+}
+
+function extractDocIdFromPath(reqPath: string): string {
+  const raw = reqPath.replace(/^\/api\/docs\/?/, '').replace(/\/+$/, '')
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
+}
+
+export function createAgentsApp(options?: CreateAgentsAppOptions) {
+  const dbRuntime = createAgentDbRuntime({
+    databaseUrl: options?.databaseUrl,
+    disableDb: options?.disableDb,
+    disableMeili: options?.disableMeili,
+    memoryStore: options?.memoryStore,
+  })
+  const docsManager = createAgentDocsManager(dbRuntime, {
+    docsDir: options?.docsDir,
+    sourceDocsOverride: options?.sourceDocsOverride,
+  })
+  const providers = createProviderManager(dbRuntime, {
+    ...(options?.providerOptions ?? {}),
+    // OAuth flows injected for the sign-in manager are reused for token refresh in resolveChatExecution.
+    oauthFlows: { ...(options?.providerOptions?.oauthFlows ?? {}), ...(options?.oauthOptions?.flows ?? {}) },
+  })
+  const oauthManager = createOAuthManager(providers, options?.oauthOptions)
+  const browserClient = options?.browserClient ?? new BrowserServiceClient()
+  const runner = createAgentRunner({ dbRuntime, docsManager, providers, browserClient })
+  const solidifier = createLogSolidifier({ dbRuntime, providers, runner, browserClient })
+  const canonicalizer = createRecipeCanonicalizer({ dbRuntime, providers, docsManager })
+  const recipeHunter = createRecipeHunter({
+    dbRuntime,
+    providers,
+    jobs: solidifier.jobs,
+    ...(options?.hunterOptions ?? {}),
+  })
+  const storeMatcher = createLocalStoreMatcher({
+    dbRuntime,
+    providers,
+    runner,
+    jobs: solidifier.jobs,
+    ...(options?.storeMatcherOptions ?? {}),
+  })
+  runner.setRuntimeToolDeps?.({
+    jobs: solidifier.jobs,
+    canonicalizer,
+    hunter: recipeHunter,
+    storeMatcher,
+    enqueueSolidify: solidifier.enqueue,
+  })
+  const visionAnalyzer = createVisionAnalyzer({ dbRuntime, providers, runner, browserClient })
+  const voiceService = createVoiceService({
+    providers,
+    docsManager,
+    runner,
+    dbRuntime,
+    browserClient,
+    enqueueSolidify: solidifier.enqueue,
+  })
+
+  // Register unified retry handlers across background pipelines
+  solidifier.jobs.registerRetryHandler('match_recipe_stores', async (job) => {
+    const recipeId = job.entityId ?? (typeof job.payloadJson.recipeId === 'string' ? job.payloadJson.recipeId : null)
+    const householdId = job.householdId ?? (typeof job.payloadJson.householdId === 'string' ? job.payloadJson.householdId : null)
+    if (!recipeId || !householdId) throw new Error('Job is missing linked recipeId or householdId')
+    void storeMatcher.matchRecipe({
+      recipeId,
+      householdId,
+      memberId: job.memberId,
+      force: Boolean(job.payloadJson.force),
+      allowResearch: job.payloadJson.allowResearch !== false,
+      backgroundStep2: true,
+    })
+  })
+
+  solidifier.jobs.registerRetryHandler('promote_recipe', async (job) => {
+    const recipeId = job.entityId ?? (typeof job.payloadJson.recipeId === 'string' ? job.payloadJson.recipeId : null)
+    const householdId = job.householdId ?? (typeof job.payloadJson.householdId === 'string' ? job.payloadJson.householdId : null)
+    if (!recipeId || !householdId) throw new Error('Job is missing linked recipeId or householdId')
+    await solidifier.jobs.startAiJob(job.id, 'Re-analyzing recipe promotion')
+    const res = await canonicalizer.analyzePromotion({
+      recipeId,
+      householdId,
+      scope: isUuid(householdId) ? parseProviderScope(`household:${householdId}`) : 'site',
+    })
+    if (!res.ok) {
+      await solidifier.jobs.failAiJob(job.id, res.error)
+      return
+    }
+    await solidifier.jobs.completeAiJob(job.id, {
+      summary: `Promotion analysis ready (${res.recommendedAction}: ${res.globalPreview.canonicalTitle}).`,
+      finalStep: 'Promotion analysis ready',
+      result: {
+        recipeId,
+        verdict: res.verdict,
+        recommendedAction: res.recommendedAction,
+        canonicalTitle: res.globalPreview.canonicalTitle,
+      },
+      entityType: 'recipe',
+      entityId: recipeId,
+    })
+  })
+
+  if (options?.startSolidifierPoller) {
+    solidifier.startPoller(options.solidifierPollIntervalMs ?? 15_000)
+  }
+
+  const app = new Hono()
+
+  app.use('*', cors())
+
+  app.onError((err, c) => {
+    const message = err instanceof Error ? err.message : String(err)
+    return c.json({ ok: false, error: message }, 500)
+  })
+
+  /* ==========================================================================
+   * HEALTH & AGENT CONFIGS
+   * ========================================================================== */
+
+  app.get('/health', (c) =>
+    c.json({
+      ok: true,
+      agents: AGENT_ROSTER.length,
+      docs: docsManager.sourceCount,
+      queueDepth: solidifier.getQueueDepth(),
+    }),
+  )
+
+  app.route('/api/jobs', createJobsRouter({ jobs: solidifier.jobs, solidifier, storeMatcher }))
+
+  app.get('/api/agents', async (c) => {
+    const agents = await providers.listAgents()
+    return c.json({ ok: true, agents })
+  })
+
+  app.put('/api/agents/:agentId', async (c) => {
+    const agentId = c.req.param('agentId')
+    const raw = await c.req.json().catch(() => null)
+    const parsed = AgentConfigPatchSchema.safeParse(raw)
+    if (!parsed.success) {
+      return c.json({ ok: false, error: parsed.error.issues.map((i) => i.message).join('; ') }, 400)
+    }
+
+    const updated = await providers.updateAgentConfig(agentId, parsed.data)
+    if (!updated) {
+      return c.json({ ok: false, error: `Unknown agentId: ${agentId}` }, 404)
+    }
+    return c.json({ ok: true, agent: updated })
+  })
+
+  /* ==========================================================================
+   * MARKDOWN AGENT & TOOL DOCS (3-LAYER OVERLAYS)
+   * ========================================================================== */
+
+  app.get('/api/docs', async (c) => {
+    const docs = await docsManager.listDocs()
+    return c.json({ ok: true, docs })
+  })
+
+  app.get('/api/docs/*', async (c) => {
+    const docId = extractDocIdFromPath(c.req.path)
+    const doc = await docsManager.getDoc(docId)
+    if (!doc) {
+      return c.json({ ok: false, error: `Unknown agent doc: ${docId}` }, 404)
+    }
+    return c.json({ ok: true, ...doc })
+  })
+
+  app.put('/api/docs/*', async (c) => {
+    const docId = extractDocIdFromPath(c.req.path)
+    const body = (await c.req.json().catch(() => null)) as {
+      markdownContent?: unknown
+      updatedByUserId?: string | null
+    } | null
+    if (!body || typeof body.markdownContent !== 'string') {
+      return c.json({ ok: false, error: 'markdownContent (string) is required' }, 400)
+    }
+
+    const updated = await docsManager.saveOverride(docId, body.markdownContent, body.updatedByUserId)
+    if (!updated) {
+      return c.json({ ok: false, error: `Unknown agent doc: ${docId}` }, 404)
+    }
+    return c.json({ ok: true, ...updated })
+  })
+
+  app.delete('/api/docs/*', async (c) => {
+    const docId = extractDocIdFromPath(c.req.path)
+    const reset = await docsManager.deleteOverride(docId)
+    if (!reset) {
+      return c.json({ ok: false, error: `Unknown agent doc: ${docId}` }, 404)
+    }
+    return c.json({ ok: true, ...reset })
+  })
+
+  /* ==========================================================================
+   * MULTI-STEP AGENT TURN EXECUTION
+   * ========================================================================== */
+
+  app.post('/api/agents/:agentId/turn', async (c) => {
+    const agentId = c.req.param('agentId')
+    if (!AGENT_ROSTER.some((a) => a.id === agentId)) {
+      return c.json({ ok: false, error: `Unknown agentId: ${agentId}` }, 404)
+    }
+
+    const raw = await c.req.json().catch(() => null)
+    const parsed = TurnBodySchema.safeParse(raw)
+    if (!parsed.success) {
+      return c.json({ ok: false, error: parsed.error.issues.map((i) => i.message).join('; ') }, 400)
+    }
+
+    const scopeCheck = resolveHttpScope(parsed.data.scope, c.req.query('scope'))
+    if (!scopeCheck.ok) {
+      return c.json({ ok: false, error: scopeCheck.error }, 400)
+    }
+    const normalizedAgentId = agentId.trim().toLowerCase()
+    if (normalizedAgentId === 'product-researcher' && scopeCheck.scope && scopeCheck.scope !== 'site') {
+      return c.json({ ok: false, error: 'Product Researcher cannot run under a household scope.' }, 400)
+    }
+    if (
+      normalizedAgentId !== 'product-researcher' &&
+      !scopeCheck.scope &&
+      parsed.data.householdId !== undefined &&
+      parsed.data.householdId !== '' &&
+      !isUuid(parsed.data.householdId)
+    ) {
+      return c.json({ ok: false, error: 'Invalid householdId: expected a UUID when scope is omitted.' }, 400)
+    }
+
+    const result = await runner.runTurn({
+      agentId,
+      conversationId: parsed.data.conversationId,
+      householdId: parsed.data.householdId,
+      scope: scopeCheck.scope,
+      memberId: parsed.data.memberId,
+      message: parsed.data.message,
+      attachments: parsed.data.attachments as AgentTurnAttachment[] | undefined,
+      sessionOverrides: parsed.data.sessionOverrides as AgentSessionOverrides | undefined,
+      voiceMode: parsed.data.voiceMode,
+      maxSteps: parsed.data.maxSteps,
+      allowedTools: parsed.data.allowedTools,
+    })
+
+    return c.json(result)
+  })
+
+  app.post('/api/agents/:agentId/turn/stream', async (c) => {
+    const agentId = c.req.param('agentId')
+    if (!AGENT_ROSTER.some((a) => a.id === agentId)) {
+      return c.json({ ok: false, error: `Unknown agent: ${agentId}` }, 404)
+    }
+
+    const raw = await c.req.json().catch(() => null)
+    const parsed = TurnBodySchema.safeParse(raw)
+    if (!parsed.success) {
+      return c.json({ ok: false, error: parsed.error.issues.map((i) => i.message).join('; ') }, 400)
+    }
+
+    const scopeCheck = resolveHttpScope(parsed.data.scope, c.req.query('scope'))
+    if (!scopeCheck.ok) {
+      return c.json({ ok: false, error: scopeCheck.error }, 400)
+    }
+    const normalizedAgentId = agentId.trim().toLowerCase()
+    if (normalizedAgentId === 'product-researcher' && scopeCheck.scope && scopeCheck.scope !== 'site') {
+      return c.json({ ok: false, error: 'Product Researcher cannot run under a household scope.' }, 400)
+    }
+
+    const encoder = new TextEncoder()
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        let closed = false
+        const enqueue = (chunk: string) => {
+          if (closed) return
+          try {
+            controller.enqueue(encoder.encode(chunk))
+          } catch {
+            closed = true
+          }
+        }
+        const send = (event: string, data: unknown) => {
+          enqueue(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+        }
+        const heartbeat = setInterval(() => enqueue(': keepalive\n\n'), 2500)
+
+        try {
+          const result = await runner.runTurn({
+            agentId,
+            conversationId: parsed.data.conversationId,
+            householdId: parsed.data.householdId,
+            scope: scopeCheck.scope,
+            memberId: parsed.data.memberId,
+            message: parsed.data.message,
+            attachments: parsed.data.attachments as AgentTurnAttachment[] | undefined,
+            sessionOverrides: parsed.data.sessionOverrides as AgentSessionOverrides | undefined,
+            voiceMode: parsed.data.voiceMode,
+            maxSteps: parsed.data.maxSteps,
+            allowedTools: parsed.data.allowedTools,
+            onEvent: (ev) => send(ev.type, ev),
+          })
+          send('done', result)
+        } catch (err) {
+          send('error', { message: err instanceof Error ? err.message : String(err) })
+        } finally {
+          clearInterval(heartbeat)
+          if (!closed) {
+            closed = true
+            try {
+              controller.close()
+            } catch {
+              // ignore
+            }
+          }
+        }
+      },
+    })
+
+    return new Response(stream, {
+      headers: {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      },
+    })
+  })
+
+  /* ==========================================================================
+   * ASYNC RESEARCH & SOLIDIFY QUEUE
+   * ========================================================================== */
+
+  app.post('/api/solidify/:logId', async (c) => {
+    const logId = c.req.param('logId')
+    const body = (await c.req.json().catch(() => ({}))) as {
+      background?: boolean
+      allowExternal?: boolean
+      forceReset?: boolean
+      jobId?: string
+      householdId?: string
+      memberId?: string
+      scope?: string
+      sessionOverrides?: AgentSessionOverrides
+    }
+    const scopeCheck = resolveHttpScope(body.scope, c.req.query('scope'))
+    if (!scopeCheck.ok) {
+      return c.json({ ok: false, error: scopeCheck.error }, 400)
+    }
+    const background = body.background === true || c.req.query('background') === 'true'
+    const forceReset = Boolean(body.forceReset)
+
+    if (background) {
+      let jobId: string | null = typeof body.jobId === 'string' && body.jobId.trim() ? body.jobId.trim() : null
+      if (!jobId) {
+        const existingJob = await solidifier.jobs
+          .findActiveJobForEntity('food_log', logId, 'solidify_log')
+          .catch(() => null)
+        if (existingJob) {
+          jobId = existingJob.id
+        } else {
+          const created = await solidifier.jobs
+            .createAiJob({
+              householdId: body.householdId ?? null,
+              memberId: body.memberId ?? null,
+              jobType: 'solidify_log',
+              title: `Researching food log ${logId.slice(0, 8)}`,
+              status: 'queued',
+              payload: {
+                logId,
+                forceReset,
+                ...(scopeCheck.scope ? { scope: scopeCheck.scope } : {}),
+              },
+              entityType: 'food_log',
+              entityId: logId,
+              dedupeByEntity: true,
+            })
+            .catch(() => null)
+          jobId = created?.id ?? null
+        }
+      }
+
+      solidifier.enqueue(logId, scopeCheck.scope, { forceReset })
+      return c.json(
+        {
+          ok: true,
+          logId,
+          jobId,
+          status: 'queued',
+          queueDepth: solidifier.getQueueDepth(),
+        },
+        202,
+      )
+    }
+
+    const result = await solidifier.solidify(logId, {
+      allowExternal: body.allowExternal,
+      sessionOverrides: body.sessionOverrides,
+      scope: scopeCheck.scope,
+      forceReset,
+    })
+    if (result.status === 'not_found') {
+      return c.json(result, 404)
+    }
+    return c.json(result)
+  })
+
+  /* ==========================================================================
+   * COOKBOOKS & RECIPES AI PIPELINES (CANONICALIZER, HUNTER, STORE MATCHER)
+   * ========================================================================== */
+
+  app.post('/api/recipes/canonicalize', async (c) => {
+    const raw = await c.req.json().catch(() => null)
+    const parsed = CanonicalizeRecipeBodySchema.safeParse(raw)
+    if (!parsed.success) {
+      return c.json({ ok: false, error: parsed.error.issues.map((i) => i.message).join('; ') }, 400)
+    }
+
+    const scopeCheck = resolveHttpScope(parsed.data.scope, c.req.query('scope'))
+    if (!scopeCheck.ok) {
+      return c.json({ ok: false, error: scopeCheck.error }, 400)
+    }
+
+    const wantStream = parsed.data.stream === true || c.req.query('stream') === 'true'
+    if (wantStream) {
+      return createSseResponse(
+        async (writer) => {
+          try {
+            const res = await canonicalizer.analyzePromotion({
+              recipeId: parsed.data.recipeId,
+              householdId: parsed.data.householdId,
+              scope: scopeCheck.scope,
+              signal: writer.signal,
+              onEvent: (ev) => {
+                if (ev.type === 'analysis') {
+                  writer.send('analysis', ev.result)
+                } else {
+                  writer.send(ev.type, ev)
+                }
+              },
+            })
+            if (!res.ok) {
+              writer.send('error', { status: res.status, message: res.error })
+            } else {
+              writer.send('done', { ok: true, analysis: res })
+            }
+          } finally {
+            writer.close()
+          }
+        },
+        { signal: c.req.raw.signal, keepaliveMs: 10_000 },
+      )
+    }
+
+    const res = await canonicalizer.analyzePromotion({
+      recipeId: parsed.data.recipeId,
+      householdId: parsed.data.householdId,
+      scope: scopeCheck.scope,
+      signal: c.req.raw.signal,
+    })
+    if (!res.ok) {
+      const code = (res.status === 404 ? 404 : res.status === 400 ? 400 : 500) as 400 | 404 | 500
+      return c.json({ ok: false, error: res.error }, code)
+    }
+    return c.json({ ...res, analysis: res })
+  })
+
+  app.post('/api/recipes/hunt/stream', async (c) => {
+    const raw = await c.req.json().catch(() => null)
+    const parsed = RecipeHuntBodySchema.safeParse(raw)
+    if (!parsed.success) {
+      return c.json({ ok: false, error: parsed.error.issues.map((i) => i.message).join('; ') }, 400)
+    }
+
+    return createSseResponse(
+      async (writer) => {
+        try {
+          await recipeHunter.hunt({
+            ...parsed.data,
+            signal: writer.signal,
+            onEvent: (ev) => {
+              writer.send(ev.type, ev)
+            },
+          })
+        } finally {
+          writer.close()
+        }
+      },
+      { signal: c.req.raw.signal, keepaliveMs: 10_000 },
+    )
+  })
+
+  app.post('/api/recipes/:id/match-stores', async (c) => {
+    const recipeId = c.req.param('id')
+    const raw = await c.req.json().catch(() => null)
+    const parsed = MatchRecipeStoresBodySchema.safeParse(raw)
+    if (!parsed.success) {
+      return c.json({ ok: false, error: parsed.error.issues.map((i) => i.message).join('; ') }, 400)
+    }
+
+    const wantStream = parsed.data.stream === true || c.req.query('stream') === 'true'
+    const background = parsed.data.background === true || c.req.query('background') === 'true'
+
+    if (wantStream) {
+      return createSseResponse(
+        async (writer) => {
+          try {
+            const res = await storeMatcher.matchRecipe({
+              recipeId,
+              householdId: parsed.data.householdId,
+              memberId: parsed.data.memberId ?? null,
+              force: parsed.data.force,
+              allowResearch: parsed.data.allowResearch,
+              maxResearchItems: parsed.data.maxResearchItems,
+              streamDeadlineMs: parsed.data.streamDeadlineMs,
+              signal: writer.signal,
+              onEvent: (ev) => {
+                writer.send(ev.type, ev)
+              },
+            })
+            if (!res.ok) {
+              writer.send('error', { status: res.status, message: res.error })
+            }
+          } finally {
+            writer.close()
+          }
+        },
+        { signal: c.req.raw.signal, keepaliveMs: 10_000 },
+      )
+    }
+
+    if (background) {
+      const res = await storeMatcher.matchRecipe({
+        recipeId,
+        householdId: parsed.data.householdId,
+        memberId: parsed.data.memberId ?? null,
+        force: parsed.data.force,
+        allowResearch: parsed.data.allowResearch,
+        maxResearchItems: parsed.data.maxResearchItems,
+        backgroundStep2: true,
+      })
+      if (!res.ok) {
+        const code = (res.status === 404 ? 404 : res.status === 400 ? 400 : 500) as 400 | 404 | 500
+        return c.json({ ok: false, error: res.error }, code)
+      }
+      const jobRecord = res.jobId ? await solidifier.jobs.getAiJob(res.jobId).catch(() => null) : null
+      return c.json(
+        {
+          ok: true,
+          recipeId,
+          jobId: res.jobId,
+          job: jobRecord
+            ? {
+                ...jobRecord,
+                createdAt: jobRecord.createdAt.toISOString(),
+                startedAt: jobRecord.startedAt?.toISOString() ?? null,
+                completedAt: jobRecord.completedAt?.toISOString() ?? null,
+                updatedAt: jobRecord.updatedAt.toISOString(),
+              }
+            : null,
+          status: res.handedOffToBackground ? 'queued' : 'completed',
+          result: res,
+        },
+        202,
+      )
+    }
+
+    const res = await storeMatcher.matchRecipe({
+      recipeId,
+      householdId: parsed.data.householdId,
+      memberId: parsed.data.memberId ?? null,
+      force: parsed.data.force,
+      allowResearch: parsed.data.allowResearch,
+      maxResearchItems: parsed.data.maxResearchItems,
+      signal: c.req.raw.signal,
+    })
+    if (!res.ok) {
+      const code = (res.status === 404 ? 404 : res.status === 400 ? 400 : 500) as 400 | 404 | 500
+      return c.json({ ok: false, error: res.error }, code)
+    }
+    return c.json(res)
+  })
+
+  /* ==========================================================================
+   * CALIBRATED MEAL PHOTO VISION ANALYSIS
+   * ========================================================================== */
+
+  app.post('/api/vision/analyze-meal', async (c) => {
+    const raw = await c.req.json().catch(() => null)
+    const parsed = AnalyzeMealBodySchema.safeParse(raw)
+    if (!parsed.success) {
+      return c.json({ ok: false, error: parsed.error.issues.map((i) => i.message).join('; ') }, 400)
+    }
+
+    const scopeCheck = resolveHttpScope(parsed.data.scope, c.req.query('scope'))
+    if (!scopeCheck.ok) {
+      return c.json({ ok: false, error: scopeCheck.error }, 400)
+    }
+    if (
+      !scopeCheck.scope &&
+      parsed.data.householdId !== undefined &&
+      parsed.data.householdId !== '' &&
+      !isUuid(parsed.data.householdId)
+    ) {
+      return c.json({ ok: false, error: 'Invalid householdId: expected a UUID when scope is omitted.' }, 400)
+    }
+
+    const result = await visionAnalyzer.analyzeMeal({
+      imageBase64: parsed.data.imageBase64,
+      mimeType: parsed.data.mimeType,
+      householdId: parsed.data.householdId,
+      scope: scopeCheck.scope,
+      dinnerwareId: parsed.data.dinnerwareId,
+      dinnerwareProfile: parsed.data.dinnerwareProfile,
+      scaleReference: parsed.data.scaleReference,
+      notes: parsed.data.notes,
+      imageAspectRatio: parsed.data.imageAspectRatio,
+      sessionOverrides: parsed.data.sessionOverrides as AgentSessionOverrides | undefined,
+    })
+
+    return c.json(result)
+  })
+
+  /* ==========================================================================
+   * HEADLESS OAUTH: device-code (xAI & OpenAI Codex) + PKCE/DPoP loopback with
+   * manual callback paste (Google AI Ultra plan)
+   * ========================================================================== */
+
+  const oauthHttpCode = (res: { ok: boolean; error?: string; httpStatus?: number }) =>
+    (!res.ok && res.httpStatus ? res.httpStatus : !res.ok && res.error?.includes('Unsupported') ? 400 : 200) as
+      | 200
+      | 400
+      | 409
+
+  app.post('/api/oauth/:providerId/start', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { scope?: string } | null
+    const scopeCheck = resolveHttpScope(body?.scope, c.req.query('scope'))
+    if (!scopeCheck.ok) {
+      return c.json({ ok: false, error: scopeCheck.error }, 400)
+    }
+    const res = await oauthManager.start(c.req.param('providerId'), scopeCheck.scope)
+    return c.json({ ...res, ...res.status }, oauthHttpCode(res))
+  })
+
+  app.get('/api/oauth/:providerId/status', async (c) => {
+    const scopeCheck = tryParseScope(c.req.query('scope'))
+    if (!scopeCheck.ok) {
+      return c.json({ ok: false, error: scopeCheck.error }, 400)
+    }
+    const res = await oauthManager.status(c.req.param('providerId'), scopeCheck.scope)
+    return c.json({ ...res, ...res.status }, oauthHttpCode(res))
+  })
+
+  /** Remote/LAN sign-in: paste the final localhost callback URL (or bare code) from the browser. */
+  app.post('/api/oauth/:providerId/input', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as
+      | { scope?: string; input?: unknown; callbackUrl?: unknown; code?: unknown }
+      | null
+    const scopeCheck = resolveHttpScope(body?.scope, c.req.query('scope'))
+    if (!scopeCheck.ok) {
+      return c.json({ ok: false, error: scopeCheck.error }, 400)
+    }
+    const raw = [body?.input, body?.callbackUrl, body?.code].find(
+      (v): v is string => typeof v === 'string' && v.trim().length > 0,
+    )
+    const res = await oauthManager.submitInput(c.req.param('providerId'), raw ?? '', scopeCheck.scope)
+    return c.json({ ...res, ...res.status }, oauthHttpCode(res))
+  })
+
+  app.post('/api/oauth/:providerId/cancel', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { scope?: string } | null
+    const scopeCheck = resolveHttpScope(body?.scope, c.req.query('scope'))
+    if (!scopeCheck.ok) {
+      return c.json({ ok: false, error: scopeCheck.error }, 400)
+    }
+    const res = await oauthManager.cancel(c.req.param('providerId'), scopeCheck.scope)
+    return c.json({ ...res, ...res.status }, oauthHttpCode(res))
+  })
+
+  app.post('/api/oauth/:providerId/signout', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { scope?: string } | null
+    const scopeCheck = resolveHttpScope(body?.scope, c.req.query('scope'))
+    if (!scopeCheck.ok) {
+      return c.json({ ok: false, error: scopeCheck.error }, 400)
+    }
+    const res = await oauthManager.signout(c.req.param('providerId'), scopeCheck.scope)
+    return c.json({ ...res, ...res.status }, oauthHttpCode(res))
+  })
+
+  /* ==========================================================================
+   * VOICE LANES: STT, TTS & REALTIME/MODULAR VOICE SESSIONS
+   * ========================================================================== */
+
+  app.post('/api/ai/transcribe', async (c) => {
+    const form = await c.req.formData().catch(() => null)
+    if (!form) {
+      return c.json({ ok: false, fallbackBrowser: true, error: 'Expected multipart/form-data with audio file' }, 400)
+    }
+    const audioField = form.get('audio')
+    if (!(audioField instanceof File)) {
+      return c.json({ ok: false, fallbackBrowser: true, error: 'Missing multipart "audio" file field' }, 400)
+    }
+
+    const scopeCheck = resolveHttpScope(form.get('scope') ?? undefined, c.req.query('scope'))
+    if (!scopeCheck.ok) {
+      return c.json({ ok: false, fallbackBrowser: true, error: scopeCheck.error }, 400)
+    }
+
+    const bytes = new Uint8Array(await audioField.arrayBuffer())
+    const providerId = typeof form.get('providerId') === 'string' ? String(form.get('providerId')) : undefined
+    const model = typeof form.get('model') === 'string' ? String(form.get('model')) : undefined
+    const language = typeof form.get('language') === 'string' ? String(form.get('language')) : undefined
+    const householdId = typeof form.get('householdId') === 'string' ? String(form.get('householdId')) : undefined
+    if (!scopeCheck.scope && householdId !== undefined && householdId !== '' && !isUuid(householdId)) {
+      return c.json(
+        { ok: false, fallbackBrowser: true, error: 'Invalid householdId: expected a UUID when scope is omitted.' },
+        400,
+      )
+    }
+    const rawPrompt = form.get('prompt') ?? form.get('vocabularyPrompt')
+    const vocabularyPrompt = typeof rawPrompt === 'string' ? rawPrompt : undefined
+
+    const result = await voiceService.handleTranscribe({
+      audio: bytes,
+      mimeType: audioField.type || 'audio/webm',
+      filename: audioField.name || 'recording.webm',
+      providerId,
+      model,
+      language,
+      vocabularyPrompt,
+      householdId,
+      scope: scopeCheck.scope,
+    })
+
+    return c.json(result)
+  })
+
+  app.post('/api/ai/speak', async (c) => {
+    const body = (await c.req.json().catch(() => null)) as {
+      text?: unknown
+      providerId?: string
+      voice?: string
+      model?: string
+      householdId?: string
+      scope?: string
+    } | null
+    if (!body || typeof body.text !== 'string' || !body.text.trim()) {
+      return c.json({ ok: false, error: 'text (non-empty string) is required' }, 400)
+    }
+
+    const scopeCheck = resolveHttpScope(body.scope, c.req.query('scope'))
+    if (!scopeCheck.ok) {
+      return c.json({ ok: false, error: scopeCheck.error }, 400)
+    }
+    if (
+      !scopeCheck.scope &&
+      body.householdId !== undefined &&
+      body.householdId !== '' &&
+      !isUuid(body.householdId)
+    ) {
+      return c.json({ ok: false, error: 'Invalid householdId: expected a UUID when scope is omitted.' }, 400)
+    }
+
+    const result = await voiceService.handleSpeak({
+      text: body.text.trim(),
+      providerId: body.providerId,
+      voice: body.voice,
+      model: body.model,
+      householdId: body.householdId,
+      scope: scopeCheck.scope,
+    })
+
+    if (!result.ok || !result.audio) {
+      return c.json({ ok: false, provider: result.provider, error: result.error ?? 'TTS unavailable' }, 503)
+    }
+
+    return new Response(new Uint8Array(result.audio), {
+      status: 200,
+      headers: {
+        'Content-Type': result.mimeType ?? 'audio/mpeg',
+        'Cache-Control': 'no-store',
+        ...(result.provider ? { 'X-Voice-Provider': result.provider } : {}),
+      },
+    })
+  })
+
+  app.post('/api/ai/voice/session', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      agentId?: string
+      mode?: 'realtime' | 'modular'
+      providerId?: string
+      voice?: string
+      householdId?: string
+      memberId?: string
+      scope?: string
+    }
+
+    const scopeCheck = resolveHttpScope(body.scope, c.req.query('scope'))
+    if (!scopeCheck.ok) {
+      return c.json({ ok: false, error: scopeCheck.error }, 400)
+    }
+    if (
+      !scopeCheck.scope &&
+      body.householdId !== undefined &&
+      body.householdId !== '' &&
+      !isUuid(body.householdId)
+    ) {
+      return c.json(
+        { ok: false, configured: false, error: 'Invalid householdId: expected a UUID when scope is omitted.' },
+        400,
+      )
+    }
+
+    const result = await voiceService.handleVoiceSession({
+      agentId: body.agentId,
+      mode: body.mode,
+      providerId: body.providerId,
+      voice: body.voice,
+      householdId: body.householdId,
+      memberId: body.memberId,
+      scope: scopeCheck.scope,
+    })
+
+    if (!result.ok) {
+      return c.json(result, 503)
+    }
+
+    return c.json(result)
+  })
+
+  async function close(): Promise<void> {
+    solidifier.stopPoller()
+    await dbRuntime.close()
+  }
+
+  return {
+    app,
+    dbRuntime,
+    docsManager,
+    providers,
+    oauthManager,
+    runner,
+    solidifier,
+    canonicalizer,
+    recipeHunter,
+    storeMatcher,
+    visionAnalyzer,
+    voiceService,
+    close,
+  }
+}

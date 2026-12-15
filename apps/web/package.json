@@ -1,0 +1,43 @@
+{
+  "name": "@meal-plan/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite dev --port 5173 --host",
+    "build": "vite build",
+    "preview": "CONNECTION_IDLE_TIMEOUT=180 bun ./build/index.js",
+    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@lucide/svelte": "^1.91.0",
+    "@meal-plan/ai": "workspace:*",
+    "@meal-plan/crawler": "workspace:*",
+    "@meal-plan/db": "workspace:*",
+    "@meal-plan/domain": "workspace:*",
+    "@meal-plan/nutrition": "workspace:*",
+    "@meal-plan/stores": "workspace:*",
+    "@meal-plan/ui": "workspace:*",
+    "dompurify": "^3.5.1",
+    "drizzle-orm": "^0.45.4",
+    "leaflet": "^1.9.4",
+    "marked": "^18.4.1",
+    "monaco-editor": "^0.58.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@sveltejs/adapter-bun": "^1.0.3",
+    "@sveltejs/kit": "^3.5.2",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/bun": "latest",
+    "@types/dompurify": "^3.2.0",
+    "@types/leaflet": "^1.9.23",
+    "svelte": "^5.61.0",
+    "svelte-check": "^4.8.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.2"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "extends": "$app/tsconfig",
+  "include": ["src", "tests", "*"],
+  "exclude": ["src/service-worker", "build"],
+  "compilerOptions": {
+    "strict": true,
+    "sourceMap": true,
+    "types": ["$app/types", "bun"],
+    "paths": {
+      "$lib": ["./src/lib"],
+      "$lib/*": ["./src/lib/*"]
+    }
+  }
+}

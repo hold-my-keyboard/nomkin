@@ -1,0 +1,6 @@
+[install]
+exact = false
+auto = "fallback"
+
+[test]
+preload = []

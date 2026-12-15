@@ -1,0 +1,58 @@
+import type { RequestHandler } from './$types'
+import { mealPlanEntries } from '@meal-plan/db'
+import { and, eq } from 'drizzle-orm'
+import { z } from 'zod'
+import { assertAdultOrAdmin, assertRecipeReadable } from '$lib/server/auth-guards'
+import { getDb } from '$lib/server/db'
+import { ApiError, apiOk, handleApiError, isUuid, parseJsonBody } from '$lib/server/http'
+
+const UpdateMealPlanSchema = z.object({
+  planDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  mealSlot: z.enum(['breakfast', 'lunch', 'dinner', 'snack']).optional(),
+  recipeId: z.string().uuid().nullable().optional(),
+  title: z.string().trim().min(1).max(250).optional(),
+  memberPortionsJson: z.record(z.string(), z.number().min(0).max(20)).optional(),
+  notes: z.string().max(2000).nullable().optional(),
+})
+
+export const PATCH: RequestHandler = async ({ locals, params, request }) => {
+  try {
+    const { householdId } = await assertAdultOrAdmin(locals)
+    if (!isUuid(params.id)) throw new ApiError(400, 'Invalid meal plan entry ID')
+    const body = await parseJsonBody(request, UpdateMealPlanSchema)
+    const db = getDb()
+
+    // Plug cross-household IDOR: verify newly linked recipe is readable by caller's household
+    if (body.recipeId) {
+      await assertRecipeReadable(db, body.recipeId, householdId)
+    }
+
+    const [updated] = await db
+      .update(mealPlanEntries)
+      .set(body)
+      .where(and(eq(mealPlanEntries.id, params.id), eq(mealPlanEntries.householdId, householdId)))
+      .returning()
+
+    if (!updated) throw new ApiError(404, 'Meal plan entry not found')
+    return apiOk({ entry: updated })
+  } catch (err) {
+    return handleApiError(err, 'PATCH /api/meal-plan/[id]')
+  }
+}
+
+export const DELETE: RequestHandler = async ({ locals, params }) => {
+  try {
+    const { householdId } = await assertAdultOrAdmin(locals)
+    if (!isUuid(params.id)) throw new ApiError(400, 'Invalid meal plan entry ID')
+
+    const deleted = await getDb()
+      .delete(mealPlanEntries)
+      .where(and(eq(mealPlanEntries.id, params.id), eq(mealPlanEntries.householdId, householdId)))
+      .returning({ id: mealPlanEntries.id })
+
+    if (deleted.length === 0) throw new ApiError(404, 'Meal plan entry not found')
+    return apiOk({ deletedId: params.id })
+  } catch (err) {
+    return handleApiError(err, 'DELETE /api/meal-plan/[id]')
+  }
+}

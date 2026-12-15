@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Nomkin — Walmart Cart Companion</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <header class="header">
+        <div class="brand">
+          <img src="icons/icon-48.png" alt="Nomkin" class="brand-mark" style="padding:0;border-radius:8px;width:30px;height:30px;image-rendering:pixelated;" />
+          <div>
+            <h1>Nomkin</h1>
+            <p class="subtitle">Walmart Pickup &amp; Delivery Companion</p>
+          </div>
+        </div>
+        <button type="button" id="open-cart-btn" class="btn btn-ghost btn-sm" title="Open Walmart Cart">
+          Cart ↗
+        </button>
+      </header>
+
+      <!-- App URL & List ID Configuration -->
+      <section class="card">
+        <div class="field">
+          <label for="app-url">Nomkin App URL</label>
+          <input
+            id="app-url"
+            type="url"
+            placeholder="http://localhost:5173 or https://nomkin.example.com"
+            autocomplete="off"
+          />
+        </div>
+
+        <div class="field">
+          <div class="field-label-row">
+            <label for="list-id">Shopping List ID</label>
+            <button type="button" id="detect-lists-btn" class="link-btn">Find Lists</button>
+          </div>
+          <div class="input-row">
+            <input
+              id="list-id"
+              type="text"
+              placeholder="Paste Shopping List UUID"
+              autocomplete="off"
+            />
+            <button type="button" id="fetch-payload-btn" class="btn btn-primary btn-sm">
+              Fetch
+            </button>
+          </div>
+          <select id="detected-lists" class="hidden" aria-label="Select shopping list"></select>
+        </div>
+
+        <p id="config-status" class="status-note hidden"></p>
+      </section>
+
+      <!-- Live Cart Loading Progress Panel -->
+      <section id="job-panel" class="card hidden">
+        <div class="job-header">
+          <div>
+            <h2 id="job-title">Loading Walmart Cart</h2>
+            <p id="job-message" class="subtitle"></p>
+          </div>
+          <span id="job-badge" class="badge badge-primary">Running</span>
+        </div>
+
+        <div class="progress-track">
+          <div id="job-progress-bar" class="progress-fill" style="width: 0%"></div>
+        </div>
+
+        <div id="pause-banner" class="alert alert-warning hidden">
+          <p id="pause-text"></p>
+          <div class="alert-actions">
+            <button type="button" id="focus-tab-btn" class="btn btn-secondary btn-sm">Focus Walmart Tab</button>
+            <button type="button" id="resume-job-btn" class="btn btn-primary btn-sm">Resume</button>
+            <button type="button" id="skip-item-btn" class="btn btn-ghost btn-sm">Skip Item</button>
+          </div>
+        </div>
+
+        <ul id="job-items" class="item-list"></ul>
+
+        <div class="job-footer">
+          <button type="button" id="cancel-job-btn" class="btn btn-danger btn-sm hidden">Cancel Run</button>
+          <button type="button" id="view-cart-btn" class="btn btn-primary btn-sm hidden">Review Walmart Cart ↗</button>
+          <button type="button" id="reset-job-btn" class="btn btn-secondary btn-sm hidden">Back to List</button>
+        </div>
+      </section>
+
+      <!-- Fetched Walmart Items Picker -->
+      <section id="payload-panel" class="card hidden">
+        <div class="list-header">
+          <div>
+            <h2 id="payload-title">Walmart Haul</h2>
+            <p id="payload-meta" class="subtitle"></p>
+          </div>
+          <button type="button" id="toggle-all-btn" class="link-btn">Toggle All</button>
+        </div>
+
+        <ul id="payload-items" class="item-list"></ul>
+
+        <div class="cta-footer">
+          <div class="subtotal-row">
+            <span>Selected Est.</span>
+            <strong id="selected-subtotal">$0.00</strong>
+          </div>
+          <button type="button" id="start-load-btn" class="btn btn-primary btn-lg">
+            Open &amp; Load Walmart Cart
+          </button>
+          <p class="privacy-note">
+            Runs strictly inside your own signed-in Walmart.com tab. Pauses automatically if Walmart asks for sign-in or verification.
+          </p>
+        </div>
+      </section>
+    </div>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

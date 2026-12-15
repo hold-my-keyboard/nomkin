@@ -1,0 +1,29 @@
+{
+  "name": "@meal-plan/agents",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun --watch src/index.ts",
+    "start": "bun src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@earendil-works/pi-ai": "^1.10.0",
+    "@flue/runtime": "^2.3.1",
+    "@meal-plan/ai": "workspace:*",
+    "@meal-plan/crawler": "workspace:*",
+    "@meal-plan/db": "workspace:*",
+    "@meal-plan/domain": "workspace:*",
+    "@meal-plan/nutrition": "workspace:*",
+    "@meal-plan/stores": "workspace:*",
+    "drizzle-orm": "^0.45.4",
+    "hono": "^5.0.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^6.0.3"
+  }
+}

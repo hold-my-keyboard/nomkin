@@ -1,0 +1,353 @@
+<script lang="ts">
+  import { getContext, onMount, type Snippet } from 'svelte'
+  import { goto } from '$app/navigation'
+  import { page } from '$app/state'
+  import {
+    BookOpen,
+    CalendarDays,
+    CloudOff,
+    Loader2,
+    LogIn,
+    Mic,
+    Monitor,
+    Plus,
+    Server,
+    ShoppingBasket,
+    Sparkles,
+    Sprout,
+    User,
+    UserCircle,
+    WifiOff,
+    X,
+  } from '@lucide/svelte'
+  import {
+    applyThemeToElement,
+    Badge,
+    loadStoredThemePreference,
+    resolveEffectiveTheme,
+    saveThemePreference,
+    ThemePicker,
+    type ThemePreference,
+  } from '@meal-plan/ui'
+  import { appState } from '$lib/client/state.svelte'
+  import { createMobileShellContext } from './_lib/context.svelte'
+
+  interface Props {
+    children?: Snippet
+  }
+
+  let { children }: Props = $props()
+
+  interface ThemeContext {
+    preference: ThemePreference
+    setPreference: (next: ThemePreference) => void
+  }
+
+  const rootThemeCtx = getContext<ThemeContext | undefined>('meal-plan:theme')
+  let fallbackPref = $state<ThemePreference>(loadStoredThemePreference())
+
+  const themePreference = $derived(rootThemeCtx ? rootThemeCtx.preference : fallbackPref)
+
+  function handleThemeChange(next: ThemePreference) {
+    if (rootThemeCtx) {
+      rootThemeCtx.setPreference(next)
+      return
+    }
+    fallbackPref = next
+    saveThemePreference(next)
+    if (typeof document !== 'undefined') {
+      const osDark = window.matchMedia('(prefers-color-scheme: dark)').matches
+      applyThemeToElement(document.documentElement, resolveEffectiveTheme(next, osDark))
+    }
+  }
+
+  const shell = createMobileShellContext()
+  let isAndroidApp = $state(false)
+
+  onMount(() => {
+    isAndroidApp =
+      typeof window !== 'undefined' &&
+      Boolean(
+        (window as unknown as { MealPlanAndroid?: { openServerSettings?: () => void } }).MealPlanAndroid,
+      )
+    return shell.initClient()
+  })
+
+  function openAndroidServerSettings() {
+    ;(
+      window as unknown as { MealPlanAndroid?: { openServerSettings?: () => void } }
+    ).MealPlanAndroid?.openServerSettings?.()
+  }
+
+  const pathname = $derived(page.url.pathname)
+  const isToday = $derived(pathname === '/m' || pathname === '/m/')
+  const isCookbook = $derived(
+    pathname.startsWith('/m/cookbook') || pathname.startsWith('/m/recipes'),
+  )
+  const isVoice = $derived(pathname.startsWith('/m/voice'))
+  const isGroceries = $derived(pathname.startsWith('/m/groceries'))
+
+  async function handleLogPlusTap() {
+    if (!isToday) {
+      await goto('/m')
+    }
+    shell.triggerQuickCapture()
+  }
+
+  async function handleQueueBadgeTap() {
+    if (shell.offlineQueue.length > 0 && shell.online) {
+      await shell.flushOfflineQueue()
+    }
+    if (!isToday) {
+      await goto('/m')
+    }
+  }
+</script>
+
+<div class="min-h-dvh bg-bg text-fg">
+  <div class="max-w-md mx-auto min-h-dvh pb-24 flex flex-col relative overflow-x-clip">
+    <!-- Sticky Mobile Header -->
+    <header class="sticky top-0 z-30 border-b border-border bg-surface/95 backdrop-blur-md">
+      <div class="flex items-center justify-between gap-2 px-3.5 pt-2.5 pb-2">
+        <div class="flex items-center gap-2 min-w-0">
+          <a href="/m" class="inline-flex items-center gap-2 min-w-0">
+            <img
+              src="/brand/nomkin-icon.png"
+              alt="Nomkin"
+              class="h-8 w-8 shrink-0 rounded-xl border border-primary/35 shadow-xs pixel-art"
+            />
+            <div class="min-w-0">
+              <p class="text-xs font-extrabold tracking-tight text-fg leading-none truncate">
+                {shell.household?.name ?? 'Nomkin'}
+              </p>
+              <p class="mt-0.5 text-[10px] text-muted leading-none flex items-center gap-1">
+                {#if !shell.online}
+                  <WifiOff class="h-2.5 w-2.5 text-warning" /> Offline Mode
+                {:else}
+                  Nomkin Companion
+                {/if}
+              </p>
+            </div>
+          </a>
+        </div>
+
+        <div class="flex items-center gap-1 shrink-0">
+          {#if shell.totalPendingCount > 0}
+            <button
+              type="button"
+              onclick={handleQueueBadgeTap}
+              class="inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning/15 px-2 py-1 text-[11px] font-semibold text-warning cursor-pointer"
+              title="Pending offline sync and nutrition updates"
+            >
+              {#if shell.syncingQueue}
+                <Loader2 class="h-3 w-3 animate-spin" />
+              {:else if shell.offlineQueue.length > 0 && !shell.online}
+                <CloudOff class="h-3 w-3" />
+              {:else}
+                <Sparkles class="h-3 w-3 animate-pulse" />
+              {/if}
+              <span class="tabular-nums">{shell.totalPendingCount}</span>
+            </button>
+          {/if}
+
+          {#if shell.voiceReady}
+            <a
+              href="/m/voice"
+              class={`inline-flex h-8 w-8 items-center justify-center rounded-full border transition ${
+                isVoice
+                  ? 'border-primary bg-primary text-primary-fg shadow-xs'
+                  : 'border-primary/40 bg-sidebar-accent text-sidebar-accent-fg hover:brightness-95'
+              }`}
+              title="Voice Mode"
+              aria-label="Open Voice Mode"
+            >
+              <Mic class="h-3.5 w-3.5" />
+            </a>
+          {/if}
+
+          {#if isAndroidApp}
+            <button
+              type="button"
+              onclick={openAndroidServerSettings}
+              class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-surface-raised text-muted hover:text-fg hover:bg-hover transition cursor-pointer"
+              title="Change Nomkin Server URL"
+              aria-label="Change Nomkin Server URL"
+            >
+              <Server class="h-3.5 w-3.5" />
+            </button>
+          {/if}
+
+          <a
+            href="/settings/profile"
+            class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-surface-raised text-muted hover:text-fg hover:bg-hover transition"
+            title="My Profile & Goals"
+            aria-label="My Profile & Goals"
+          >
+            <UserCircle class="h-4 w-4" />
+          </a>
+
+          <a
+            href="/"
+            class="inline-flex h-8 w-8 sm:w-auto items-center justify-center gap-1 rounded-lg border border-border bg-surface-raised sm:px-2 text-xs font-medium text-muted hover:text-fg hover:bg-hover transition"
+            title="Switch to Desktop Workspace"
+            aria-label="Switch to Desktop Workspace"
+          >
+            <Monitor class="h-3.5 w-3.5" />
+            <span class="hidden sm:inline text-[11px]">Desktop</span>
+          </a>
+
+          <ThemePicker preference={themePreference} onchange={handleThemeChange} align="end" />
+        </div>
+      </div>
+
+      <!-- Active Member Pill Switcher -->
+      <div class="px-3.5 pb-2.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+        {#if shell.members.length > 0}
+          {#each shell.members as member (member.id)}
+            {@const active = shell.activeMember?.id === member.id}
+            {@const isChild = member.role === 'child' || member.goalKind === 'child_growth'}
+            <button
+              type="button"
+              onclick={() => shell.selectMember(member.id)}
+              class={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition cursor-pointer ${
+                active
+                  ? 'border-primary bg-primary text-primary-fg shadow-xs'
+                  : 'border-border bg-surface-raised text-fg hover:bg-hover'
+              }`}
+            >
+              {#if isChild}
+                <Sprout class={`h-3.5 w-3.5 ${active ? 'text-primary-fg' : 'text-success'}`} />
+              {:else}
+                <User class={`h-3.5 w-3.5 ${active ? 'text-primary-fg' : 'text-muted'}`} />
+              {/if}
+              <span>{member.displayName}</span>
+              {#if isChild}
+                <span
+                  class={`rounded-full px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide ${
+                    active ? 'bg-primary-fg/20 text-primary-fg' : 'bg-success/15 text-success'
+                  }`}
+                >
+                  Kid
+                </span>
+              {/if}
+            </button>
+          {/each}
+        {:else if shell.authLoaded && shell.unauthorized}
+          <a
+            href="/login"
+            class="w-full flex items-center justify-between gap-2 rounded-xl border border-primary/30 bg-sidebar-accent px-3 py-1.5 text-xs text-sidebar-accent-fg"
+          >
+            <span class="truncate">Sign in to sync family logs — offline capture still works!</span>
+            <span class="inline-flex items-center gap-1 font-semibold shrink-0">
+              <LogIn class="h-3.5 w-3.5" /> Sign in
+            </span>
+          </a>
+        {:else}
+          <div class="flex items-center gap-1.5">
+            <Badge tone="neutral">Loading family profiles...</Badge>
+          </div>
+        {/if}
+      </div>
+    </header>
+
+    <!-- Main Mobile Content -->
+    <main class="flex-1 flex flex-col min-w-0">
+      {@render children?.()}
+    </main>
+
+    <!-- Mobile Toast Stack (sits cleanly above bottom nav) -->
+    {#if appState.toasts.length > 0}
+      <div class="fixed bottom-20 inset-x-0 z-40 mx-auto max-w-md px-3 space-y-1.5 pointer-events-none">
+        {#each appState.toasts as toast (toast.id)}
+          <div
+            class={`pointer-events-auto flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-medium shadow-md backdrop-blur ${
+              toast.tone === 'success'
+                ? 'border-success/40 bg-surface text-success'
+                : toast.tone === 'danger'
+                  ? 'border-danger/40 bg-surface text-danger'
+                  : toast.tone === 'warning'
+                    ? 'border-warning/40 bg-surface text-warning'
+                    : 'border-border bg-surface text-fg'
+            }`}
+          >
+            <span class="min-w-0 flex-1">{toast.message}</span>
+            <button
+              type="button"
+              onclick={() => appState.dismissToast(toast.id)}
+              aria-label="Dismiss notification"
+              class="shrink-0 cursor-pointer text-muted hover:text-fg"
+            >
+              <X class="h-3.5 w-3.5" />
+            </button>
+          </div>
+        {/each}
+      </div>
+    {/if}
+
+    <!-- Fixed Thumb-Zone Bottom Navigation Bar (Spacious 4-column bar fits 360px phones cleanly) -->
+    <nav
+      aria-label="Mobile navigation"
+      class="fixed bottom-0 inset-x-0 z-30 border-t border-border bg-surface/95 backdrop-blur-md pb-safe"
+    >
+      <div class="max-w-md mx-auto grid grid-cols-4 gap-1 px-2 pt-1.5 pb-1">
+        <a
+          href="/m"
+          class={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 min-h-[52px] transition ${
+            isToday
+              ? 'text-primary bg-sidebar-accent/70 font-semibold'
+              : 'text-muted hover:text-fg hover:bg-hover'
+          }`}
+        >
+          <CalendarDays class="h-5 w-5" />
+          <span class="text-[11px] leading-none">Today</span>
+        </a>
+
+        <button
+          type="button"
+          onclick={handleLogPlusTap}
+          class="flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 min-h-[52px] bg-primary text-primary-fg shadow-xs hover:brightness-110 active:scale-[0.98] transition cursor-pointer"
+        >
+          <Plus class="h-5 w-5" />
+          <span class="text-[11px] font-semibold leading-none">Log+</span>
+        </button>
+
+        <a
+          href="/m/cookbook"
+          class={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 min-h-[52px] transition ${
+            isCookbook
+              ? 'text-primary bg-sidebar-accent/70 font-semibold'
+              : 'text-muted hover:text-fg hover:bg-hover'
+          }`}
+        >
+          <BookOpen class="h-5 w-5" />
+          <span class="text-[11px] leading-none">Cookbook</span>
+        </a>
+
+        <a
+          href="/m/groceries"
+          class={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 min-h-[52px] transition ${
+            isGroceries
+              ? 'text-primary bg-sidebar-accent/70 font-semibold'
+              : 'text-muted hover:text-fg hover:bg-hover'
+          }`}
+        >
+          <ShoppingBasket class="h-5 w-5" />
+          <span class="text-[11px] leading-none">Shop</span>
+        </a>
+      </div>
+    </nav>
+  </div>
+</div>
+
+<style>
+  .pb-safe {
+    padding-bottom: max(0.35rem, env(safe-area-inset-bottom));
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+</style>

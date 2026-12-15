@@ -1,0 +1,87 @@
+# Production overlay for home.lab:
+# Uses the existing shared home.lab PostgreSQL 16 instance (create a `mealplan` role/DB there)
+# and attaches web to home.lab Traefik + database networks.
+#
+# Usage:
+#   docker compose -f compose.yml -f docker/compose.homelab.yml up -d --scale postgres=0
+
+services:
+  postgres:
+    profiles: ["local-only"]
+
+  meilisearch:
+    networks:
+      - mealplan_internal
+
+  searxng:
+    networks:
+      - mealplan_internal
+
+  browser:
+    build:
+      context: ..
+      dockerfile: apps/browser/Dockerfile
+    restart: unless-stopped
+    environment:
+      PORT: "4200"
+      BROWSER_API_TOKEN: ${BROWSER_API_TOKEN}
+      BROWSER_MAX_SESSIONS: "6"
+    networks:
+      - mealplan_browser_egress
+      - mealplan_internal
+
+  agents:
+    build:
+      context: ..
+      dockerfile: apps/agents/Dockerfile
+    restart: unless-stopped
+    environment:
+      PORT: "4100"
+      DATABASE_URL: ${DATABASE_URL}
+      MEILISEARCH_URL: http://meilisearch:7700
+      MEILISEARCH_MASTER_KEY: ${MEILISEARCH_MASTER_KEY}
+      SEARXNG_URL: http://searxng:8080
+      BROWSER_SERVICE_URL: http://browser:4200
+      BROWSER_API_TOKEN: ${BROWSER_API_TOKEN}
+      SECRETS_MASTER_KEY: ${SECRETS_MASTER_KEY}
+      KAGI_API_KEY: ${KAGI_API_KEY:-}
+    networks:
+      - mealplan_internal
+      - database
+
+  web:
+    build:
+      context: ..
+      dockerfile: apps/web/Dockerfile
+    restart: unless-stopped
+    environment:
+      PORT: "3000"
+      APP_URL: ${APP_URL:-https://nomkin.example.com}
+      DATABASE_URL: ${DATABASE_URL}
+      MEILISEARCH_URL: http://meilisearch:7700
+      MEILISEARCH_MASTER_KEY: ${MEILISEARCH_MASTER_KEY}
+      AGENTS_URL: http://agents:4100
+      SECRETS_MASTER_KEY: ${SECRETS_MASTER_KEY}
+      AUTH_SECRET: ${AUTH_SECRET}
+    networks:
+      - mealplan_internal
+      - database
+      - applications
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.mealplan.rule=Host(`nomkin.example.com`)"
+      - "traefik.http.routers.mealplan.entrypoints=websecure"
+      - "traefik.http.routers.mealplan.tls=true"
+      - "traefik.http.services.mealplan.loadbalancer.server.port=3000"
+
+networks:
+  mealplan_internal:
+    driver: bridge
+  mealplan_browser_egress:
+    driver: bridge
+  database:
+    external: true
+    name: home-lab_database
+  applications:
+    external: true
+    name: home-lab_applications

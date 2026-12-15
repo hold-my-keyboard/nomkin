@@ -1,0 +1,2158 @@
+import { randomUUID } from 'node:crypto'
+import { and, asc, desc, eq, ilike, inArray, isNull, or, sql } from 'drizzle-orm'
+import { z } from 'zod'
+import type { SecretScope } from '@meal-plan/ai/secrets'
+import {
+  MEILI_INDEXES,
+  foodLogItems,
+  foodLogs,
+  householdIngredientDefaults,
+  pantryItems,
+  productStoreListings,
+  products,
+  type FoodLogEntryKind,
+  type FoodLogItemMatchConfidence,
+  type MealPlanDb,
+} from '@meal-plan/db'
+import {
+  OfficialLabelNoticeSchema,
+  ProductKindSchema,
+  UserMacroLocksSchema,
+  analyzeIngredients,
+  assertAtomicProductCandidate,
+  constraintsToUserMacroLocks,
+  extractUserStatedConstraints,
+  heuristicDecomposeCapture,
+  multiplyServingMacros,
+  normalizeCanonicalIngredientKey,
+  proteinPer100Kcal,
+  reconcileComponentMacros,
+  recomputeFoodLogRollup,
+  resolveProductServingMultiplier,
+  type OfficialLabelNotice,
+  type ProductKind,
+  type UserMacroLocks,
+} from '@meal-plan/domain'
+import {
+  isUuid,
+  type AgentDbRuntime,
+  type StoredFoodLogItemRecord,
+  type StoredFoodLogRecord,
+  type StoredProductRecord,
+} from './db'
+import type { LoggedItemSummary, ProductCardSummary, RegisteredTool, ToolExecutionContext } from './tools'
+
+/* ============================================================================
+ * Shared Enqueue Hook (wired by solidifier.ts / app.ts with zero circular init)
+ * ============================================================================ */
+
+export type SolidifyEnqueuer = (
+  logId: string,
+  scope?: SecretScope,
+  options?: { forceReset?: boolean },
+) => void
+
+let registeredSolidifyEnqueuer: SolidifyEnqueuer | null = null
+
+export function setSolidifyEnqueuer(fn: SolidifyEnqueuer | null): void {
+  registeredSolidifyEnqueuer = fn
+}
+
+export function getSolidifyEnqueuer(): SolidifyEnqueuer | null {
+  return registeredSolidifyEnqueuer
+}
+
+/* ============================================================================
+ * Shared Helpers & Schemas
+ * ============================================================================ */
+
+const round1 = (v: number) => Math.round(v * 10) / 10
+const round2 = (v: number) => Math.round(v * 100) / 100
+const safeNum = (v: number | null | undefined) =>
+  typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0
+
+function formatProductDisplayName(brand: string | null | undefined, name: string): string {
+  const cleanName = name.trim()
+  const cleanBrand = brand?.trim()
+  if (!cleanBrand) return cleanName
+  if (cleanName.toLowerCase().startsWith(cleanBrand.toLowerCase())) return cleanName
+  return `${cleanBrand} ${cleanName}`
+}
+
+function todayIsoDate(): string {
+  return new Date().toISOString().slice(0, 10)
+}
+
+function slugify(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64)
+}
+
+export interface SolidifiedComponentInput {
+  id?: string
+  productId?: string | null
+  recipeIngredientId?: string | null
+  name: string
+  canonicalKey?: string | null
+  rawText?: string | null
+  quantity: number
+  unit?: string | null
+  servings: number
+  grams: number | null
+  calories: number
+  proteinG: number
+  carbsG: number
+  fatG: number
+  fiberG: number
+  sugarG?: number
+  addedSugarG: number
+  saturatedFatG?: number
+  sodiumMg: number
+  cholesterolMg?: number
+  enrichmentStatus: 'verified' | 'queued' | 'researching' | 'needs_confirm' | 'estimated'
+  matchConfidence: FoodLogItemMatchConfidence
+  isAmbiguous?: boolean
+  ambiguityReason?: string | null
+  clarifyingQuestion?: string | null
+  candidateProductIds?: string[]
+  officialLabelMacrosJson?: OfficialLabelNotice | null
+  userLocksJson?: UserMacroLocks
+  notes?: string | null
+}
+
+export interface SolidifiedEntryInput {
+  entryKind: FoodLogEntryKind
+  title: string
+  mealSlot?: 'breakfast' | 'lunch' | 'dinner' | 'snack' | 'drink' | null
+  productId?: string | null
+  recipeId?: string | null
+  recipeRevisionUsed?: number | null
+  servings: number
+  grams?: number | null
+  calories: number
+  proteinG: number
+  carbsG: number
+  fatG: number
+  fiberG?: number
+  sugarG?: number
+  addedSugarG?: number
+  saturatedFatG?: number
+  sodiumMg?: number
+  cholesterolMg?: number
+  enrichmentStatus: 'verified' | 'queued' | 'researching' | 'needs_confirm' | 'estimated'
+  enrichmentNotes?: string | null
+  userLocksJson?: UserMacroLocks
+  officialLabelMacrosJson?: OfficialLabelNotice | null
+  hasAmbiguousItems?: boolean
+  components?: SolidifiedComponentInput[]
+}
+
+export interface PersistSolidifiedMealResult {
+  primaryLog: StoredFoodLogRecord
+  primaryItems: StoredFoodLogItemRecord[]
+  siblingLogs: StoredFoodLogRecord[]
+}
+
+function hasAnyLocks(locks: UserMacroLocks | null | undefined): boolean {
+  return Boolean(locks && Object.keys(locks).length > 0)
+}
+
+function mergeLocks(
+  existing: UserMacroLocks | null | undefined,
+  incoming: UserMacroLocks | null | undefined,
+  forceReset?: boolean,
+): UserMacroLocks {
+  if (forceReset) return { ...(incoming ?? {}) }
+  return {
+    ...(incoming ?? {}),
+    // Existing explicit locks take precedence so AI pipelines NEVER silently overwrite user locks
+    ...(existing ?? {}),
+  }
+}
+
+function toLoggedItemSummary(log: StoredFoodLogRecord): LoggedItemSummary {
+  return {
+    id: log.id,
+    title: log.title,
+    logDate: log.logDate,
+    mealSlot: log.mealSlot,
+    servings: log.servings,
+    grams: log.grams,
+    calories: log.calories,
+    proteinG: log.proteinG,
+    carbsG: log.carbsG,
+    fatG: log.fatG,
+    fiberG: log.fiberG,
+    addedSugarG: log.addedSugarG,
+    sodiumMg: log.sodiumMg,
+    enrichmentStatus: log.enrichmentStatus,
+    productId: log.productId,
+  }
+}
+
+function toProductCardSummary(p: StoredProductRecord): ProductCardSummary {
+  return {
+    id: p.id,
+    externalId: p.externalId,
+    source: p.source,
+    name: p.name,
+    brand: p.brand,
+    category: p.category,
+    upc: p.upc,
+    imageUrl: p.imageUrl,
+    servingSizeText: p.servingSizeText,
+    servingWeightGrams: p.servingWeightGrams,
+    calories: p.calories,
+    proteinG: p.proteinG,
+    carbsG: p.carbsG,
+    fatG: p.fatG,
+    fiberG: p.fiberG,
+    sugarG: p.sugarG,
+    addedSugarG: p.addedSugarG,
+    sodiumMg: p.sodiumMg,
+    proteinPer100Kcal: proteinPer100Kcal({ calories: p.calories, proteinG: p.proteinG }),
+    novaGroup: p.novaGroup,
+    ingredientFlags: p.ingredientFlags,
+    allergens: p.allergens,
+    verified: p.verified,
+    aiResearchNotes: p.aiResearchNotes,
+  }
+}
+
+/* ============================================================================
+ * Atomic Product Card Saver (Dedup + Atomicity Guard + Normalized Listing Upsert)
+ * ============================================================================ */
+
+export interface SaveAtomicProductInput {
+  name: string
+  brand?: string | null
+  category?: string | null
+  upc?: string | null
+  imageUrl?: string | null
+  externalId?: string | null
+  source: StoredProductRecord['source']
+  productKind?: ProductKind
+  canonicalKey?: string | null
+  servingSizeText?: string
+  servingWeightGrams?: number
+  servingsPerContainer?: number | null
+  packageWeightGrams?: number | null
+  calories: number
+  proteinG: number
+  carbsG: number
+  fatG: number
+  fiberG?: number
+  sugarG?: number
+  addedSugarG?: number
+  saturatedFatG?: number
+  sodiumMg?: number
+  cholesterolMg?: number
+  ingredientsText?: string | null
+  allergens?: string[]
+  aiResearchNotes?: string | null
+  verified?: boolean
+  storeListing?: {
+    storeId?: string | null
+    chainSlug: string
+    storeProductId?: string | null
+    productUrl?: string | null
+    priceCents?: number | null
+    salePriceCents?: number | null
+    aisleHint?: string | null
+  }
+}
+
+/**
+ * Persists an atomic, real-world Product Card with strict guardrails:
+ * - Enforces `assertAtomicProductCandidate()` (ZERO homemade/assembled Product Cards).
+ * - Deduplicates via `upc -> externalId -> (lower(brand), canonicalKey)` on active products.
+ * - Uses normalized lowercase `chainSlug` + matching partial-unique `onConflictDoUpdate` on listings.
+ * - Syncs ONLY active products to Meilisearch.
+ */
+export async function saveAtomicProductCard(
+  input: SaveAtomicProductInput,
+  dbRuntime: AgentDbRuntime,
+  options?: { householdId?: string | null },
+): Promise<StoredProductRecord> {
+  const cleanName = input.name.trim()
+  const cleanBrand = input.brand?.trim() || null
+  const productKind: ProductKind = input.productKind ?? 'packaged_sku'
+  const canonicalKey =
+    input.canonicalKey?.trim().toLowerCase() || normalizeCanonicalIngredientKey(cleanName)
+
+  assertAtomicProductCandidate({
+    name: cleanName,
+    brand: cleanBrand,
+    category: input.category,
+    source: input.source,
+    productKind,
+    calories: input.calories,
+    proteinG: input.proteinG,
+    carbsG: input.carbsG,
+    fatG: input.fatG,
+  })
+
+  const cleanUpc = input.upc ? input.upc.replace(/[^0-9]/g, '') || null : null
+  const externalId =
+    input.externalId?.trim() ||
+    (cleanUpc ? `upc:${cleanUpc}` : `ai:${slugify(`${cleanBrand ?? ''}-${cleanName}`)}`)
+
+  const analysis = analyzeIngredients({
+    ingredientsText: input.ingredientsText,
+    calories: input.calories,
+    proteinG: input.proteinG,
+    fiberG: input.fiberG ?? 0,
+    addedSugarG: input.addedSugarG ?? 0,
+    sodiumMg: input.sodiumMg ?? 0,
+  })
+
+  const now = new Date()
+  const hhId = isUuid(options?.householdId) ? options.householdId : null
+
+  const saved = await dbRuntime.runSafe<StoredProductRecord>(
+    async (db) => {
+      // 1. Dedup check: upc -> externalId -> (lower(brand), canonicalKey) among active products
+      let existingRow: typeof products.$inferSelect | undefined
+      if (cleanUpc) {
+        const [byUpc] = await db
+          .select()
+          .from(products)
+          .where(and(eq(products.upc, cleanUpc), eq(products.status, 'active')))
+          .limit(1)
+        existingRow = byUpc
+      }
+      if (!existingRow && externalId) {
+        const [byExt] = await db
+          .select()
+          .from(products)
+          .where(and(eq(products.externalId, externalId), eq(products.status, 'active')))
+          .limit(1)
+        existingRow = byExt
+      }
+      if (!existingRow && canonicalKey) {
+        const brandCond = cleanBrand
+          ? sql`lower(coalesce(${products.brand}, '')) = ${cleanBrand.toLowerCase()}`
+          : isNull(products.brand)
+        const [byKey] = await db
+          .select()
+          .from(products)
+          .where(
+            and(
+              eq(products.status, 'active'),
+              eq(products.canonicalKey, canonicalKey),
+              brandCond,
+            ),
+          )
+          .limit(1)
+        existingRow = byKey
+      }
+
+      let row: typeof products.$inferSelect | undefined
+      if (existingRow) {
+        // Return/refresh existing active card without duplicating
+        const [upd] = await db
+          .update(products)
+          .set({
+            imageUrl: input.imageUrl ?? existingRow.imageUrl,
+            aiResearchNotes: input.aiResearchNotes ?? existingRow.aiResearchNotes,
+            updatedAt: now,
+          })
+          .where(eq(products.id, existingRow.id))
+          .returning()
+        row = upd ?? existingRow
+      } else {
+        const [ins] = await db
+          .insert(products)
+          .values({
+            externalId,
+            source: input.source,
+            householdId: hhId,
+            productKind,
+            status: 'active',
+            canonicalKey: canonicalKey || null,
+            name: cleanName,
+            brand: cleanBrand,
+            category: input.category?.trim() || null,
+            upc: cleanUpc,
+            imageUrl: input.imageUrl ?? null,
+            servingSizeText: input.servingSizeText?.trim() || '1 serving',
+            servingWeightGrams:
+              typeof input.servingWeightGrams === 'number' && input.servingWeightGrams > 0
+                ? input.servingWeightGrams
+                : 100,
+            servingsPerContainer: input.servingsPerContainer ?? null,
+            packageWeightGrams: input.packageWeightGrams ?? null,
+            calories: Math.round(safeNum(input.calories)),
+            proteinG: round1(safeNum(input.proteinG)),
+            carbsG: round1(safeNum(input.carbsG)),
+            fatG: round1(safeNum(input.fatG)),
+            fiberG: round1(safeNum(input.fiberG)),
+            sugarG: round1(safeNum(input.sugarG)),
+            addedSugarG: round1(safeNum(input.addedSugarG)),
+            saturatedFatG: round1(safeNum(input.saturatedFatG)),
+            sodiumMg: Math.round(safeNum(input.sodiumMg)),
+            cholesterolMg: Math.round(safeNum(input.cholesterolMg)),
+            micronutrients: {},
+            ingredientsText: input.ingredientsText ?? null,
+            ingredientFlags: analysis.flags,
+            novaGroup: analysis.estimatedNovaGroup,
+            allergens: input.allergens ?? [],
+            aiResearchNotes: input.aiResearchNotes ?? null,
+            verified: input.verified ?? true,
+            updatedAt: now,
+          })
+          .onConflictDoUpdate({
+            target: products.externalId,
+            set: {
+              name: cleanName,
+              brand: cleanBrand,
+              productKind,
+              canonicalKey: canonicalKey || null,
+              imageUrl: input.imageUrl ?? null,
+              servingSizeText: input.servingSizeText?.trim() || '1 serving',
+              servingWeightGrams:
+                typeof input.servingWeightGrams === 'number' && input.servingWeightGrams > 0
+                  ? input.servingWeightGrams
+                  : 100,
+              calories: Math.round(safeNum(input.calories)),
+              proteinG: round1(safeNum(input.proteinG)),
+              carbsG: round1(safeNum(input.carbsG)),
+              fatG: round1(safeNum(input.fatG)),
+              fiberG: round1(safeNum(input.fiberG)),
+              sugarG: round1(safeNum(input.sugarG)),
+              addedSugarG: round1(safeNum(input.addedSugarG)),
+              saturatedFatG: round1(safeNum(input.saturatedFatG)),
+              sodiumMg: Math.round(safeNum(input.sodiumMg)),
+              cholesterolMg: Math.round(safeNum(input.cholesterolMg)),
+              ingredientsText: input.ingredientsText ?? null,
+              ingredientFlags: analysis.flags,
+              novaGroup: analysis.estimatedNovaGroup,
+              allergens: input.allergens ?? [],
+              aiResearchNotes: input.aiResearchNotes ?? null,
+              verified: input.verified ?? true,
+              updatedAt: now,
+            },
+          })
+          .returning()
+        row = ins
+      }
+
+      if (!row) throw new Error('Failed to save atomic Product Card')
+
+      if (input.storeListing) {
+        const normSlug = input.storeListing.chainSlug.trim().toLowerCase()
+        const listingStoreId = isUuid(input.storeListing.storeId) ? input.storeListing.storeId : null
+        if (listingStoreId) {
+          await db
+            .insert(productStoreListings)
+            .values({
+              productId: row.id,
+              storeId: listingStoreId,
+              chainSlug: normSlug,
+              storeProductId: input.storeListing.storeProductId ?? null,
+              productUrl: input.storeListing.productUrl ?? null,
+              priceCents: input.storeListing.priceCents ?? null,
+              salePriceCents: input.storeListing.salePriceCents ?? null,
+              aisleHint: input.storeListing.aisleHint ?? null,
+              lastCheckedAt: now,
+            })
+            .onConflictDoUpdate({
+              target: [productStoreListings.productId, productStoreListings.storeId],
+              targetWhere: sql`${productStoreListings.storeId} IS NOT NULL`,
+              set: {
+                chainSlug: normSlug,
+                storeProductId: input.storeListing.storeProductId ?? null,
+                productUrl: input.storeListing.productUrl ?? null,
+                priceCents: input.storeListing.priceCents ?? null,
+                salePriceCents: input.storeListing.salePriceCents ?? null,
+                aisleHint: input.storeListing.aisleHint ?? null,
+                lastCheckedAt: now,
+              },
+            })
+        } else {
+          await db
+            .insert(productStoreListings)
+            .values({
+              productId: row.id,
+              storeId: null,
+              chainSlug: normSlug,
+              storeProductId: input.storeListing.storeProductId ?? null,
+              productUrl: input.storeListing.productUrl ?? null,
+              priceCents: input.storeListing.priceCents ?? null,
+              salePriceCents: input.storeListing.salePriceCents ?? null,
+              aisleHint: input.storeListing.aisleHint ?? null,
+              lastCheckedAt: now,
+            })
+            .onConflictDoUpdate({
+              target: [productStoreListings.productId, productStoreListings.chainSlug],
+              targetWhere: sql`${productStoreListings.storeId} IS NULL`,
+              set: {
+                storeProductId: input.storeListing.storeProductId ?? null,
+                productUrl: input.storeListing.productUrl ?? null,
+                priceCents: input.storeListing.priceCents ?? null,
+                salePriceCents: input.storeListing.salePriceCents ?? null,
+                aisleHint: input.storeListing.aisleHint ?? null,
+                lastCheckedAt: now,
+              },
+            })
+        }
+      }
+
+      const rec: StoredProductRecord = {
+        ...row,
+        micronutrients: row.micronutrients ?? {},
+        ingredientFlags: row.ingredientFlags ?? [],
+        allergens: row.allergens ?? [],
+        listings: input.storeListing ? [input.storeListing] : [],
+      }
+      dbRuntime.memory.products.set(rec.id, rec)
+      return rec
+    },
+    () => {
+      const existing = [...dbRuntime.memory.products.values()].find((p) => {
+        if ((p.status ?? 'active') !== 'active') return false
+        if (cleanUpc && p.upc === cleanUpc) return true
+        if (externalId && p.externalId === externalId) return true
+        if (
+          canonicalKey &&
+          p.canonicalKey === canonicalKey &&
+          (p.brand ?? '').toLowerCase() === (cleanBrand ?? '').toLowerCase()
+        ) {
+          return true
+        }
+        return false
+      })
+      if (existing) {
+        const updated: StoredProductRecord = {
+          ...existing,
+          imageUrl: input.imageUrl ?? existing.imageUrl,
+          aiResearchNotes: input.aiResearchNotes ?? existing.aiResearchNotes,
+        }
+        dbRuntime.memory.products.set(updated.id, updated)
+        return updated
+      }
+      const id = randomUUID()
+      const rec: StoredProductRecord = {
+        id,
+        externalId,
+        source: input.source,
+        householdId: hhId,
+        productKind,
+        status: 'active',
+        quarantineReason: null,
+        canonicalKey: canonicalKey || null,
+        name: cleanName,
+        brand: cleanBrand,
+        category: input.category?.trim() || null,
+        upc: cleanUpc,
+        imageUrl: input.imageUrl ?? null,
+        servingSizeText: input.servingSizeText?.trim() || '1 serving',
+        servingWeightGrams:
+          typeof input.servingWeightGrams === 'number' && input.servingWeightGrams > 0
+            ? input.servingWeightGrams
+            : 100,
+        servingsPerContainer: input.servingsPerContainer ?? null,
+        packageWeightGrams: input.packageWeightGrams ?? null,
+        calories: Math.round(safeNum(input.calories)),
+        proteinG: round1(safeNum(input.proteinG)),
+        carbsG: round1(safeNum(input.carbsG)),
+        fatG: round1(safeNum(input.fatG)),
+        fiberG: round1(safeNum(input.fiberG)),
+        sugarG: round1(safeNum(input.sugarG)),
+        addedSugarG: round1(safeNum(input.addedSugarG)),
+        saturatedFatG: round1(safeNum(input.saturatedFatG)),
+        sodiumMg: Math.round(safeNum(input.sodiumMg)),
+        cholesterolMg: Math.round(safeNum(input.cholesterolMg)),
+        micronutrients: {},
+        ingredientsText: input.ingredientsText ?? null,
+        ingredientFlags: analysis.flags,
+        novaGroup: analysis.estimatedNovaGroup,
+        allergens: input.allergens ?? [],
+        aiResearchNotes: input.aiResearchNotes ?? null,
+        verified: input.verified ?? true,
+        listings: input.storeListing ? [input.storeListing] : [],
+      }
+      dbRuntime.memory.products.set(id, rec)
+      return rec
+    },
+  )
+
+  if (dbRuntime.meili && (saved.status ?? 'active') === 'active') {
+    void dbRuntime.meili
+      .index(MEILI_INDEXES.products)
+      .addDocuments(
+        [
+          {
+            id: saved.id,
+            externalId: saved.externalId,
+            source: saved.source,
+            householdId: saved.householdId,
+            productKind: saved.productKind ?? 'packaged_sku',
+            canonicalKey: saved.canonicalKey ?? null,
+            name: saved.name,
+            brand: saved.brand,
+            category: saved.category,
+            upc: saved.upc,
+            imageUrl: saved.imageUrl,
+            ingredientsText: saved.ingredientsText,
+            servingSizeText: saved.servingSizeText,
+            calories: saved.calories,
+            proteinG: saved.proteinG,
+            carbsG: saved.carbsG,
+            fatG: saved.fatG,
+            fiberG: saved.fiberG,
+            addedSugarG: saved.addedSugarG,
+            sodiumMg: saved.sodiumMg,
+            novaGroup: saved.novaGroup,
+            ingredientFlags: saved.ingredientFlags,
+            allergens: saved.allergens,
+            stores: input.storeListing ? [input.storeListing.chainSlug.trim().toLowerCase()] : [],
+            verified: saved.verified,
+          },
+        ],
+        { primaryKey: 'id' },
+      )
+      .catch(() => {})
+  }
+
+  return saved
+}
+
+/* ============================================================================
+ * Stage D — Idempotent Transactional Split & Rollup Persistence
+ * ============================================================================ */
+
+type DbQueryExecutor = Pick<MealPlanDb, 'select'>
+
+async function filterActiveProductId(
+  tx: DbQueryExecutor,
+  productId: string | null | undefined,
+): Promise<string | null> {
+  if (!isUuid(productId)) return null
+  const [p] = await tx
+    .select({ id: products.id, status: products.status })
+    .from(products)
+    .where(eq(products.id, productId))
+    .limit(1)
+  return p && p.status === 'active' ? p.id : null
+}
+
+function normalizeItemValues(
+  foodLogId: string,
+  c: SolidifiedComponentInput,
+  sortOrder: number,
+  activeProductId: string | null,
+  now: Date,
+): StoredFoodLogItemRecord {
+  return {
+    id: isUuid(c.id) ? c.id : randomUUID(),
+    foodLogId,
+    sortOrder,
+    productId: activeProductId,
+    recipeIngredientId: isUuid(c.recipeIngredientId) ? c.recipeIngredientId : null,
+    name: c.name.trim() || 'Item',
+    canonicalKey: c.canonicalKey?.trim().toLowerCase() || normalizeCanonicalIngredientKey(c.name) || null,
+    rawText: c.rawText ?? null,
+    quantity: c.quantity > 0 && Number.isFinite(c.quantity) ? round2(c.quantity) : 1,
+    unit: c.unit ?? 'serving',
+    servings: c.servings > 0 && Number.isFinite(c.servings) ? round2(c.servings) : 1,
+    grams: typeof c.grams === 'number' && Number.isFinite(c.grams) && c.grams > 0 ? round1(c.grams) : null,
+    calories: Math.round(safeNum(c.calories)),
+    proteinG: round1(safeNum(c.proteinG)),
+    carbsG: round1(safeNum(c.carbsG)),
+    fatG: round1(safeNum(c.fatG)),
+    fiberG: round1(safeNum(c.fiberG)),
+    sugarG: round1(safeNum(c.sugarG)),
+    addedSugarG: round1(safeNum(c.addedSugarG)),
+    saturatedFatG: round1(safeNum(c.saturatedFatG)),
+    sodiumMg: Math.round(safeNum(c.sodiumMg)),
+    cholesterolMg: Math.round(safeNum(c.cholesterolMg)),
+    enrichmentStatus: c.enrichmentStatus,
+    matchConfidence: c.matchConfidence,
+    isAmbiguous: Boolean(c.isAmbiguous),
+    ambiguityReason: c.ambiguityReason ?? null,
+    clarifyingQuestion: c.clarifyingQuestion ?? null,
+    candidateProductIds: Array.isArray(c.candidateProductIds) ? c.candidateProductIds : [],
+    officialLabelMacrosJson: c.officialLabelMacrosJson ?? null,
+    userLocksJson: c.userLocksJson ?? {},
+    notes: c.notes ?? null,
+    createdAt: now,
+    updatedAt: now,
+  }
+}
+
+function isUserConfirmedSibling(row: StoredFoodLogRecord): boolean {
+  return row.enrichmentStatus === 'verified'
+}
+
+/**
+ * Atomically updates primary food log `L1` (`captureGroupId = L1.id`, `captureGroupIndex = 0`),
+ * replaces unlocked `food_log_items`, and idempotently upserts split siblings `1..N` by
+ * `(capture_group_id, capture_group_index)` inside a single `FOR UPDATE` Postgres transaction
+ * (with full in-memory mirror parity for offline tests).
+ */
+export async function persistSolidifiedMealLog(params: {
+  dbRuntime: AgentDbRuntime
+  primaryLogId: string
+  entries: SolidifiedEntryInput[]
+  forceReset?: boolean
+  preserveSiblings?: boolean
+}): Promise<PersistSolidifiedMealResult | null> {
+  const { dbRuntime, primaryLogId, entries, forceReset = false, preserveSiblings = false } = params
+  if (entries.length === 0) return null
+  const primaryEntry = entries[0]!
+  const siblingEntries = preserveSiblings ? [] : entries.slice(1)
+  const now = new Date()
+
+  const result = await dbRuntime.runSafe<PersistSolidifiedMealResult | null>(
+    async (db) => {
+      if (!isUuid(primaryLogId)) return null
+      return await db.transaction(async (tx) => {
+        // Acquire row lock on primary log L1
+        const [existingL1] = await tx
+          .select()
+          .from(foodLogs)
+          .where(eq(foodLogs.id, primaryLogId))
+          .for('update')
+          .limit(1)
+
+        if (!existingL1) return null
+
+        const captureGroupId = existingL1.captureGroupId ?? existingL1.id
+        const existingParentLocks = existingL1.userLocksJson ?? {}
+        const mergedParentLocks = mergeLocks(existingParentLocks, primaryEntry.userLocksJson, forceReset)
+
+        const isComposedPrimary =
+          (primaryEntry.entryKind === 'meal' || primaryEntry.entryKind === 'recipe') &&
+          (primaryEntry.components?.length ?? 0) > 0
+
+        let savedPrimaryItems: StoredFoodLogItemRecord[] = []
+        let primaryMacros: {
+          calories: number
+          proteinG: number
+          carbsG: number
+          fatG: number
+          fiberG: number
+          sugarG: number
+          addedSugarG: number
+          saturatedFatG: number
+          sodiumMg: number
+          cholesterolMg: number
+          grams: number | null
+        }
+        let computedMacrosJson: StoredFoodLogRecord['computedMacrosJson'] = null
+        let officialLabelMacrosJson: OfficialLabelNotice | null =
+          primaryEntry.officialLabelMacrosJson ?? null
+        let hasAmbiguousItems = Boolean(primaryEntry.hasAmbiguousItems)
+        let primaryProductId: string | null = null
+
+        if (isComposedPrimary) {
+          // Load existing items to preserve locked items when !forceReset
+          const existingItems = await tx
+            .select()
+            .from(foodLogItems)
+            .where(eq(foodLogItems.foodLogId, existingL1.id))
+            .orderBy(asc(foodLogItems.sortOrder))
+
+          const lockedExistingByKey = new Map<string, typeof foodLogItems.$inferSelect>()
+          if (!forceReset) {
+            for (const item of existingItems) {
+              if (hasAnyLocks(item.userLocksJson)) {
+                const k = (item.canonicalKey || normalizeCanonicalIngredientKey(item.name)).toLowerCase()
+                if (k) lockedExistingByKey.set(k, item)
+              }
+            }
+          }
+
+          // Delete existing items (we re-insert preserved locked items + new items cleanly in exact sortOrder)
+          await tx.delete(foodLogItems).where(eq(foodLogItems.foodLogId, existingL1.id))
+
+          const toInsert: StoredFoodLogItemRecord[] = []
+          const comps = primaryEntry.components ?? []
+          for (let idx = 0; idx < comps.length; idx++) {
+            const comp = comps[idx]!
+            const activeProdId = await filterActiveProductId(tx, comp.productId)
+            const key = (comp.canonicalKey || normalizeCanonicalIngredientKey(comp.name)).toLowerCase()
+            const prevLocked = !forceReset && key ? lockedExistingByKey.get(key) : undefined
+            const itemLocks = mergeLocks(prevLocked?.userLocksJson, comp.userLocksJson, forceReset)
+
+            // Re-reconcile if existing locks were present so locked values are NEVER overwritten
+            let normalized = normalizeItemValues(existingL1.id, { ...comp, userLocksJson: itemLocks }, idx, activeProdId, now)
+            if (hasAnyLocks(itemLocks)) {
+              const reconciled = reconcileComponentMacros(
+                {
+                  calories: normalized.calories,
+                  proteinG: normalized.proteinG,
+                  carbsG: normalized.carbsG,
+                  fatG: normalized.fatG,
+                  fiberG: normalized.fiberG,
+                  sugarG: normalized.sugarG,
+                  addedSugarG: normalized.addedSugarG,
+                  saturatedFatG: normalized.saturatedFatG,
+                  sodiumMg: normalized.sodiumMg,
+                  cholesterolMg: normalized.cholesterolMg,
+                },
+                itemLocks,
+                {
+                  quantity: normalized.quantity,
+                  productId: normalized.productId,
+                  productName: normalized.name,
+                },
+              )
+              normalized = {
+                ...normalized,
+                ...reconciled.effectiveMacros,
+                userLocksJson: reconciled.userLocks,
+                officialLabelMacrosJson:
+                  comp.officialLabelMacrosJson ?? reconciled.officialLabelNotice ?? normalized.officialLabelMacrosJson,
+              }
+            }
+            toInsert.push(normalized)
+          }
+
+          if (toInsert.length > 0) {
+            const inserted = await tx
+              .insert(foodLogItems)
+              .values(
+                toInsert.map((item) => ({
+                  id: item.id,
+                  foodLogId: item.foodLogId,
+                  sortOrder: item.sortOrder,
+                  productId: item.productId,
+                  recipeIngredientId: item.recipeIngredientId,
+                  name: item.name,
+                  canonicalKey: item.canonicalKey,
+                  rawText: item.rawText,
+                  quantity: item.quantity,
+                  unit: item.unit,
+                  servings: item.servings,
+                  grams: item.grams,
+                  calories: item.calories,
+                  proteinG: item.proteinG,
+                  carbsG: item.carbsG,
+                  fatG: item.fatG,
+                  fiberG: item.fiberG,
+                  sugarG: item.sugarG,
+                  addedSugarG: item.addedSugarG,
+                  saturatedFatG: item.saturatedFatG,
+                  sodiumMg: item.sodiumMg,
+                  cholesterolMg: item.cholesterolMg,
+                  enrichmentStatus: item.enrichmentStatus,
+                  matchConfidence: item.matchConfidence,
+                  isAmbiguous: item.isAmbiguous,
+                  ambiguityReason: item.ambiguityReason,
+                  clarifyingQuestion: item.clarifyingQuestion,
+                  candidateProductIds: item.candidateProductIds,
+                  officialLabelMacrosJson: item.officialLabelMacrosJson,
+                  userLocksJson: item.userLocksJson,
+                  notes: item.notes,
+                  createdAt: now,
+                  updatedAt: now,
+                })),
+              )
+              .returning()
+            savedPrimaryItems = inserted
+          }
+
+          const rollup = recomputeFoodLogRollup(
+            { servings: primaryEntry.servings, userLocksJson: mergedParentLocks },
+            savedPrimaryItems,
+          )
+          primaryMacros = rollup.effectiveMacros
+          computedMacrosJson = rollup.computedMacros
+          hasAmbiguousItems = rollup.hasAmbiguousItems
+          primaryProductId = null
+        } else {
+          if (forceReset) {
+            await tx.delete(foodLogItems).where(eq(foodLogItems.foodLogId, existingL1.id))
+          }
+          primaryProductId = await filterActiveProductId(tx, primaryEntry.productId)
+          const reconciled = reconcileComponentMacros(
+            {
+              calories: primaryEntry.calories,
+              proteinG: primaryEntry.proteinG,
+              carbsG: primaryEntry.carbsG,
+              fatG: primaryEntry.fatG,
+              fiberG: primaryEntry.fiberG ?? 0,
+              sugarG: primaryEntry.sugarG ?? 0,
+              addedSugarG: primaryEntry.addedSugarG ?? 0,
+              saturatedFatG: primaryEntry.saturatedFatG ?? 0,
+              sodiumMg: primaryEntry.sodiumMg ?? 0,
+              cholesterolMg: primaryEntry.cholesterolMg ?? 0,
+            },
+            mergedParentLocks,
+            {
+              quantity: primaryEntry.servings,
+              productId: primaryProductId,
+              productName: primaryEntry.title,
+            },
+          )
+          primaryMacros = {
+            ...reconciled.effectiveMacros,
+            grams:
+              typeof primaryEntry.grams === 'number' && Number.isFinite(primaryEntry.grams) && primaryEntry.grams > 0
+                ? round1(primaryEntry.grams)
+                : existingL1.grams,
+          }
+          officialLabelMacrosJson =
+            primaryEntry.officialLabelMacrosJson ?? reconciled.officialLabelNotice ?? null
+        }
+
+        const [updatedL1] = await tx
+          .update(foodLogs)
+          .set({
+            captureGroupId,
+            captureGroupIndex: 0,
+            entryKind: primaryEntry.entryKind,
+            mealSlot: primaryEntry.mealSlot ?? existingL1.mealSlot,
+            productId: primaryProductId,
+            recipeId: isUuid(primaryEntry.recipeId) ? primaryEntry.recipeId : existingL1.recipeId,
+            recipeRevisionUsed: primaryEntry.recipeRevisionUsed ?? existingL1.recipeRevisionUsed,
+            title: primaryEntry.title.trim() || existingL1.title,
+            servings: primaryEntry.servings > 0 ? round2(primaryEntry.servings) : existingL1.servings,
+            grams: primaryMacros.grams,
+            calories: primaryMacros.calories,
+            proteinG: primaryMacros.proteinG,
+            carbsG: primaryMacros.carbsG,
+            fatG: primaryMacros.fatG,
+            fiberG: primaryMacros.fiberG,
+            sugarG: primaryMacros.sugarG,
+            addedSugarG: primaryMacros.addedSugarG,
+            saturatedFatG: primaryMacros.saturatedFatG,
+            sodiumMg: primaryMacros.sodiumMg,
+            cholesterolMg: primaryMacros.cholesterolMg,
+            enrichmentStatus: primaryEntry.enrichmentStatus,
+            enrichmentNotes: primaryEntry.enrichmentNotes ?? existingL1.enrichmentNotes,
+            userLocksJson: mergedParentLocks,
+            computedMacrosJson,
+            officialLabelMacrosJson,
+            hasAmbiguousItems,
+            updatedAt: now,
+          })
+          .where(eq(foodLogs.id, existingL1.id))
+          .returning()
+
+        const savedSiblings: StoredFoodLogRecord[] = []
+
+        if (!preserveSiblings) {
+          const existingSiblings = await tx
+            .select()
+            .from(foodLogs)
+            .where(
+              and(
+                eq(foodLogs.captureGroupId, captureGroupId),
+                sql`${foodLogs.captureGroupIndex} IS NOT NULL AND ${foodLogs.captureGroupIndex} > 0`,
+              ),
+            )
+            .orderBy(asc(foodLogs.captureGroupIndex))
+
+          const existingByIndex = new Map<number, typeof foodLogs.$inferSelect>()
+          for (const sib of existingSiblings) {
+            if (typeof sib.captureGroupIndex === 'number') {
+              existingByIndex.set(sib.captureGroupIndex, sib)
+            }
+          }
+
+          // Upsert siblings 1..N idempotently by (capture_group_id, capture_group_index)
+          for (let i = 0; i < siblingEntries.length; i++) {
+            const groupIndex = i + 1
+            const sibInput = siblingEntries[i]!
+            const prevSib = existingByIndex.get(groupIndex)
+
+            if (prevSib && !forceReset && isUserConfirmedSibling({ ...prevSib, calibrationJson: prevSib.calibrationJson ?? null })) {
+              // Never overwrite an already-confirmed sibling row on retry/re-research
+              savedSiblings.push({ ...prevSib, calibrationJson: prevSib.calibrationJson ?? null })
+              continue
+            }
+
+            const sibLocks = mergeLocks(prevSib?.userLocksJson, sibInput.userLocksJson, forceReset)
+            const sibProductId = await filterActiveProductId(tx, sibInput.productId)
+            const sibReconciled = reconcileComponentMacros(
+              {
+                calories: sibInput.calories,
+                proteinG: sibInput.proteinG,
+                carbsG: sibInput.carbsG,
+                fatG: sibInput.fatG,
+                fiberG: sibInput.fiberG ?? 0,
+                sugarG: sibInput.sugarG ?? 0,
+                addedSugarG: sibInput.addedSugarG ?? 0,
+                saturatedFatG: sibInput.saturatedFatG ?? 0,
+                sodiumMg: sibInput.sodiumMg ?? 0,
+                cholesterolMg: sibInput.cholesterolMg ?? 0,
+              },
+              sibLocks,
+              {
+                quantity: sibInput.servings,
+                productId: sibProductId,
+                productName: sibInput.title,
+              },
+            )
+            const sibOfficialNotice =
+              sibInput.officialLabelMacrosJson ?? sibReconciled.officialLabelNotice ?? null
+            const sibGrams =
+              typeof sibInput.grams === 'number' && Number.isFinite(sibInput.grams) && sibInput.grams > 0
+                ? round1(sibInput.grams)
+                : null
+
+            const [upsertedSib] = await tx
+              .insert(foodLogs)
+              .values({
+                householdId: existingL1.householdId,
+                memberId: existingL1.memberId,
+                logDate: existingL1.logDate,
+                mealSlot: sibInput.mealSlot ?? existingL1.mealSlot,
+                productId: sibProductId,
+                recipeId: isUuid(sibInput.recipeId) ? sibInput.recipeId : null,
+                captureGroupId,
+                captureGroupIndex: groupIndex,
+                entryKind: sibInput.entryKind,
+                title: sibInput.title.trim() || 'Item',
+                rawInputText: existingL1.rawInputText,
+                photoUrl: existingL1.photoUrl,
+                captureMethod: existingL1.captureMethod,
+                enrichmentStatus: sibInput.enrichmentStatus,
+                enrichmentNotes: sibInput.enrichmentNotes ?? null,
+                servings: sibInput.servings > 0 ? round2(sibInput.servings) : 1,
+                grams: sibGrams,
+                calories: sibReconciled.effectiveMacros.calories,
+                proteinG: sibReconciled.effectiveMacros.proteinG,
+                carbsG: sibReconciled.effectiveMacros.carbsG,
+                fatG: sibReconciled.effectiveMacros.fatG,
+                fiberG: sibReconciled.effectiveMacros.fiberG,
+                sugarG: sibReconciled.effectiveMacros.sugarG,
+                addedSugarG: sibReconciled.effectiveMacros.addedSugarG,
+                saturatedFatG: sibReconciled.effectiveMacros.saturatedFatG,
+                sodiumMg: sibReconciled.effectiveMacros.sodiumMg,
+                cholesterolMg: sibReconciled.effectiveMacros.cholesterolMg,
+                userLocksJson: sibReconciled.userLocks,
+                officialLabelMacrosJson: sibOfficialNotice,
+                hasAmbiguousItems: Boolean(sibInput.hasAmbiguousItems),
+                loggedAt: existingL1.loggedAt,
+                updatedAt: now,
+              })
+              .onConflictDoUpdate({
+                target: [foodLogs.captureGroupId, foodLogs.captureGroupIndex],
+                targetWhere: sql`${foodLogs.captureGroupId} IS NOT NULL AND ${foodLogs.captureGroupIndex} IS NOT NULL`,
+                set: {
+                  mealSlot: sibInput.mealSlot ?? existingL1.mealSlot,
+                  productId: sibProductId,
+                  entryKind: sibInput.entryKind,
+                  title: sibInput.title.trim() || 'Item',
+                  enrichmentStatus: sibInput.enrichmentStatus,
+                  enrichmentNotes: sibInput.enrichmentNotes ?? null,
+                  servings: sibInput.servings > 0 ? round2(sibInput.servings) : 1,
+                  grams: sibGrams,
+                  calories: sibReconciled.effectiveMacros.calories,
+                  proteinG: sibReconciled.effectiveMacros.proteinG,
+                  carbsG: sibReconciled.effectiveMacros.carbsG,
+                  fatG: sibReconciled.effectiveMacros.fatG,
+                  fiberG: sibReconciled.effectiveMacros.fiberG,
+                  sugarG: sibReconciled.effectiveMacros.sugarG,
+                  addedSugarG: sibReconciled.effectiveMacros.addedSugarG,
+                  saturatedFatG: sibReconciled.effectiveMacros.saturatedFatG,
+                  sodiumMg: sibReconciled.effectiveMacros.sodiumMg,
+                  cholesterolMg: sibReconciled.effectiveMacros.cholesterolMg,
+                  userLocksJson: sibReconciled.userLocks,
+                  officialLabelMacrosJson: sibOfficialNotice,
+                  hasAmbiguousItems: Boolean(sibInput.hasAmbiguousItems),
+                  updatedAt: now,
+                },
+              })
+              .returning()
+
+            if (upsertedSib) {
+              savedSiblings.push({ ...upsertedSib, calibrationJson: upsertedSib.calibrationJson ?? null })
+            }
+          }
+
+          // Delete unconfirmed surplus siblings when split count shrinks
+          const maxKeepIndex = siblingEntries.length
+          for (const sib of existingSiblings) {
+            const idx = sib.captureGroupIndex ?? 0
+            if (idx > maxKeepIndex && (forceReset || sib.enrichmentStatus !== 'verified')) {
+              await tx.delete(foodLogs).where(eq(foodLogs.id, sib.id))
+            }
+          }
+        }
+
+        const primaryRecord: StoredFoodLogRecord = {
+          ...updatedL1!,
+          calibrationJson: updatedL1!.calibrationJson ?? null,
+        }
+        return {
+          primaryLog: primaryRecord,
+          primaryItems: savedPrimaryItems,
+          siblingLogs: savedSiblings,
+        }
+      })
+    },
+    () => {
+      // In-memory parity for offline unit tests (disableDb: true)
+      const existingL1 = dbRuntime.memory.foodLogs.get(primaryLogId)
+      if (!existingL1) return null
+
+      const captureGroupId = existingL1.captureGroupId ?? existingL1.id
+      const mergedParentLocks = mergeLocks(existingL1.userLocksJson, primaryEntry.userLocksJson, forceReset)
+      const isComposedPrimary =
+        (primaryEntry.entryKind === 'meal' || primaryEntry.entryKind === 'recipe') &&
+        (primaryEntry.components?.length ?? 0) > 0
+
+      let savedPrimaryItems: StoredFoodLogItemRecord[] = []
+      let primaryMacros: {
+        calories: number
+        proteinG: number
+        carbsG: number
+        fatG: number
+        fiberG: number
+        sugarG: number
+        addedSugarG: number
+        saturatedFatG: number
+        sodiumMg: number
+        cholesterolMg: number
+        grams: number | null
+      }
+      let computedMacrosJson: StoredFoodLogRecord['computedMacrosJson'] = null
+      let officialLabelMacrosJson: OfficialLabelNotice | null =
+        primaryEntry.officialLabelMacrosJson ?? null
+      let hasAmbiguousItems = Boolean(primaryEntry.hasAmbiguousItems)
+      let primaryProductId: string | null = null
+
+      const resolveMemActiveProduct = (pid: string | null | undefined): string | null => {
+        if (!pid) return null
+        const p = dbRuntime.memory.products.get(pid)
+        return p && (p.status ?? 'active') === 'active' ? p.id : null
+      }
+
+      if (isComposedPrimary) {
+        const existingItems = dbRuntime.memory.foodLogItems.get(existingL1.id) ?? []
+        const lockedByKey = new Map<string, StoredFoodLogItemRecord>()
+        if (!forceReset) {
+          for (const item of existingItems) {
+            if (hasAnyLocks(item.userLocksJson)) {
+              const k = (item.canonicalKey || normalizeCanonicalIngredientKey(item.name)).toLowerCase()
+              if (k) lockedByKey.set(k, item)
+            }
+          }
+        }
+
+        const comps = primaryEntry.components ?? []
+        savedPrimaryItems = comps.map((comp, idx) => {
+          const activePid = resolveMemActiveProduct(comp.productId)
+          const k = (comp.canonicalKey || normalizeCanonicalIngredientKey(comp.name)).toLowerCase()
+          const prevLocked = !forceReset && k ? lockedByKey.get(k) : undefined
+          const itemLocks = mergeLocks(prevLocked?.userLocksJson, comp.userLocksJson, forceReset)
+          let normalized = normalizeItemValues(existingL1.id, { ...comp, userLocksJson: itemLocks }, idx, activePid, now)
+          if (hasAnyLocks(itemLocks)) {
+            const reconciled = reconcileComponentMacros(
+              {
+                calories: normalized.calories,
+                proteinG: normalized.proteinG,
+                carbsG: normalized.carbsG,
+                fatG: normalized.fatG,
+                fiberG: normalized.fiberG,
+                sugarG: normalized.sugarG,
+                addedSugarG: normalized.addedSugarG,
+                saturatedFatG: normalized.saturatedFatG,
+                sodiumMg: normalized.sodiumMg,
+                cholesterolMg: normalized.cholesterolMg,
+              },
+              itemLocks,
+              {
+                quantity: normalized.quantity,
+                productId: normalized.productId,
+                productName: normalized.name,
+              },
+            )
+            normalized = {
+              ...normalized,
+              ...reconciled.effectiveMacros,
+              userLocksJson: reconciled.userLocks,
+              officialLabelMacrosJson:
+                comp.officialLabelMacrosJson ?? reconciled.officialLabelNotice ?? normalized.officialLabelMacrosJson,
+            }
+          }
+          return normalized
+        })
+        dbRuntime.memory.foodLogItems.set(existingL1.id, savedPrimaryItems)
+
+        const rollup = recomputeFoodLogRollup(
+          { servings: primaryEntry.servings, userLocksJson: mergedParentLocks },
+          savedPrimaryItems,
+        )
+        primaryMacros = rollup.effectiveMacros
+        computedMacrosJson = rollup.computedMacros
+        hasAmbiguousItems = rollup.hasAmbiguousItems
+        primaryProductId = null
+      } else {
+        if (forceReset) dbRuntime.memory.foodLogItems.delete(existingL1.id)
+        primaryProductId = resolveMemActiveProduct(primaryEntry.productId)
+        const reconciled = reconcileComponentMacros(
+          {
+            calories: primaryEntry.calories,
+            proteinG: primaryEntry.proteinG,
+            carbsG: primaryEntry.carbsG,
+            fatG: primaryEntry.fatG,
+            fiberG: primaryEntry.fiberG ?? 0,
+            sugarG: primaryEntry.sugarG ?? 0,
+            addedSugarG: primaryEntry.addedSugarG ?? 0,
+            saturatedFatG: primaryEntry.saturatedFatG ?? 0,
+            sodiumMg: primaryEntry.sodiumMg ?? 0,
+            cholesterolMg: primaryEntry.cholesterolMg ?? 0,
+          },
+          mergedParentLocks,
+          {
+            quantity: primaryEntry.servings,
+            productId: primaryProductId,
+            productName: primaryEntry.title,
+          },
+        )
+        primaryMacros = {
+          ...reconciled.effectiveMacros,
+          grams:
+            typeof primaryEntry.grams === 'number' && Number.isFinite(primaryEntry.grams) && primaryEntry.grams > 0
+              ? round1(primaryEntry.grams)
+              : existingL1.grams,
+        }
+        officialLabelMacrosJson =
+          primaryEntry.officialLabelMacrosJson ?? reconciled.officialLabelNotice ?? null
+      }
+
+      const primaryLog: StoredFoodLogRecord = {
+        ...existingL1,
+        captureGroupId,
+        captureGroupIndex: 0,
+        entryKind: primaryEntry.entryKind,
+        mealSlot: primaryEntry.mealSlot ?? existingL1.mealSlot,
+        productId: primaryProductId,
+        recipeId: primaryEntry.recipeId ?? existingL1.recipeId,
+        recipeRevisionUsed: primaryEntry.recipeRevisionUsed ?? existingL1.recipeRevisionUsed,
+        title: primaryEntry.title.trim() || existingL1.title,
+        servings: primaryEntry.servings > 0 ? round2(primaryEntry.servings) : existingL1.servings,
+        grams: primaryMacros.grams,
+        calories: primaryMacros.calories,
+        proteinG: primaryMacros.proteinG,
+        carbsG: primaryMacros.carbsG,
+        fatG: primaryMacros.fatG,
+        fiberG: primaryMacros.fiberG,
+        sugarG: primaryMacros.sugarG,
+        addedSugarG: primaryMacros.addedSugarG,
+        saturatedFatG: primaryMacros.saturatedFatG,
+        sodiumMg: primaryMacros.sodiumMg,
+        cholesterolMg: primaryMacros.cholesterolMg,
+        enrichmentStatus: primaryEntry.enrichmentStatus,
+        enrichmentNotes: primaryEntry.enrichmentNotes ?? existingL1.enrichmentNotes,
+        userLocksJson: mergedParentLocks,
+        computedMacrosJson,
+        officialLabelMacrosJson,
+        hasAmbiguousItems,
+        updatedAt: now,
+      }
+      dbRuntime.memory.foodLogs.set(primaryLog.id, primaryLog)
+
+      const savedSiblings: StoredFoodLogRecord[] = []
+      if (!preserveSiblings) {
+        const existingSiblings = [...dbRuntime.memory.foodLogs.values()].filter(
+          (l) => l.captureGroupId === captureGroupId && typeof l.captureGroupIndex === 'number' && l.captureGroupIndex > 0,
+        )
+        const existingByIndex = new Map<number, StoredFoodLogRecord>(
+          existingSiblings.map((s) => [s.captureGroupIndex!, s]),
+        )
+
+        for (let i = 0; i < siblingEntries.length; i++) {
+          const groupIndex = i + 1
+          const sibInput = siblingEntries[i]!
+          const prevSib = existingByIndex.get(groupIndex)
+
+          if (prevSib && !forceReset && isUserConfirmedSibling(prevSib)) {
+            savedSiblings.push(prevSib)
+            continue
+          }
+
+          const sibLocks = mergeLocks(prevSib?.userLocksJson, sibInput.userLocksJson, forceReset)
+          const sibProductId = resolveMemActiveProduct(sibInput.productId)
+          const sibReconciled = reconcileComponentMacros(
+            {
+              calories: sibInput.calories,
+              proteinG: sibInput.proteinG,
+              carbsG: sibInput.carbsG,
+              fatG: sibInput.fatG,
+              fiberG: sibInput.fiberG ?? 0,
+              sugarG: sibInput.sugarG ?? 0,
+              addedSugarG: sibInput.addedSugarG ?? 0,
+              saturatedFatG: sibInput.saturatedFatG ?? 0,
+              sodiumMg: sibInput.sodiumMg ?? 0,
+              cholesterolMg: sibInput.cholesterolMg ?? 0,
+            },
+            sibLocks,
+            {
+              quantity: sibInput.servings,
+              productId: sibProductId,
+              productName: sibInput.title,
+            },
+          )
+          const sibRecord: StoredFoodLogRecord = {
+            id: prevSib?.id ?? randomUUID(),
+            householdId: existingL1.householdId,
+            memberId: existingL1.memberId,
+            logDate: existingL1.logDate,
+            mealSlot: sibInput.mealSlot ?? existingL1.mealSlot,
+            productId: sibProductId,
+            recipeId: sibInput.recipeId ?? null,
+            captureGroupId,
+            captureGroupIndex: groupIndex,
+            entryKind: sibInput.entryKind,
+            title: sibInput.title.trim() || 'Item',
+            rawInputText: existingL1.rawInputText,
+            photoUrl: existingL1.photoUrl,
+            captureMethod: existingL1.captureMethod,
+            enrichmentStatus: sibInput.enrichmentStatus,
+            enrichmentNotes: sibInput.enrichmentNotes ?? null,
+            calibrationJson: null,
+            servings: sibInput.servings > 0 ? round2(sibInput.servings) : 1,
+            grams:
+              typeof sibInput.grams === 'number' && Number.isFinite(sibInput.grams) && sibInput.grams > 0
+                ? round1(sibInput.grams)
+                : null,
+            calories: sibReconciled.effectiveMacros.calories,
+            proteinG: sibReconciled.effectiveMacros.proteinG,
+            carbsG: sibReconciled.effectiveMacros.carbsG,
+            fatG: sibReconciled.effectiveMacros.fatG,
+            fiberG: sibReconciled.effectiveMacros.fiberG,
+            sugarG: sibReconciled.effectiveMacros.sugarG,
+            addedSugarG: sibReconciled.effectiveMacros.addedSugarG,
+            saturatedFatG: sibReconciled.effectiveMacros.saturatedFatG,
+            sodiumMg: sibReconciled.effectiveMacros.sodiumMg,
+            cholesterolMg: sibReconciled.effectiveMacros.cholesterolMg,
+            userLocksJson: sibReconciled.userLocks,
+            computedMacrosJson: null,
+            officialLabelMacrosJson:
+              sibInput.officialLabelMacrosJson ?? sibReconciled.officialLabelNotice ?? null,
+            hasAmbiguousItems: Boolean(sibInput.hasAmbiguousItems),
+            loggedAt: prevSib?.loggedAt ?? existingL1.loggedAt,
+            updatedAt: now,
+          }
+          dbRuntime.memory.foodLogs.set(sibRecord.id, sibRecord)
+          savedSiblings.push(sibRecord)
+        }
+
+        const maxKeepIndex = siblingEntries.length
+        for (const sib of existingSiblings) {
+          if ((sib.captureGroupIndex ?? 0) > maxKeepIndex && (forceReset || sib.enrichmentStatus !== 'verified')) {
+            dbRuntime.memory.foodLogs.delete(sib.id)
+          }
+        }
+      }
+
+      return {
+        primaryLog,
+        primaryItems: savedPrimaryItems,
+        siblingLogs: savedSiblings,
+      }
+    },
+    { timeoutMs: 15_000 },
+  )
+
+  if (result) {
+    dbRuntime.memory.foodLogs.set(result.primaryLog.id, result.primaryLog)
+    dbRuntime.memory.foodLogItems.set(result.primaryLog.id, result.primaryItems)
+    for (const sib of result.siblingLogs) {
+      dbRuntime.memory.foodLogs.set(sib.id, sib)
+    }
+  }
+
+  return result
+}
+
+/* ============================================================================
+ * Fast Local Matcher (<2s) for Voice Mode & log_meal_capture
+ * ============================================================================ */
+
+async function findFastLocalActiveProduct(params: {
+  dbRuntime: AgentDbRuntime
+  householdId?: string | null
+  name: string
+  canonicalKey?: string | null
+  brandHint?: string | null
+}): Promise<StoredProductRecord | null> {
+  const { dbRuntime, householdId, name, brandHint } = params
+  const key = params.canonicalKey?.trim().toLowerCase() || normalizeCanonicalIngredientKey(name)
+  const cleanName = name.trim()
+  const brandLower = brandHint?.trim().toLowerCase() || ''
+
+  const matchesBrand = (p: StoredProductRecord): boolean => {
+    if (!brandLower) return true
+    const hay = `${p.brand ?? ''} ${p.name}`.toLowerCase()
+    return brandLower
+      .split(/\s+/)
+      .filter((t) => t.length >= 2)
+      .every((t) => hay.includes(t))
+  }
+
+  return await dbRuntime.runSafe<StoredProductRecord | null>(
+    async (db) => {
+      // 1. Check household pantry + ingredient defaults if householdId is valid UUID
+      if (isUuid(householdId) && key) {
+        const [pantryHit] = await db
+          .select({ product: products })
+          .from(pantryItems)
+          .innerJoin(products, eq(pantryItems.productId, products.id))
+          .where(
+            and(
+              eq(pantryItems.householdId, householdId),
+              eq(pantryItems.canonicalKey, key),
+              eq(products.status, 'active'),
+            ),
+          )
+          .limit(3)
+        if (pantryHit?.product) {
+          const rec: StoredProductRecord = {
+            ...pantryHit.product,
+            micronutrients: pantryHit.product.micronutrients ?? {},
+            ingredientFlags: pantryHit.product.ingredientFlags ?? [],
+            allergens: pantryHit.product.allergens ?? [],
+          }
+          if (matchesBrand(rec)) return rec
+        }
+
+        const [defaultHit] = await db
+          .select({ product: products })
+          .from(householdIngredientDefaults)
+          .innerJoin(products, eq(householdIngredientDefaults.productId, products.id))
+          .where(
+            and(
+              eq(householdIngredientDefaults.householdId, householdId),
+              eq(householdIngredientDefaults.canonicalKey, key),
+              eq(products.status, 'active'),
+            ),
+          )
+          .limit(1)
+        if (defaultHit?.product) {
+          const rec: StoredProductRecord = {
+            ...defaultHit.product,
+            micronutrients: defaultHit.product.micronutrients ?? {},
+            ingredientFlags: defaultHit.product.ingredientFlags ?? [],
+            allergens: defaultHit.product.allergens ?? [],
+          }
+          if (matchesBrand(rec)) return rec
+        }
+      }
+
+      // 2. Local active catalog match (tenant-safe)
+      const tenantCond = isUuid(householdId)
+        ? or(isNull(products.householdId), eq(products.householdId, householdId))
+        : isNull(products.householdId)
+
+      const pattern = `%${brandHint ? `${brandHint} ` : ''}${cleanName}%`
+      const textCond = key
+        ? or(eq(products.canonicalKey, key), ilike(products.name, pattern), ilike(products.name, `%${cleanName}%`))
+        : ilike(products.name, pattern)
+
+      const rows = await db
+        .select()
+        .from(products)
+        .where(and(eq(products.status, 'active'), tenantCond, textCond))
+        .orderBy(desc(products.verified), desc(products.updatedAt))
+        .limit(8)
+
+      const queryTokens = `${brandHint ?? ''} ${cleanName}`
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter((t) => t.length >= 2)
+
+      let best: StoredProductRecord | null = null
+      let bestScore = 0
+      for (const r of rows) {
+        const rec: StoredProductRecord = {
+          ...r,
+          micronutrients: r.micronutrients ?? {},
+          ingredientFlags: r.ingredientFlags ?? [],
+          allergens: r.allergens ?? [],
+        }
+        if (!matchesBrand(rec)) continue
+        const hay = `${rec.brand ?? ''} ${rec.name} ${rec.canonicalKey ?? ''}`.toLowerCase()
+        const hitCount = queryTokens.filter((t) => hay.includes(t)).length
+        const score = queryTokens.length > 0 ? hitCount / queryTokens.length : 0
+        if (score >= 0.6 && score > bestScore) {
+          bestScore = score
+          best = rec
+        }
+      }
+      return best
+    },
+    () => {
+      const queryTokens = `${brandHint ?? ''} ${cleanName}`
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter((t) => t.length >= 2)
+      let best: StoredProductRecord | null = null
+      let bestScore = 0
+      for (const p of dbRuntime.memory.products.values()) {
+        if ((p.status ?? 'active') !== 'active') continue
+        if (p.householdId && householdId && p.householdId !== householdId) continue
+        if (!matchesBrand(p)) continue
+        const hay = `${p.brand ?? ''} ${p.name} ${p.canonicalKey ?? ''}`.toLowerCase()
+        const hitCount = queryTokens.filter((t) => hay.includes(t)).length
+        const score = queryTokens.length > 0 ? hitCount / queryTokens.length : 0
+        if (score >= 0.6 && score > bestScore) {
+          bestScore = score
+          best = p
+        }
+      }
+      return best
+    },
+    { timeoutMs: 1_500 },
+  )
+}
+
+/* ============================================================================
+ * Zod Schemas for Tool Arguments
+ * ============================================================================ */
+
+const ComponentArgSchema = z.object({
+  id: z.string().optional(),
+  productId: z.string().nullable().optional(),
+  recipeIngredientId: z.string().nullable().optional(),
+  name: z.string().min(1),
+  canonicalKey: z.string().nullable().optional(),
+  rawText: z.string().nullable().optional(),
+  quantity: z.number().positive().default(1),
+  unit: z.string().nullable().optional(),
+  servings: z.number().positive().default(1),
+  grams: z.number().positive().nullable().default(null),
+  calories: z.number().min(0).default(0),
+  proteinG: z.number().min(0).default(0),
+  carbsG: z.number().min(0).default(0),
+  fatG: z.number().min(0).default(0),
+  fiberG: z.number().min(0).default(0),
+  sugarG: z.number().min(0).default(0),
+  addedSugarG: z.number().min(0).default(0),
+  saturatedFatG: z.number().min(0).default(0),
+  sodiumMg: z.number().min(0).default(0),
+  cholesterolMg: z.number().min(0).default(0),
+  enrichmentStatus: z.enum(['verified', 'queued', 'researching', 'needs_confirm', 'estimated']).default('verified'),
+  matchConfidence: z.enum(['exact', 'high', 'medium', 'low', 'unresolved']).default('high'),
+  isAmbiguous: z.boolean().default(false),
+  ambiguityReason: z.string().nullable().optional(),
+  clarifyingQuestion: z.string().nullable().optional(),
+  candidateProductIds: z.array(z.string()).default([]),
+  officialLabelMacrosJson: OfficialLabelNoticeSchema.nullable().optional(),
+  userLocksJson: UserMacroLocksSchema.optional(),
+  notes: z.string().nullable().optional(),
+})
+
+const EntryArgSchema = z.object({
+  entryKind: z.enum(['product', 'meal', 'recipe', 'quick_manual']).default('product'),
+  title: z.string().min(1),
+  mealSlot: z.enum(['breakfast', 'lunch', 'dinner', 'snack', 'drink']).nullable().optional(),
+  productId: z.string().nullable().optional(),
+  recipeId: z.string().nullable().optional(),
+  recipeRevisionUsed: z.number().int().positive().nullable().optional(),
+  servings: z.number().positive().default(1),
+  grams: z.number().positive().nullable().default(null),
+  calories: z.number().min(0).default(0),
+  proteinG: z.number().min(0).default(0),
+  carbsG: z.number().min(0).default(0),
+  fatG: z.number().min(0).default(0),
+  fiberG: z.number().min(0).default(0),
+  sugarG: z.number().min(0).default(0),
+  addedSugarG: z.number().min(0).default(0),
+  saturatedFatG: z.number().min(0).default(0),
+  sodiumMg: z.number().min(0).default(0),
+  cholesterolMg: z.number().min(0).default(0),
+  enrichmentStatus: z.enum(['verified', 'queued', 'researching', 'needs_confirm', 'estimated']).default('verified'),
+  enrichmentNotes: z.string().nullable().optional(),
+  userLocksJson: UserMacroLocksSchema.optional(),
+  officialLabelMacrosJson: OfficialLabelNoticeSchema.nullable().optional(),
+  hasAmbiguousItems: z.boolean().optional(),
+  components: z.array(ComponentArgSchema).optional(),
+})
+
+const SolidifyMealLogArgsSchema = z.object({
+  logId: z.string().min(1),
+  forceReset: z.boolean().default(false),
+  preserveSiblings: z.boolean().default(false),
+  /** Multi-entry array (entry[0] updates primary logId, entry[1..N] upserted as captureGroup siblings). */
+  entries: z.array(EntryArgSchema).min(1).optional(),
+  // Backwards-compatible flat fields (matches solidify_log_item)
+  entryKind: z.enum(['product', 'meal', 'recipe', 'quick_manual']).optional(),
+  productId: z.string().nullable().optional(),
+  recipeId: z.string().nullable().optional(),
+  title: z.string().optional(),
+  mealSlot: z.enum(['breakfast', 'lunch', 'dinner', 'snack', 'drink']).nullable().optional(),
+  servings: z.number().positive().optional(),
+  grams: z.number().positive().nullable().default(null),
+  calories: z.number().min(0).optional(),
+  proteinG: z.number().min(0).optional(),
+  carbsG: z.number().min(0).optional(),
+  fatG: z.number().min(0).optional(),
+  fiberG: z.number().min(0).optional(),
+  sugarG: z.number().min(0).optional(),
+  addedSugarG: z.number().min(0).optional(),
+  saturatedFatG: z.number().min(0).optional(),
+  sodiumMg: z.number().min(0).optional(),
+  cholesterolMg: z.number().min(0).optional(),
+  enrichmentStatus: z.enum(['verified', 'needs_confirm', 'queued', 'researching', 'estimated']).optional(),
+  enrichmentNotes: z.string().nullable().optional(),
+  userLocksJson: UserMacroLocksSchema.optional(),
+  officialLabelMacrosJson: OfficialLabelNoticeSchema.nullable().optional(),
+  components: z.array(ComponentArgSchema).optional(),
+})
+
+const LogMealCaptureArgsSchema = z.object({
+  rawInputText: z.string().min(1),
+  mealSlot: z.enum(['breakfast', 'lunch', 'dinner', 'snack', 'drink']).default('snack'),
+  logDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default(() => todayIsoDate()),
+  memberId: z.string().optional(),
+  captureMethod: z
+    .enum(['manual', 'db_search', 'barcode', 'photo', 'voice', 'planned_meal', 'routine'])
+    .default('manual'),
+  /** When true (e.g. Voice Mode!), completes Stage 0 + heuristic split + fast local match (<2s) and queues Stage B asynchronously. */
+  asyncResearch: z.boolean().default(false),
+  /** Optional pre-structured entries (e.g. from Vision or caller). */
+  entries: z.array(EntryArgSchema).optional(),
+})
+
+/* ============================================================================
+ * Fast Capture Helper (Used by log_meal_capture & Voice Mode)
+ * ============================================================================ */
+
+export interface LogMealCaptureResult {
+  ok: boolean
+  primaryLog: LoggedItemSummary
+  siblingLogs: LoggedItemSummary[]
+  items: StoredFoodLogItemRecord[]
+  queuedForResearch: boolean
+  needsConfirmCount: number
+  immediateConfirmation: string
+  captureGroupId: string
+}
+
+export async function executeLogMealCapture(
+  rawArgs: unknown,
+  ctx: ToolExecutionContext,
+  deps?: { enqueueSolidify?: SolidifyEnqueuer },
+): Promise<LogMealCaptureResult> {
+  const args = LogMealCaptureArgsSchema.parse(rawArgs)
+  const effectiveMemberId = args.memberId ?? ctx.memberId ?? 'default-member'
+  const effectiveHouseholdId = ctx.householdId ?? 'default-household'
+  const now = new Date()
+
+  // Stage 0 + fast decomposition
+  const plan = heuristicDecomposeCapture(args.rawInputText)
+  const resolvedEntries: SolidifiedEntryInput[] = []
+  let needsBackgroundResearch = false
+
+  if (args.entries && args.entries.length > 0) {
+    for (const e of args.entries) {
+      resolvedEntries.push(e)
+      if (e.enrichmentStatus !== 'verified') needsBackgroundResearch = true
+    }
+  } else {
+    for (const entry of plan.entries) {
+      const entrySlot = entry.mealSlotHint ?? args.mealSlot
+
+      if (entry.entryKind === 'meal' && entry.components.length > 0) {
+        const builtComponents: SolidifiedComponentInput[] = []
+        for (const comp of entry.components) {
+          const localProd = await findFastLocalActiveProduct({
+            dbRuntime: ctx.dbRuntime,
+            householdId: ctx.householdId,
+            name: comp.name,
+            canonicalKey: comp.canonicalKey,
+            brandHint: comp.brandHint,
+          })
+          const compLocks = constraintsToUserMacroLocks(comp.userConstraints, 'utterance', now.toISOString())
+          if (localProd) {
+            const mult = resolveProductServingMultiplier(localProd, comp.quantity, comp.unit, comp.grams)
+            const scaled = multiplyServingMacros(
+              {
+                calories: localProd.calories,
+                proteinG: localProd.proteinG,
+                carbsG: localProd.carbsG,
+                fatG: localProd.fatG,
+                fiberG: localProd.fiberG,
+                sugarG: localProd.sugarG,
+                addedSugarG: localProd.addedSugarG,
+                saturatedFatG: localProd.saturatedFatG,
+                sodiumMg: localProd.sodiumMg,
+                cholesterolMg: localProd.cholesterolMg,
+                grams: localProd.servingWeightGrams,
+              },
+              mult.servings,
+            )
+            const rec = reconcileComponentMacros(scaled, compLocks, {
+              quantity: comp.quantity,
+              productId: localProd.id,
+              productName: formatProductDisplayName(localProd.brand, localProd.name),
+            })
+            builtComponents.push({
+              productId: localProd.id,
+              name: formatProductDisplayName(localProd.brand, localProd.name),
+              canonicalKey: comp.canonicalKey ?? localProd.canonicalKey,
+              rawText: comp.rawText ?? comp.name,
+              quantity: comp.quantity,
+              unit: comp.unit,
+              servings: mult.servings,
+              grams: mult.grams,
+              ...rec.effectiveMacros,
+              enrichmentStatus: 'verified',
+              matchConfidence: 'high',
+              isAmbiguous: false,
+              officialLabelMacrosJson: rec.officialLabelNotice,
+              userLocksJson: rec.userLocks,
+            })
+          } else {
+            needsBackgroundResearch = true
+            const rec = reconcileComponentMacros(comp.estimatedMacros ?? {}, compLocks, {
+              quantity: comp.quantity,
+              productName: comp.name,
+            })
+            builtComponents.push({
+              productId: null,
+              name: comp.name,
+              canonicalKey: comp.canonicalKey,
+              rawText: comp.rawText ?? comp.name,
+              quantity: comp.quantity,
+              unit: comp.unit,
+              servings: comp.quantity,
+              grams: comp.grams ?? null,
+              ...rec.effectiveMacros,
+              enrichmentStatus: args.asyncResearch ? 'queued' : 'needs_confirm',
+              matchConfidence: 'unresolved',
+              isAmbiguous: true,
+              ambiguityReason: 'Queued for background nutrition lookup',
+              clarifyingQuestion: comp.clarifyingQuestion ?? `Which brand or type of ${comp.name} did you use?`,
+              userLocksJson: rec.userLocks,
+            })
+          }
+        }
+
+        const rollup = recomputeFoodLogRollup({ servings: entry.servings, userLocksJson: {} }, builtComponents)
+        const allVerified = builtComponents.every((c) => c.enrichmentStatus === 'verified')
+        resolvedEntries.push({
+          entryKind: 'meal',
+          title: entry.title,
+          mealSlot: entrySlot,
+          servings: entry.servings,
+          ...rollup.effectiveMacros,
+          enrichmentStatus: allVerified ? 'verified' : args.asyncResearch ? 'queued' : 'needs_confirm',
+          enrichmentNotes: allVerified
+            ? `Matched all ${builtComponents.length} ingredients from your catalog.`
+            : `Logged ${builtComponents.length} items — researching remaining nutrition details.`,
+          hasAmbiguousItems: rollup.hasAmbiguousItems,
+          components: builtComponents,
+        })
+      } else {
+        const comp = entry.components[0]
+        const localProd = await findFastLocalActiveProduct({
+          dbRuntime: ctx.dbRuntime,
+          householdId: ctx.householdId,
+          name: comp?.name ?? entry.title,
+          canonicalKey: comp?.canonicalKey,
+          brandHint: comp?.brandHint,
+        })
+        const locks = constraintsToUserMacroLocks(
+          [...entry.userConstraints, ...(comp?.userConstraints ?? [])],
+          'utterance',
+          now.toISOString(),
+        )
+        if (localProd) {
+          const mult = resolveProductServingMultiplier(
+            localProd,
+            comp?.quantity ?? entry.servings,
+            comp?.unit ?? 'serving',
+            comp?.grams ?? null,
+          )
+          const scaled = multiplyServingMacros(
+            {
+              calories: localProd.calories,
+              proteinG: localProd.proteinG,
+              carbsG: localProd.carbsG,
+              fatG: localProd.fatG,
+              fiberG: localProd.fiberG,
+              sugarG: localProd.sugarG,
+              addedSugarG: localProd.addedSugarG,
+              saturatedFatG: localProd.saturatedFatG,
+              sodiumMg: localProd.sodiumMg,
+              cholesterolMg: localProd.cholesterolMg,
+              grams: localProd.servingWeightGrams,
+            },
+            mult.servings,
+          )
+          const rec = reconcileComponentMacros(scaled, locks, {
+            quantity: comp?.quantity ?? entry.servings,
+            productId: localProd.id,
+            productName: formatProductDisplayName(localProd.brand, localProd.name),
+          })
+          resolvedEntries.push({
+            entryKind: 'product',
+            title: formatProductDisplayName(localProd.brand, localProd.name),
+            mealSlot: entrySlot,
+            productId: localProd.id,
+            servings: mult.servings,
+            grams: mult.grams,
+            ...rec.effectiveMacros,
+            enrichmentStatus: 'verified',
+            enrichmentNotes: `Matched from local catalog (${localProd.servingSizeText}).`,
+            userLocksJson: rec.userLocks,
+            officialLabelMacrosJson: rec.officialLabelNotice,
+          })
+        } else {
+          needsBackgroundResearch = true
+          const rec = reconcileComponentMacros(comp?.estimatedMacros ?? {}, locks, {
+            quantity: comp?.quantity ?? entry.servings,
+            productName: entry.title,
+          })
+          resolvedEntries.push({
+            entryKind: 'product',
+            title: entry.title,
+            mealSlot: entrySlot,
+            productId: null,
+            servings: comp?.quantity ?? entry.servings,
+            grams: comp?.grams ?? null,
+            ...rec.effectiveMacros,
+            enrichmentStatus: args.asyncResearch ? 'queued' : 'needs_confirm',
+            enrichmentNotes: args.asyncResearch
+              ? 'Queued for background nutrition verification.'
+              : 'Needs nutrition confirmation.',
+            userLocksJson: rec.userLocks,
+          })
+        }
+      }
+    }
+  }
+
+  // Insert primary placeholder log L1 first, then apply idempotent transactional persistSolidifiedMealLog
+  const primaryInit = resolvedEntries[0]!
+  const createdPrimaryId = await ctx.dbRuntime.runSafe<string>(
+    async (db) => {
+      if (!isUuid(effectiveHouseholdId) || !isUuid(effectiveMemberId)) {
+        throw new Error('NON_UUID_CONTEXT')
+      }
+      const [row] = await db
+        .insert(foodLogs)
+        .values({
+          householdId: effectiveHouseholdId,
+          memberId: effectiveMemberId,
+          logDate: args.logDate,
+          mealSlot: primaryInit.mealSlot ?? args.mealSlot,
+          entryKind: primaryInit.entryKind,
+          title: primaryInit.title,
+          rawInputText: args.rawInputText,
+          captureMethod: args.captureMethod,
+          enrichmentStatus: primaryInit.enrichmentStatus,
+          enrichmentNotes: primaryInit.enrichmentNotes ?? null,
+          servings: primaryInit.servings,
+          grams: primaryInit.grams ?? null,
+          calories: primaryInit.calories,
+          proteinG: primaryInit.proteinG,
+          carbsG: primaryInit.carbsG,
+          fatG: primaryInit.fatG,
+          fiberG: primaryInit.fiberG ?? 0,
+          sugarG: primaryInit.sugarG ?? 0,
+          addedSugarG: primaryInit.addedSugarG ?? 0,
+          saturatedFatG: primaryInit.saturatedFatG ?? 0,
+          sodiumMg: primaryInit.sodiumMg ?? 0,
+          cholesterolMg: primaryInit.cholesterolMg ?? 0,
+          loggedAt: now,
+          updatedAt: now,
+        })
+        .returning()
+      if (!row) throw new Error('Failed to create primary food log')
+      const rec: StoredFoodLogRecord = { ...row, calibrationJson: row.calibrationJson ?? null }
+      ctx.dbRuntime.memory.foodLogs.set(rec.id, rec)
+      return rec.id
+    },
+    () => {
+      const id = randomUUID()
+      const rec: StoredFoodLogRecord = {
+        id,
+        householdId: effectiveHouseholdId,
+        memberId: effectiveMemberId,
+        logDate: args.logDate,
+        mealSlot: primaryInit.mealSlot ?? args.mealSlot,
+        productId: null,
+        recipeId: null,
+        captureGroupId: id,
+        captureGroupIndex: 0,
+        entryKind: primaryInit.entryKind,
+        title: primaryInit.title,
+        rawInputText: args.rawInputText,
+        photoUrl: null,
+        captureMethod: args.captureMethod,
+        enrichmentStatus: primaryInit.enrichmentStatus,
+        enrichmentNotes: primaryInit.enrichmentNotes ?? null,
+        calibrationJson: null,
+        servings: primaryInit.servings,
+        grams: primaryInit.grams ?? null,
+        calories: primaryInit.calories,
+        proteinG: primaryInit.proteinG,
+        carbsG: primaryInit.carbsG,
+        fatG: primaryInit.fatG,
+        fiberG: primaryInit.fiberG ?? 0,
+        sugarG: primaryInit.sugarG ?? 0,
+        addedSugarG: primaryInit.addedSugarG ?? 0,
+        saturatedFatG: primaryInit.saturatedFatG ?? 0,
+        sodiumMg: primaryInit.sodiumMg ?? 0,
+        cholesterolMg: primaryInit.cholesterolMg ?? 0,
+        userLocksJson: {},
+        computedMacrosJson: null,
+        officialLabelMacrosJson: null,
+        hasAmbiguousItems: false,
+        loggedAt: now,
+        updatedAt: now,
+      }
+      ctx.dbRuntime.memory.foodLogs.set(id, rec)
+      return id
+    },
+  )
+
+  const persisted = await persistSolidifiedMealLog({
+    dbRuntime: ctx.dbRuntime,
+    primaryLogId: createdPrimaryId,
+    entries: resolvedEntries,
+    forceReset: false,
+  })
+
+  if (!persisted) {
+    throw new Error('Failed to persist meal capture')
+  }
+
+  const allLogs = [persisted.primaryLog, ...persisted.siblingLogs]
+  for (const log of allLogs) {
+    ctx.collectedLoggedItems.push(toLoggedItemSummary(log))
+  }
+
+  // Queue background Stage B research asynchronously without stalling Voice Mode!
+  const enqueue = deps?.enqueueSolidify ?? registeredSolidifyEnqueuer
+  const queuedForResearch = Boolean(args.asyncResearch && needsBackgroundResearch)
+  if (queuedForResearch && enqueue) {
+    enqueue(persisted.primaryLog.id, ctx.scope)
+  }
+
+  const titles = allLogs.map((l) => l.title)
+  const titleSummary =
+    titles.length === 1
+      ? titles[0]!
+      : `${titles.slice(0, -1).join(', ')} and ${titles[titles.length - 1]}`
+  const totalKcal = allLogs.reduce((sum, l) => sum + Math.round(l.calories), 0)
+  const needsConfirmCount = allLogs.filter((l) => l.enrichmentStatus !== 'verified').length
+
+  const immediateConfirmation = queuedForResearch
+    ? `Logged ${titleSummary} — I'm verifying the exact nutrition details in the background.`
+    : totalKcal > 0
+      ? `Logged ${titleSummary} (${totalKcal} kcal total).`
+      : `Logged ${titleSummary} — tap to confirm any remaining details.`
+
+  return {
+    ok: true,
+    primaryLog: toLoggedItemSummary(persisted.primaryLog),
+    siblingLogs: persisted.siblingLogs.map(toLoggedItemSummary),
+    items: persisted.primaryItems,
+    queuedForResearch,
+    needsConfirmCount,
+    immediateConfirmation,
+    captureGroupId: persisted.primaryLog.captureGroupId ?? persisted.primaryLog.id,
+  }
+}
+
+/* ============================================================================
+ * Exported RegisteredTools (`buildFoodLogTools`)
+ * ============================================================================ */
+
+export interface BuildFoodLogToolsDeps {
+  enqueueSolidify?: SolidifyEnqueuer
+}
+
+export function buildFoodLogTools(deps?: BuildFoodLogToolsDeps): Record<string, RegisteredTool> {
+  const solidifyMealLogTool: RegisteredTool = {
+    name: 'solidify_meal_log',
+    parameters: {
+      type: 'object',
+      properties: {
+        logId: { type: 'string', description: 'Primary food_logs ID to update' },
+        forceReset: { type: 'boolean', description: 'Force replacing locked items or confirmed siblings' },
+        preserveSiblings: { type: 'boolean', description: 'Update only primary log and its items without touching siblings' },
+        entries: {
+          type: 'array',
+          description: '1+ resolved entries: entry[0] updates primary logId; entry[1..N] upsert as captureGroup siblings',
+          items: { type: 'object' },
+        },
+        entryKind: { type: 'string', enum: ['product', 'meal', 'recipe', 'quick_manual'] },
+        productId: { type: 'string' },
+        title: { type: 'string' },
+        servings: { type: 'number' },
+        grams: { type: 'number' },
+        calories: { type: 'number' },
+        proteinG: { type: 'number' },
+        carbsG: { type: 'number' },
+        fatG: { type: 'number' },
+        fiberG: { type: 'number' },
+        sugarG: { type: 'number' },
+        addedSugarG: { type: 'number' },
+        saturatedFatG: { type: 'number' },
+        sodiumMg: { type: 'number' },
+        cholesterolMg: { type: 'number' },
+        enrichmentStatus: { type: 'string', enum: ['verified', 'needs_confirm', 'queued', 'researching', 'estimated'] },
+        enrichmentNotes: { type: 'string' },
+        components: { type: 'array', items: { type: 'object' } },
+      },
+      required: ['logId'],
+    },
+    async execute(rawArgs, ctx) {
+      const args = SolidifyMealLogArgsSchema.parse(rawArgs)
+      const entries: SolidifiedEntryInput[] =
+        args.entries && args.entries.length > 0
+          ? args.entries
+          : [
+              {
+                entryKind: args.entryKind ?? (args.components?.length ? 'meal' : 'product'),
+                title: args.title ?? 'Logged Meal',
+                mealSlot: args.mealSlot,
+                productId: args.productId,
+                recipeId: args.recipeId,
+                servings: args.servings ?? 1,
+                grams: args.grams ?? null,
+                calories: args.calories ?? 0,
+                proteinG: args.proteinG ?? 0,
+                carbsG: args.carbsG ?? 0,
+                fatG: args.fatG ?? 0,
+                fiberG: args.fiberG ?? 0,
+                sugarG: args.sugarG ?? 0,
+                addedSugarG: args.addedSugarG ?? 0,
+                saturatedFatG: args.saturatedFatG ?? 0,
+                sodiumMg: args.sodiumMg ?? 0,
+                cholesterolMg: args.cholesterolMg ?? 0,
+                enrichmentStatus: args.enrichmentStatus ?? 'verified',
+                enrichmentNotes: args.enrichmentNotes ?? null,
+                userLocksJson: args.userLocksJson,
+                officialLabelMacrosJson: args.officialLabelMacrosJson,
+                components: args.components,
+              },
+            ]
+
+      const persisted = await persistSolidifiedMealLog({
+        dbRuntime: ctx.dbRuntime,
+        primaryLogId: args.logId,
+        entries,
+        forceReset: args.forceReset,
+        preserveSiblings: args.preserveSiblings,
+      })
+
+      if (!persisted) {
+        return { ok: false, error: `Food log ${args.logId} not found` }
+      }
+
+      const primarySummary = toLoggedItemSummary(persisted.primaryLog)
+      const siblingSummaries = persisted.siblingLogs.map(toLoggedItemSummary)
+      ctx.collectedLoggedItems.push(primarySummary, ...siblingSummaries)
+
+      return {
+        ok: true,
+        log: primarySummary,
+        items: persisted.primaryItems,
+        siblingLogs: siblingSummaries,
+        captureGroupId: persisted.primaryLog.captureGroupId ?? persisted.primaryLog.id,
+      }
+    },
+  }
+
+  const logMealCaptureTool: RegisteredTool = {
+    name: 'log_meal_capture',
+    parameters: {
+      type: 'object',
+      properties: {
+        rawInputText: {
+          type: 'string',
+          description: 'Natural meal capture describing one or more foods, ingredients, user-stated calories, and/or drinks',
+        },
+        mealSlot: { type: 'string', enum: ['breakfast', 'lunch', 'dinner', 'snack', 'drink'] },
+        logDate: { type: 'string', description: 'YYYY-MM-DD (defaults to today)' },
+        memberId: { type: 'string' },
+        captureMethod: {
+          type: 'string',
+          enum: ['manual', 'db_search', 'barcode', 'photo', 'voice', 'planned_meal', 'routine'],
+        },
+        asyncResearch: {
+          type: 'boolean',
+          description: 'When true (Voice Mode!), runs fast <2s local match + split and queues full nutrition research asynchronously',
+        },
+      },
+      required: ['rawInputText'],
+    },
+    async execute(rawArgs, ctx) {
+      return await executeLogMealCapture(rawArgs, ctx, deps)
+    },
+  }
+
+  const decomposeMealCaptureTool: RegisteredTool = {
+    name: 'decompose_meal_capture',
+    parameters: {
+      type: 'object',
+      properties: {
+        rawInputText: { type: 'string', description: 'Raw meal utterance or text capture to decompose' },
+      },
+      required: ['rawInputText'],
+    },
+    async execute(rawArgs) {
+      const { rawInputText } = z.object({ rawInputText: z.string().min(1) }).parse(rawArgs)
+      const constraints = extractUserStatedConstraints(rawInputText)
+      const plan = heuristicDecomposeCapture(rawInputText)
+      return {
+        ok: true,
+        constraints,
+        plan,
+      }
+    },
+  }
+
+  const saveMealItemsTool: RegisteredTool = {
+    name: 'save_meal_items',
+    parameters: {
+      type: 'object',
+      properties: {
+        logId: { type: 'string' },
+        title: { type: 'string' },
+        enrichmentStatus: { type: 'string', enum: ['verified', 'needs_confirm'] },
+        enrichmentNotes: { type: 'string' },
+        components: { type: 'array', items: { type: 'object' } },
+      },
+      required: ['logId', 'components'],
+    },
+    async execute(rawArgs, ctx) {
+      const args = z
+        .object({
+          logId: z.string().min(1),
+          title: z.string().optional(),
+          enrichmentStatus: z.enum(['verified', 'needs_confirm']).default('verified'),
+          enrichmentNotes: z.string().nullable().optional(),
+          components: z.array(ComponentArgSchema).min(1),
+        })
+        .parse(rawArgs)
+      return await solidifyMealLogTool.execute(
+        {
+          logId: args.logId,
+          preserveSiblings: true,
+          entryKind: 'meal',
+          title: args.title,
+          enrichmentStatus: args.enrichmentStatus,
+          enrichmentNotes: args.enrichmentNotes,
+          components: args.components,
+        },
+        ctx,
+      )
+    },
+  }
+
+  return {
+    solidify_meal_log: solidifyMealLogTool,
+    log_meal_capture: logMealCaptureTool,
+    decompose_meal_capture: decomposeMealCaptureTool,
+    save_meal_items: saveMealItemsTool,
+  }
+}
+
+export { toProductCardSummary, ProductKindSchema }

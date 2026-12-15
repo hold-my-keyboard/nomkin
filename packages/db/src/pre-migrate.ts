@@ -1,0 +1,129 @@
+/**
+ * Phase A — Pre-Migration Hygiene Script (`bun src/pre-migrate.ts`)
+ *
+ * Runs BEFORE `drizzle-kit push --force` under a dedicated single-session (`max: 1`)
+ * Postgres advisory lock (`88421001`).
+ *
+ * Safe on BOTH brand-new empty databases (`to_regclass` guards) and populated production DBs:
+ * 1. Nulls orphaned `food_logs.recipe_id` rows referencing deleted recipes (before FK creation).
+ * 2. Ensures pre-existing `recipes` rows with `household_id IS NULL` have `scope = 'global'`
+ *    before the `recipes_scope_household_chk` CHECK constraint is pushed.
+ * 3. Normalizes `product_store_listings.chain_slug = lower(trim(chain_slug))` and deduplicates
+ *    conflicting `(product_id, chain_slug) WHERE store_id IS NULL` and
+ *    `(product_id, store_id) WHERE store_id IS NOT NULL` keeping the newest `last_checked_at`.
+ */
+
+import postgres from 'postgres'
+
+export const MIGRATION_ADVISORY_LOCK_KEY = 88421001
+
+export async function runPreMigrate(databaseUrl?: string): Promise<void> {
+  const url =
+    databaseUrl ?? process.env.DATABASE_URL ?? 'postgres://mealplan:mealplan_dev@localhost:5435/mealplan'
+  const sql = postgres(url, { max: 1, connect_timeout: 15 })
+
+  try {
+    await sql`SELECT pg_advisory_lock(${MIGRATION_ADVISORY_LOCK_KEY})`
+
+    const [reg] = await sql<
+      Array<{ hasFoodLogs: string | null; hasRecipes: string | null; hasListings: string | null }>
+    >`
+      SELECT
+        to_regclass('public.food_logs')::text AS "hasFoodLogs",
+        to_regclass('public.recipes')::text AS "hasRecipes",
+        to_regclass('public.product_store_listings')::text AS "hasListings"
+    `
+    const hasFoodLogs = reg?.hasFoodLogs ?? null
+    const hasRecipes = reg?.hasRecipes ?? null
+    const hasListings = reg?.hasListings ?? null
+
+    // 1. Null orphaned food_logs.recipe_id before adding FK -> recipes.id
+    if (hasFoodLogs && hasRecipes) {
+      const cleaned = await sql`
+        UPDATE food_logs fl
+        SET recipe_id = NULL
+        WHERE fl.recipe_id IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM recipes r WHERE r.id = fl.recipe_id)
+      `
+      if (cleaned.count > 0) {
+        console.log(`[pre-migrate] Nulled ${cleaned.count} orphaned food_logs.recipe_id reference(s).`)
+      }
+    } else if (hasFoodLogs && !hasRecipes) {
+      await sql`UPDATE food_logs SET recipe_id = NULL WHERE recipe_id IS NOT NULL`
+    }
+
+    // 2. Ensure existing recipes with household_id IS NULL satisfy recipes_scope_household_chk
+    if (hasRecipes) {
+      await sql`ALTER TABLE recipes ADD COLUMN IF NOT EXISTS scope text NOT NULL DEFAULT 'household'`
+      const promotedScope = await sql`
+        UPDATE recipes
+        SET scope = 'global'
+        WHERE household_id IS NULL AND scope <> 'global'
+      `
+      if (promotedScope.count > 0) {
+        console.log(`[pre-migrate] Marked ${promotedScope.count} existing global recipe(s) with scope='global'.`)
+      }
+    }
+
+    // 3. Normalize chain_slug and deduplicate product_store_listings before partial unique indexes
+    if (hasListings) {
+      await sql`
+        UPDATE product_store_listings
+        SET chain_slug = lower(trim(chain_slug))
+        WHERE chain_slug <> lower(trim(chain_slug))
+      `
+
+      const dedupChain = await sql`
+        WITH ranked AS (
+          SELECT
+            id,
+            ROW_NUMBER() OVER (
+              PARTITION BY product_id, chain_slug
+              ORDER BY last_checked_at DESC NULLS LAST, id DESC
+            ) AS rn
+          FROM product_store_listings
+          WHERE store_id IS NULL
+        )
+        DELETE FROM product_store_listings
+        WHERE id IN (SELECT id FROM ranked WHERE rn > 1)
+      `
+      if (dedupChain.count > 0) {
+        console.log(
+          `[pre-migrate] Deduplicated ${dedupChain.count} global (product_id, chain_slug) store listing(s).`,
+        )
+      }
+
+      const dedupStore = await sql`
+        WITH ranked AS (
+          SELECT
+            id,
+            ROW_NUMBER() OVER (
+              PARTITION BY product_id, store_id
+              ORDER BY last_checked_at DESC NULLS LAST, id DESC
+            ) AS rn
+          FROM product_store_listings
+          WHERE store_id IS NOT NULL
+        )
+        DELETE FROM product_store_listings
+        WHERE id IN (SELECT id FROM ranked WHERE rn > 1)
+      `
+      if (dedupStore.count > 0) {
+        console.log(
+          `[pre-migrate] Deduplicated ${dedupStore.count} per-store (product_id, store_id) store listing(s).`,
+        )
+      }
+    }
+
+    console.log('[pre-migrate] Complete.')
+  } finally {
+    await sql`SELECT pg_advisory_unlock(${MIGRATION_ADVISORY_LOCK_KEY})`.catch(() => {})
+    await sql.end({ timeout: 5 }).catch(() => {})
+  }
+}
+
+if (import.meta.main) {
+  runPreMigrate().catch((err) => {
+    console.error('[pre-migrate] FAILED:', err)
+    process.exit(1)
+  })
+}

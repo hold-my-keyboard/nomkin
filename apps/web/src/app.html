@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b120f" />
+    <link rel="icon" type="image/png" href="/brand/favicon.png" />
+    <link rel="apple-touch-icon" href="/brand/apple-touch-icon.png" />
+    <title>Nomkin — Family Nutrition, Cookbooks & Food Quests</title>
+    <script>
+      (() => {
+        try {
+          const raw =
+            localStorage.getItem('nomkin:theme-pref:v1') ||
+            localStorage.getItem('meal-plan:theme-pref:v1');
+          const pref = raw
+            ? JSON.parse(raw)
+            : { mode: 'system', lightTheme: 'nomkin-meadow', darkTheme: 'nomkin-arcade' };
+          const osDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+          const mode = pref.mode === 'system' ? (osDark ? 'dark' : 'light') : pref.mode;
+          document.documentElement.dataset.mode = mode;
+          document.documentElement.dataset.theme = mode === 'dark' ? pref.darkTheme : pref.lightTheme;
+          document.documentElement.style.colorScheme = mode;
+        } catch {}
+      })();
+    </script>
+    %sveltekit.head%
+  </head>
+  <body data-sveltekit-preload-data="hover" class="min-h-screen bg-bg text-fg antialiased">
+    <div style="display: contents">%sveltekit.body%</div>
+  </body>
+</html>

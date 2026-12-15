@@ -1,0 +1,509 @@
+<script lang="ts">
+  import { getContext, onMount, type Snippet } from 'svelte'
+  import { page } from '$app/state'
+  import { goto } from '$app/navigation'
+  import {
+    Badge,
+    Button,
+    Popover,
+    Sheet,
+    ThemePicker,
+    type ThemePreference,
+    type ThemePreset,
+  } from '@meal-plan/ui'
+  import {
+    AudioWaveform,
+    ChefHat,
+    ChevronDown,
+    LayoutDashboard,
+    LogIn,
+    LogOut,
+    Menu,
+    PackageSearch,
+    Refrigerator,
+    Settings,
+    ShieldCheck,
+    Smartphone,
+    Sparkles,
+    Sprout,
+    Store,
+    User,
+    Users,
+    UtensilsCrossed,
+    X,
+  } from '@lucide/svelte'
+  import { api } from '$lib/client/api'
+  import { appState, isMemberChild } from '$lib/client/state.svelte'
+  import JobQueueDrawer from '$lib/components/JobQueueDrawer.svelte'
+  import VoiceModeModal from '$lib/components/VoiceModeModal.svelte'
+
+  interface Props {
+    children?: Snippet
+  }
+
+  let { children }: Props = $props()
+
+  const themeCtx = getContext<{
+    preference: ThemePreference
+    active: ThemePreset
+    setPreference: (next: ThemePreference) => void
+  }>('meal-plan:theme')
+
+  let mobileDrawerOpen = $state(false)
+  let memberMenuOpen = $state({ desktop: false, mobile: false })
+  let accountMenuOpen = $state({ desktop: false, mobile: false })
+
+  function closeAllMenus() {
+    memberMenuOpen.desktop = false
+    memberMenuOpen.mobile = false
+    accountMenuOpen.desktop = false
+    accountMenuOpen.mobile = false
+    mobileDrawerOpen = false
+  }
+
+  $effect(() => {
+    if (!mobileDrawerOpen) {
+      memberMenuOpen.mobile = false
+      accountMenuOpen.mobile = false
+    }
+  })
+
+  const primaryNav = [
+    { href: '/', label: 'Dashboard', icon: LayoutDashboard },
+    { href: '/log', label: 'Food Log', icon: UtensilsCrossed },
+    { href: '/catalog', label: 'Product Catalog', icon: PackageSearch },
+    { href: '/pantry', label: 'Pantry', icon: Refrigerator },
+    { href: '/meals', label: 'Meals & Cookbook', icon: ChefHat },
+    { href: '/stores', label: 'Stores & Groceries', icon: Store },
+    { href: '/chat', label: 'Kitchen AI', icon: Sparkles },
+  ]
+
+  const currentPath = $derived(page.url.pathname)
+
+  const pageTitle = $derived.by(() => {
+    const exact = primaryNav.find((n) => n.href === currentPath)
+    if (exact) return exact.label
+    if (currentPath.startsWith('/meals/recipes/')) return 'Meals & Cookbook'
+    const prefix = primaryNav.find((n) => n.href !== '/' && currentPath.startsWith(`${n.href}/`))
+    return prefix?.label ?? 'Nomkin'
+  })
+
+  function isActiveRoute(href: string): boolean {
+    if (href === '/') return currentPath === '/'
+    return currentPath === href || currentPath.startsWith(`${href}/`)
+  }
+
+  function handleVoiceModeClick() {
+    if (!appState.voiceReady) return
+    mobileDrawerOpen = false
+    appState.openVoiceMode('kitchen-chat')
+  }
+
+  async function handleLogout() {
+    try {
+      await api.logout()
+      appState.clearSession()
+      closeAllMenus()
+      appState.pushToast('Signed out', 'info')
+      await goto('/login')
+    } catch {
+      appState.pushToast('Sign out failed', 'danger')
+    }
+  }
+
+  onMount(() => {
+    void appState.refreshSession()
+  })
+</script>
+
+{#snippet sidebarBody(isMobile: boolean)}
+  {@const slot = isMobile ? 'mobile' : 'desktop'}
+  {#if !isMobile}
+    <div class="flex h-14 items-center border-b border-border px-4">
+      <a href="/" class="flex items-center gap-2.5 group">
+        <img
+          src="/brand/nomkin-icon.png"
+          alt="Nomkin"
+          class="h-9 w-9 shrink-0 rounded-xl border border-primary/35 shadow-xs pixel-art transition group-hover:scale-105"
+        />
+        <div>
+          <p class="text-sm font-extrabold tracking-tight leading-tight text-fg">Nomkin</p>
+          <p class="text-[10px] font-medium text-muted">Family Food & Cookbooks</p>
+        </div>
+      </a>
+    </div>
+  {/if}
+
+  <!-- Active Family Member Switcher -->
+  <div class="border-b border-border p-3">
+    <Popover
+      bind:open={memberMenuOpen[slot]}
+      align="start"
+      side="bottom"
+      class="w-60 p-1.5 space-y-1"
+    >
+      {#snippet triggerChild({ props })}
+        <button
+          {...props}
+          type="button"
+          aria-label="Switch active family profile"
+          class="flex w-full items-center justify-between gap-2 rounded-xl border border-border bg-surface px-3 py-2 text-left hover:bg-hover transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+        >
+          <div class="flex items-center gap-2.5 min-w-0">
+            <div
+              class={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
+                appState.isKidProfile
+                  ? 'bg-success/15 text-success border border-success/30'
+                  : 'bg-sidebar-accent text-sidebar-accent-fg border border-primary/25'
+              }`}
+            >
+              {#if appState.isKidProfile}
+                <Sprout class="h-4 w-4" />
+              {:else}
+                {(appState.activeMember?.displayName ?? appState.user?.name ?? 'F').slice(0, 1).toUpperCase()}
+              {/if}
+            </div>
+            <div class="min-w-0">
+              <p class="truncate text-xs font-semibold text-fg">
+                {appState.activeMember?.displayName ?? (appState.user ? appState.user.name : 'Guest Household')}
+              </p>
+              <p class="text-[10px] text-muted">
+                {#if appState.isKidProfile}
+                  Growth-Positive Mode
+                {:else if appState.activeMember}
+                  {appState.activeMember.dailyCalorieTarget ?? 2000} kcal · {appState.activeMember.role}
+                {:else}
+                  Switch family profile
+                {/if}
+              </p>
+            </div>
+          </div>
+          <Users class="h-3.5 w-3.5 text-muted shrink-0" />
+        </button>
+      {/snippet}
+
+      {#if appState.members.length === 0}
+        <p class="px-2.5 py-2 text-xs text-muted">No household profiles yet.</p>
+        <a
+          href="/settings/family"
+          onclick={closeAllMenus}
+          class="block rounded-lg bg-primary px-2.5 py-1.5 text-center text-xs font-medium text-primary-fg"
+        >
+          Set Up Family
+        </a>
+      {:else}
+        {#each appState.members as member (member.id)}
+          {@const kid = isMemberChild(member)}
+          <button
+            type="button"
+            onclick={() => {
+              appState.setActiveMember(member.id)
+              memberMenuOpen[slot] = false
+              appState.pushToast(`Switched active profile to ${member.displayName}`, 'info', 2500)
+            }}
+            class={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition cursor-pointer ${
+              appState.activeMember?.id === member.id
+                ? 'bg-sidebar-accent text-sidebar-accent-fg font-semibold'
+                : 'text-fg hover:bg-hover'
+            }`}
+          >
+            <span class="truncate">{member.displayName}</span>
+            {#if kid}
+              <Badge tone="success">Growth</Badge>
+            {:else}
+              <span class="text-[10px] text-muted capitalize">{member.role}</span>
+            {/if}
+          </button>
+        {/each}
+        <div class="border-t border-border pt-1">
+          <a
+            href="/settings/family"
+            onclick={closeAllMenus}
+            class="block rounded-lg px-2.5 py-1.5 text-xs font-medium text-primary hover:bg-hover"
+          >
+            + Manage Family & Invites
+          </a>
+        </div>
+      {/if}
+    </Popover>
+  </div>
+
+  <!-- Everyday Family Workspace Nav -->
+  <nav aria-label="Workspace navigation" class="flex-1 overflow-y-auto px-3 py-3 space-y-1">
+    <p class="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted">Workspace</p>
+    {#each primaryNav as item (item.href)}
+      {@const active = isActiveRoute(item.href)}
+      {@const Icon = item.icon}
+      <a
+        href={item.href}
+        onclick={() => (mobileDrawerOpen = false)}
+        class={`flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition ${
+          active
+            ? 'bg-sidebar-accent text-sidebar-accent-fg font-semibold shadow-2xs'
+            : 'text-fg/85 hover:bg-hover hover:text-fg'
+        }`}
+      >
+        <Icon class={`h-4 w-4 shrink-0 ${active ? 'text-primary' : 'text-muted'}`} />
+        <span class="truncate">{item.label}</span>
+      </a>
+    {/each}
+  </nav>
+
+  <!-- Sidebar Footer: Single Voice Trigger + Account & Settings Popover -->
+  <div class="border-t border-border p-3 space-y-2">
+    <Button
+      type="button"
+      size="sm"
+      variant="primary"
+      class="w-full"
+      disabled={!appState.voiceReady}
+      aria-disabled={!appState.voiceReady}
+      title={appState.voiceReady
+        ? 'Open Hands-Free Voice Mode'
+        : 'Voice Mode requires an enabled, configured, and verified voice provider in Family AI Providers'}
+      onclick={handleVoiceModeClick}
+    >
+      <AudioWaveform class="h-4 w-4" />
+      <span>Hands-Free Voice Mode</span>
+    </Button>
+
+    <Popover
+      bind:open={accountMenuOpen[slot]}
+      side="top"
+      align="start"
+      class="w-72 max-w-[calc(100vw-1.5rem)] max-h-[min(78dvh,34rem)] overflow-y-auto p-3 space-y-3"
+    >
+      {#snippet triggerChild({ props })}
+        <button
+          {...props}
+          type="button"
+          aria-label="Account and settings"
+          class="flex w-full items-center justify-between gap-2 rounded-xl border border-border bg-surface px-2.5 py-2 text-left text-xs font-medium text-fg hover:bg-hover transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+        >
+          <span class="flex items-center gap-2 min-w-0">
+            <Settings class="h-3.5 w-3.5 text-muted shrink-0" />
+            <span class="truncate">
+              {appState.user ? appState.user.name || appState.user.email : 'Account & Settings'}
+            </span>
+          </span>
+          <ChevronDown class="h-3.5 w-3.5 text-muted shrink-0" />
+        </button>
+      {/snippet}
+
+      <div class="space-y-2.5">
+        {#if appState.user}
+          <div class="flex items-center justify-between gap-2 border-b border-border pb-2">
+            <div class="min-w-0">
+              <p class="truncate text-xs font-semibold text-fg">{appState.user.name}</p>
+              <p class="truncate text-[11px] text-muted">{appState.user.email}</p>
+            </div>
+            {#if appState.householdRole}
+              <Badge tone="neutral" class="capitalize shrink-0">{appState.householdRole}</Badge>
+            {/if}
+          </div>
+
+          <a
+            href="/settings/profile"
+            onclick={closeAllMenus}
+            class="flex items-center justify-between gap-2 rounded-xl border border-primary/30 bg-sidebar-accent/55 px-2.5 py-2 text-xs font-semibold text-sidebar-accent-fg hover:bg-sidebar-accent transition"
+          >
+            <span class="flex items-center gap-2 min-w-0">
+              <User class="h-3.5 w-3.5 text-primary shrink-0" />
+              <span class="truncate">My Profile &amp; Goals</span>
+            </span>
+            <span class="text-[10px] font-medium text-primary shrink-0">Edit →</span>
+          </a>
+
+          <div class="space-y-1">
+            <a
+              href="/settings/family"
+              onclick={closeAllMenus}
+              class="flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs font-medium text-fg hover:bg-hover transition"
+            >
+              <Users class="h-3.5 w-3.5 text-primary shrink-0" />
+              <span>Family & Kitchen Settings</span>
+            </a>
+
+            <a
+              href="/settings/providers"
+              onclick={closeAllMenus}
+              class="flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs font-medium text-fg hover:bg-hover transition"
+            >
+              <Sparkles class="h-3.5 w-3.5 text-primary shrink-0" />
+              <span>Family AI Providers</span>
+            </a>
+          </div>
+        {:else}
+          <a
+            href="/login"
+            onclick={closeAllMenus}
+            class="flex w-full items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-fg hover:brightness-110 transition"
+          >
+            <LogIn class="h-3.5 w-3.5" /> Sign In / Create Account
+          </a>
+        {/if}
+
+        {#if appState.isAdmin === true && !appState.isKidProfile}
+          <div class="border-t border-border pt-2">
+            <p class="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
+              Site Administration
+            </p>
+            <a
+              href="/admin/providers"
+              onclick={closeAllMenus}
+              class="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs font-medium text-fg hover:bg-hover transition"
+            >
+              <span class="flex items-center gap-2">
+                <ShieldCheck class="h-3.5 w-3.5 text-primary shrink-0" />
+                <span>Site Admin Console</span>
+              </span>
+              <Badge tone="primary">Admin</Badge>
+            </a>
+          </div>
+        {/if}
+
+        {#if themeCtx}
+          <div class="border-t border-border pt-2.5">
+            <ThemePicker inline={true} preference={themeCtx.preference} onchange={themeCtx.setPreference} />
+          </div>
+        {/if}
+
+        <div class="border-t border-border pt-2 flex items-center justify-between gap-2">
+          <a
+            href="/m"
+            onclick={closeAllMenus}
+            class="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-fg hover:bg-hover transition"
+          >
+            <Smartphone class="h-3.5 w-3.5 text-primary shrink-0" />
+            <span>Mobile Companion (/m)</span>
+          </a>
+
+          {#if appState.user}
+            <Button type="button" size="sm" variant="ghost" onclick={handleLogout} title="Sign out">
+              <LogOut class="h-3.5 w-3.5" />
+              <span>Sign Out</span>
+            </Button>
+          {/if}
+        </div>
+      </div>
+    </Popover>
+  </div>
+{/snippet}
+
+<div class="flex min-h-dvh bg-bg text-fg">
+  <!-- Desktop Left Workspace Sidebar -->
+  <aside class="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col border-r border-border bg-sidebar">
+    {@render sidebarBody(false)}
+  </aside>
+
+  <!-- Mobile Left Navigation Sheet -->
+  <Sheet
+    bind:open={mobileDrawerOpen}
+    side="left"
+    title="Nomkin"
+    description="Family Food & Cookbooks"
+    padded={false}
+    class="bg-sidebar"
+    bodyClass="flex flex-col"
+  >
+    {@render sidebarBody(true)}
+  </Sheet>
+
+  <!-- Right Main Column -->
+  <div class="flex min-w-0 flex-1 flex-col">
+    <!-- Calm Top Header -->
+    <header class="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-border bg-surface/90 px-4 lg:px-6 backdrop-blur">
+      <div class="flex items-center gap-3 min-w-0">
+        <button
+          type="button"
+          onclick={() => (mobileDrawerOpen = true)}
+          aria-label="Open menu"
+          class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border bg-surface-raised text-fg hover:bg-hover lg:hidden cursor-pointer"
+        >
+          <Menu class="h-4 w-4" />
+        </button>
+
+        <h1 class="truncate text-base font-bold text-fg">{pageTitle}</h1>
+
+        {#if appState.isKidProfile}
+          <Badge tone="success" class="shrink-0">
+            <Sprout class="h-3 w-3" /> Pediatric Growth-Positive View
+          </Badge>
+        {:else if appState.household}
+          <span class="hidden md:inline truncate text-xs text-muted">· {appState.household.name}</span>
+        {/if}
+      </div>
+
+      <div class="flex items-center gap-2 shrink-0">
+        {#if appState.user}
+          <!-- Unified AI Job Queue pill + slide-over drawer (live SSE) -->
+          <JobQueueDrawer />
+        {/if}
+        {#if !appState.loadingSession && !appState.user}
+          <a
+            href="/login"
+            class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-surface-raised px-2.5 text-xs font-medium text-fg hover:bg-hover transition"
+          >
+            <LogIn class="h-3.5 w-3.5 text-primary" />
+            <span>Sign In</span>
+          </a>
+        {/if}
+      </div>
+    </header>
+
+    {#if !appState.loadingSession && !appState.user}
+      <div class="border-b border-primary/25 bg-sidebar-accent/70 px-4 lg:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span class="text-sidebar-accent-fg font-medium">
+          Sign in or create your household account to sync family nutrition logs, pantry inventory, and meal plans.
+        </span>
+        <a
+          href="/login"
+          class="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 font-semibold text-primary-fg hover:brightness-110"
+        >
+          <LogIn class="h-3 w-3" /> Sign In / Register
+        </a>
+      </div>
+    {/if}
+
+    <!-- Page Content -->
+    <main class="flex-1 min-w-0 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
+      {@render children?.()}
+    </main>
+  </div>
+</div>
+
+<!-- Global Hands-Free Voice Mode Overlay -->
+<VoiceModeModal
+  open={appState.voiceModalOpen}
+  agentId={appState.voiceAgentId}
+  onclose={() => appState.closeVoiceMode()}
+/>
+
+<!-- Global Toasts -->
+{#if appState.toasts.length > 0}
+  <div class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)] pointer-events-none">
+    {#each appState.toasts as toast (toast.id)}
+      <div
+        class={`pointer-events-auto flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs font-medium shadow-lg bg-surface ${
+          toast.tone === 'success'
+            ? 'border-success/40 text-fg'
+            : toast.tone === 'danger'
+              ? 'border-danger/40 text-danger'
+              : toast.tone === 'warning'
+                ? 'border-warning/40 text-fg'
+                : 'border-border text-fg'
+        }`}
+      >
+        <span>{toast.message}</span>
+        <button
+          type="button"
+          aria-label="Dismiss notification"
+          onclick={() => appState.dismissToast(toast.id)}
+          class="text-muted hover:text-fg cursor-pointer"
+        >
+          <X class="h-3.5 w-3.5" />
+        </button>
+      </div>
+    {/each}
+  </div>
+{/if}

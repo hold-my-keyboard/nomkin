@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "typeRoots": ["../../node_modules/@types"],
+    "paths": {
+      "playwright-core": [
+        "../../node_modules/.bun/playwright@1.66.0/node_modules/playwright-core/index.d.ts"
+      ],
+      "@meal-plan/db": ["../../packages/db/src/index.ts"],
+      "@meal-plan/ai": ["../../packages/ai/src/index.ts"]
+    }
+  },
+  "include": ["./**/*.ts"]
+}

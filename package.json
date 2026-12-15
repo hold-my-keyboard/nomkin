@@ -1,0 +1,36 @@
+{
+  "name": "meal-plan",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "bun run --parallel --filter='@meal-plan/web' --filter='@meal-plan/agents' --filter='@meal-plan/browser' dev",
+    "dev:web": "bun run --cwd apps/web dev",
+    "dev:agents": "bun run --cwd apps/agents dev",
+    "dev:browser": "bun run --cwd apps/browser dev",
+    "build": "bun run --cwd apps/extension build && (cd apps/web && bun --bun run build)",
+    "check": "bun run --cwd packages/domain typecheck && bun run --cwd packages/ai typecheck && bun run --cwd packages/db typecheck && bun run --cwd packages/crawler typecheck && bun run --cwd packages/nutrition typecheck && bun run --cwd packages/stores typecheck && bun run --cwd packages/ui check && bun run --cwd apps/browser typecheck && bun run --cwd apps/agents typecheck && bun run --cwd apps/extension typecheck && bun run --cwd apps/web check",
+    "test": "bun test packages/domain packages/ai packages/crawler packages/nutrition packages/stores apps/browser apps/agents apps/web apps/extension",
+    "db:up": "docker compose up -d postgres meilisearch searxng",
+    "db:down": "docker compose down",
+    "db:generate": "bun run --cwd packages/db db:generate",
+    "db:migrate": "bun run --cwd packages/db db:migrate",
+    "db:push": "bun run --cwd packages/db db:push",
+    "db:studio": "bun run --cwd packages/db db:studio",
+    "nutrition:import": "bun run --cwd packages/nutrition import:opennutrition",
+    "android:setup": "bash apps/mobile/scripts/android.sh setup-sdk",
+    "android:apk": "bash apps/mobile/scripts/android.sh apk",
+    "android:push": "bash apps/mobile/scripts/android.sh push",
+    "android:devices": "bash apps/mobile/scripts/android.sh devices",
+    "android:pair": "bash apps/mobile/scripts/android.sh pair",
+    "android:connect": "bash apps/mobile/scripts/android.sh connect",
+    "android:logs": "bash apps/mobile/scripts/android.sh logs"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^6.0.3"
+  }
+}

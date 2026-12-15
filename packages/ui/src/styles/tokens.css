@@ -1,0 +1,152 @@
+@import "tailwindcss";
+
+@theme {
+  --color-bg: var(--mp-bg);
+  --color-surface: var(--mp-surface);
+  --color-surface-raised: var(--mp-surface-raised);
+  --color-hover: var(--mp-hover);
+  --color-border: var(--mp-border);
+  --color-input: var(--mp-input);
+  --color-fg: var(--mp-fg);
+  --color-muted: var(--mp-muted);
+  --color-primary: var(--mp-primary);
+  --color-primary-fg: var(--mp-primary-fg);
+  --color-sidebar: var(--mp-sidebar);
+  --color-sidebar-accent: var(--mp-sidebar-accent);
+  --color-sidebar-accent-fg: var(--mp-sidebar-accent-fg);
+  --color-danger: var(--mp-danger);
+  --color-success: var(--mp-success);
+  --color-warning: var(--mp-warning);
+  --color-gold: var(--mp-gold);
+  --color-xp: var(--mp-xp);
+  --color-streak: var(--mp-streak);
+  --color-level: var(--mp-level);
+  --color-macro-protein: #3b82f6;
+  --color-macro-carbs: #f59e0b;
+  --color-macro-fat: #ec4899;
+  --color-macro-fiber: #10b981;
+}
+
+:root {
+  --mp-bg: #f8f6ee;
+  --mp-surface: #ffffff;
+  --mp-surface-raised: #fcfbf6;
+  --mp-hover: #ece9dc;
+  --mp-border: #dcd7c5;
+  --mp-input: #cec8b2;
+  --mp-fg: #1b231d;
+  --mp-muted: #5d685e;
+  --mp-primary: #1e8e4e;
+  --mp-primary-fg: #ffffff;
+  --mp-sidebar: #f0ede2;
+  --mp-sidebar-accent: #dcf5e5;
+  --mp-sidebar-accent-fg: #146637;
+  --mp-danger: #dc3e42;
+  --mp-success: #1b8a4b;
+  --mp-warning: #c98200;
+  --mp-gold: #d99000;
+  --mp-xp: #0ea5e9;
+  --mp-streak: #ea580c;
+  --mp-level: #7c3aed;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-mode="light"]) {
+    --mp-bg: #0b120f;
+    --mp-surface: #121c18;
+    --mp-surface-raised: #182620;
+    --mp-hover: #20322a;
+    --mp-border: #263b32;
+    --mp-input: #304a3f;
+    --mp-fg: #eef7f1;
+    --mp-muted: #95aea0;
+    --mp-primary: #38d97c;
+    --mp-primary-fg: #061a0e;
+    --mp-sidebar: #0e1713;
+    --mp-sidebar-accent: #153425;
+    --mp-sidebar-accent-fg: #a9f7c9;
+    --mp-danger: #f25c61;
+    --mp-success: #38d97c;
+    --mp-warning: #f7c548;
+    --mp-gold: #f7c548;
+    --mp-xp: #38bdf8;
+    --mp-streak: #fb714c;
+    --mp-level: #c084fc;
+  }
+}
+
+html,
+body {
+  background-color: var(--mp-bg);
+  color: var(--mp-fg);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Crisp pixel-art rendering for Nomkin mascot & future retro game sprites */
+.pixel-art {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+/* Clean gamified tactile button bevel */
+.nk-bevel-primary {
+  box-shadow: 0 2px 0 0 color-mix(in srgb, var(--mp-primary) 55%, #000000);
+}
+.nk-bevel-primary:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: 0 1px 0 0 color-mix(in srgb, var(--mp-primary) 55%, #000000);
+}
+
+.nk-bevel-surface {
+  box-shadow: 0 2px 0 0 color-mix(in srgb, var(--mp-border) 85%, #000000);
+}
+.nk-bevel-surface:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: 0 1px 0 0 color-mix(in srgb, var(--mp-border) 85%, #000000);
+}
+
+.nk-bevel-gold {
+  box-shadow: 0 2px 0 0 color-mix(in srgb, var(--mp-gold) 55%, #000000);
+}
+.nk-bevel-gold:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: 0 1px 0 0 color-mix(in srgb, var(--mp-gold) 55%, #000000);
+}
+
+.nk-bevel-danger {
+  box-shadow: 0 2px 0 0 color-mix(in srgb, var(--mp-danger) 55%, #000000);
+}
+.nk-bevel-danger:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: 0 1px 0 0 color-mix(in srgb, var(--mp-danger) 55%, #000000);
+}
+
+.nk-card {
+  box-shadow: 0 2px 0 0 color-mix(in srgb, var(--mp-border) 55%, transparent);
+}
+
+select {
+  line-height: normal;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--mp-border);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--mp-muted);
+}

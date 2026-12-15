@@ -1,0 +1,123 @@
+import type { RequestHandler } from './$types'
+import { isBackgroundAgent } from '@meal-plan/ai'
+import { agentConversations } from '@meal-plan/db'
+import { and, eq } from 'drizzle-orm'
+import { z } from 'zod'
+import { callAgentsJson } from '$lib/server/agents-proxy'
+import { requireHousehold } from '$lib/server/auth'
+import { getDb } from '$lib/server/db'
+import { ApiError, apiError, apiOk, handleApiError, isUuid, parseJsonBody } from '$lib/server/http'
+import { householdScope } from '$lib/server/providers'
+
+const ChatRequestSchema = z.object({
+  agentId: z.string().trim().min(1).max(64).default('kitchen-chat'),
+  conversationId: z.string().uuid().nullable().optional(),
+  memberId: z.string().uuid().nullable().optional(),
+  message: z.string().trim().min(1, 'Message cannot be empty').max(24_000),
+  attachments: z.array(z.unknown()).optional(),
+  sessionOverrides: z.record(z.string(), z.unknown()).optional(),
+})
+
+export const POST: RequestHandler = async ({ locals, request }) => {
+  try {
+    const { user, householdId } = await requireHousehold(locals)
+    const body = await parseJsonBody(request, ChatRequestSchema)
+    const normalizedAgentId = body.agentId.trim().toLowerCase()
+    if (normalizedAgentId === 'product-researcher') {
+      throw new ApiError(
+        403,
+        'Product Researcher runs on the site-global engine via /api/products/research',
+        { code: 'FORBIDDEN' },
+      )
+    }
+    if (isBackgroundAgent(normalizedAgentId)) {
+      throw new ApiError(
+        400,
+        `"${body.agentId}" is an internal background worker. Its runs are tracked in the AI Job Queue, not Kitchen AI chat.`,
+        { code: 'BACKGROUND_AGENT' },
+      )
+    }
+    const db = getDb()
+
+    let conversationId = body.conversationId ?? null
+
+    if (conversationId) {
+      if (!isUuid(conversationId)) throw new ApiError(400, 'Invalid conversationId')
+      const [existing] = await db
+        .select({ id: agentConversations.id, kind: agentConversations.kind })
+        .from(agentConversations)
+        .where(
+          and(
+            eq(agentConversations.id, conversationId),
+            eq(agentConversations.householdId, householdId),
+          ),
+        )
+        .limit(1)
+      if (!existing) throw new ApiError(404, 'Conversation not found')
+      if (existing.kind !== 'user_chat') {
+        throw new ApiError(400, 'Background job traces are read-only and cannot be continued in Kitchen AI chat.', {
+          code: 'BACKGROUND_CONVERSATION',
+        })
+      }
+
+      await db
+        .update(agentConversations)
+        .set({
+          updatedAt: new Date(),
+          ...(body.sessionOverrides ? { sessionOverrides: body.sessionOverrides } : {}),
+        })
+        .where(eq(agentConversations.id, conversationId))
+    } else {
+      const title =
+        body.message.length > 64 ? `${body.message.slice(0, 61).trim()}...` : body.message
+      const [created] = await db
+        .insert(agentConversations)
+        .values({
+          householdId,
+          userId: user.id,
+          agentId: body.agentId,
+          kind: 'user_chat',
+          title,
+          sessionOverrides: body.sessionOverrides ?? {},
+        })
+        .returning({ id: agentConversations.id })
+      conversationId = created?.id ?? null
+    }
+
+    const agentRes = await callAgentsJson<Record<string, unknown>>(
+      `/api/agents/${encodeURIComponent(body.agentId)}/turn`,
+      {
+        method: 'POST',
+        body: {
+          conversationId: conversationId ?? undefined,
+          householdId,
+          scope: householdScope(householdId),
+          memberId: body.memberId ?? undefined,
+          message: body.message,
+          attachments: body.attachments,
+          sessionOverrides: body.sessionOverrides,
+        },
+        timeoutMs: 120_000,
+      },
+    )
+
+    if (!agentRes.ok) {
+      return apiError(
+        agentRes.error ??
+          'AI Agents service is unavailable. Start `bun run dev:agents` or verify your provider credentials in Admin › AI Providers.',
+        agentRes.status,
+        {
+          conversationId,
+          agentsOffline: Boolean(agentRes.offline),
+        },
+      )
+    }
+
+    return apiOk({
+      conversationId,
+      ...(agentRes.data ?? {}),
+    })
+  } catch (err) {
+    return handleApiError(err, 'POST /api/ai/chat')
+  }
+}

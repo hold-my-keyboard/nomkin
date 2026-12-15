@@ -1,0 +1,26 @@
+{
+  "name": "@meal-plan/crawler",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./url-policy": "./src/url-policy.ts",
+    "./kagi": "./src/kagi.ts",
+    "./searxng": "./src/searxng.ts",
+    "./browser-client": "./src/browser-client.ts",
+    "./structured": "./src/structured.ts",
+    "./recipe-extractor": "./src/recipe-extractor.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^6.0.3"
+  }
+}

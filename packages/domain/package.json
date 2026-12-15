@@ -1,0 +1,31 @@
+{
+  "name": "@meal-plan/domain",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./nutrition": "./src/nutrition.ts",
+    "./calibration": "./src/calibration.ts",
+    "./pricing": "./src/pricing.ts",
+    "./ingredients": "./src/ingredients.ts",
+    "./servings": "./src/servings.ts",
+    "./product-guard": "./src/product-guard.ts",
+    "./log-decomposition": "./src/log-decomposition.ts",
+    "./ingredient-parser": "./src/ingredient-parser.ts",
+    "./meal-rollup": "./src/meal-rollup.ts",
+    "./recipe-fingerprint": "./src/recipe-fingerprint.ts",
+    "./recipe-macros": "./src/recipe-macros.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^6.0.3"
+  }
+}

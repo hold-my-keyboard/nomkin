@@ -1,0 +1,14 @@
+{
+  "name": "@meal-plan/mobile",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "setup-sdk": "bash scripts/android.sh setup-sdk",
+    "apk": "bash scripts/android.sh apk",
+    "push": "bash scripts/android.sh push",
+    "devices": "bash scripts/android.sh devices",
+    "pair": "bash scripts/android.sh pair",
+    "connect": "bash scripts/android.sh connect",
+    "logs": "bash scripts/android.sh logs"
+  }
+}

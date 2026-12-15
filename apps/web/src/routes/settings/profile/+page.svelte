@@ -1,0 +1,1335 @@
+<script lang="ts">
+  import { getContext, untrack } from 'svelte'
+  import {
+    ACTIVITY_MULTIPLIERS,
+    calculateDailyTargets,
+    cmToFeetInches,
+    feetInchesToCm,
+    kgToLbs,
+    lbsToKg,
+    type ActivityLevel,
+    type GoalKind,
+  } from '@meal-plan/domain'
+  import {
+    Badge,
+    Button,
+    Card,
+    Select,
+    Switch,
+    ThemePicker,
+    type SelectOption,
+    type ThemePreference,
+    type ThemePreset,
+  } from '@meal-plan/ui'
+  import {
+    Activity,
+    ArrowRight,
+    BookOpen,
+    CheckCircle2,
+    ChevronDown,
+    ChevronRight,
+    Flame,
+    HeartPulse,
+    Loader2,
+    Palette,
+    RotateCcw,
+    Ruler,
+    Save,
+    Scale,
+    ShieldCheck,
+    SlidersHorizontal,
+    Sparkles,
+    Sprout,
+    Target,
+    TrendingDown,
+    TrendingUp,
+    User,
+  } from '@lucide/svelte'
+  import { type HouseholdMemberDTO } from '$lib/client/api'
+  import { appState, isMemberChild } from '$lib/client/state.svelte'
+
+  type UnitSystem = 'imperial' | 'metric'
+
+  interface ThemeAndPrefsContext {
+    preference: ThemePreference
+    active: ThemePreset
+    setPreference: (next: ThemePreference) => void
+    unitSystem?: UnitSystem
+    setUnitSystem?: (next: UnitSystem) => void
+  }
+
+  const themeCtx = getContext<ThemeAndPrefsContext | undefined>('meal-plan:theme')
+
+  const SEX_OPTIONS: SelectOption[] = [
+    { value: 'male', label: 'Male' },
+    { value: 'female', label: 'Female' },
+    { value: 'unspecified', label: 'Prefer not to say / Average' },
+  ]
+
+  const ACTIVITY_CARDS: Array<{
+    id: ActivityLevel
+    label: string
+    multiplier: string
+    steps: string
+    workouts: string
+  }> = [
+    {
+      id: 'sedentary',
+      label: 'Sedentary',
+      multiplier: '×1.20',
+      steps: '< 5,000 steps/day',
+      workouts: 'Desk job, little or no structured exercise',
+    },
+    {
+      id: 'light',
+      label: 'Lightly Active',
+      multiplier: '×1.38',
+      steps: '5,000–7,500 steps/day',
+      workouts: '1–3 light workouts or brisk walks/week',
+    },
+    {
+      id: 'moderate',
+      label: 'Moderately Active',
+      multiplier: '×1.55',
+      steps: '7,500–10,000 steps/day',
+      workouts: '3–5 moderate workouts or lifting sessions/week',
+    },
+    {
+      id: 'active',
+      label: 'Active',
+      multiplier: '×1.73',
+      steps: '10,000–13,000 steps/day',
+      workouts: '6–7 intense workouts or active daily work',
+    },
+    {
+      id: 'very_active',
+      label: 'Very Active',
+      multiplier: '×1.90',
+      steps: '14,000+ steps/day',
+      workouts: 'Physical labor or twice-daily athletic training',
+    },
+  ]
+
+  const ADULT_GOAL_CARDS: Array<{
+    id: Exclude<GoalKind, 'child_growth'>
+    label: string
+    pace: string
+    deltaLabel: string
+    description: string
+  }> = [
+    {
+      id: 'lose_slow',
+      label: 'Lose Slowly',
+      pace: '~0.6 lb/wk',
+      deltaLabel: '-300 kcal/day',
+      description: 'Gentle deficit that preserves lean mass & energy.',
+    },
+    {
+      id: 'lose_moderate',
+      label: 'Lose Moderately',
+      pace: '~1.0 lb/wk',
+      deltaLabel: '-500 kcal/day',
+      description: 'Steady evidence-based fat loss with high satiety protein.',
+    },
+    {
+      id: 'maintain',
+      label: 'Maintain',
+      pace: '0.0 lb/wk',
+      deltaLabel: 'At TDEE',
+      description: 'Hold steady weight, body recomposition & performance.',
+    },
+    {
+      id: 'lean_gain',
+      label: 'Lean Gain',
+      pace: '~+0.5 lb/wk',
+      deltaLabel: '+250 kcal/day',
+      description: 'Controlled surplus for lean muscle accretion.',
+    },
+  ]
+
+  // Fallback local unit state if context wasn't mounted
+  let localUnitFallback = $state<UnitSystem>('imperial')
+  const unitSystem = $derived<UnitSystem>(themeCtx?.unitSystem ?? localUnitFallback)
+
+  function setUnitSystem(next: UnitSystem) {
+    if (themeCtx?.setUnitSystem) {
+      themeCtx.setUnitSystem(next)
+    } else {
+      localUnitFallback = next
+    }
+    syncDisplayFromCanonical(next)
+  }
+
+  // Personal member record for signed-in user
+  const myMember = $derived<HouseholdMemberDTO | null>(
+    appState.currentUserMember ?? appState.activeMember ?? appState.members[0] ?? null,
+  )
+  const canEditProfile = $derived(Boolean(appState.user && myMember && appState.isHouseholdAdmin))
+
+  // Form state (canonical metric + synced imperial display fields)
+  let displayName = $state('')
+  let birthYear = $state(1990)
+  let sex = $state<'male' | 'female' | 'unspecified'>('unspecified')
+  let heightCm = $state(175)
+  let weightKg = $state(80)
+  let bodyFatPctStr = $state('')
+  let activityLevel = $state<ActivityLevel>('moderate')
+  let goalKind = $state<GoalKind>('maintain')
+
+  // Lossless Imperial input mirrors
+  let heightFeet = $state(5)
+  let heightInches = $state(9)
+  let weightLbs = $state(176.4)
+
+  // Quick weigh-in input (in active units)
+  let checkInWeightInput = $state('')
+  let savingCheckIn = $state(false)
+
+  // Custom Doctor / Dietitian Target Override
+  let useCustomOverride = $state(false)
+  let customCalories = $state(2000)
+  let customProteinG = $state(150)
+  let customCarbsG = $state(200)
+  let customFatG = $state(65)
+  let customFiberG = $state(32)
+
+  let showMethodology = $state(false)
+  let savingProfile = $state(false)
+  let hydratedMemberId = $state<string | null>(null)
+
+  function syncDisplayFromCanonical(units: UnitSystem = unitSystem) {
+    const ftIn = cmToFeetInches(heightCm)
+    heightFeet = ftIn.feet
+    heightInches = ftIn.inches
+    weightLbs = kgToLbs(weightKg)
+    checkInWeightInput =
+      units === 'imperial'
+        ? String(kgToLbs(weightKg))
+        : String(Math.round(weightKg * 10) / 10)
+  }
+
+  function hydrateFromMember(m: HouseholdMemberDTO) {
+    displayName = m.displayName || appState.user?.name || ''
+    birthYear = m.birthYear ?? (m.role === 'child' ? new Date().getFullYear() - 8 : 1990)
+    sex = m.sex ?? 'unspecified'
+    heightCm = m.heightCm && m.heightCm > 40 ? m.heightCm : m.role === 'child' ? 128 : 175
+    weightKg = m.weightKg && m.weightKg > 8 ? m.weightKg : m.role === 'child' ? 27 : 80
+    activityLevel = m.activityLevel ?? 'moderate'
+    goalKind = m.role === 'child' ? 'child_growth' : (m.goalKind ?? 'maintain')
+    bodyFatPctStr = ''
+    syncDisplayFromCanonical()
+
+    // Check if member currently has custom targets diverging from formula
+    const age = Math.max(2, new Date().getFullYear() - birthYear)
+    const formula = calculateDailyTargets({
+      ageYears: age,
+      sex,
+      heightCm,
+      weightKg,
+      activityLevel,
+      goal: m.role === 'child' ? 'child_growth' : goalKind,
+      isChild: isMemberChild(m),
+    })
+
+    const savedCal = m.dailyCalorieTarget ?? formula.dailyCalories
+    const savedPro = m.dailyProteinTargetG ?? formula.proteinG
+    const savedCarb = m.dailyCarbsTargetG ?? formula.carbsG
+    const savedFat = m.dailyFatTargetG ?? formula.fatG
+    const savedFib = m.dailyFiberTargetG ?? formula.fiberG
+
+    customCalories = savedCal
+    customProteinG = savedPro
+    customCarbsG = savedCarb
+    customFatG = savedFat
+    customFiberG = savedFib
+
+    const hasExplicitStats = m.heightCm !== null && m.weightKg !== null
+    const diverges =
+      hasExplicitStats &&
+      !isMemberChild(m) &&
+      (Math.abs(savedCal - formula.dailyCalories) > 25 || Math.abs(savedPro - formula.proteinG) > 10)
+    useCustomOverride = diverges
+  }
+
+  $effect(() => {
+    if (myMember && myMember.id !== hydratedMemberId) {
+      hydratedMemberId = myMember.id
+      hydrateFromMember(myMember)
+    } else if (!myMember && hydratedMemberId) {
+      hydratedMemberId = null
+    }
+  })
+
+  let lastSyncedUnitSystem: UnitSystem | null = null
+  $effect(() => {
+    const currentUnits = unitSystem
+    if (lastSyncedUnitSystem !== null && lastSyncedUnitSystem !== currentUnits) {
+      untrack(() => syncDisplayFromCanonical(currentUnits))
+    }
+    lastSyncedUnitSystem = currentUnits
+  })
+
+  function handleImperialHeightChange() {
+    const safeFt = Math.max(2, Math.min(8, Number(heightFeet) || 0))
+    const safeIn = Math.max(0, Math.min(11.9, Number(heightInches) || 0))
+    heightCm = feetInchesToCm(safeFt, safeIn)
+  }
+
+  function handleMetricHeightChange() {
+    const safeCm = Math.max(50, Math.min(250, Number(heightCm) || 170))
+    heightCm = Math.round(safeCm * 10) / 10
+    const ftIn = cmToFeetInches(heightCm)
+    heightFeet = ftIn.feet
+    heightInches = ftIn.inches
+  }
+
+  function handleImperialWeightChange() {
+    const safeLbs = Math.max(15, Math.min(800, Number(weightLbs) || 0))
+    weightKg = lbsToKg(safeLbs)
+    checkInWeightInput = String(safeLbs)
+  }
+
+  function handleMetricWeightChange() {
+    const safeKg = Math.max(7, Math.min(360, Number(weightKg) || 70))
+    weightKg = Math.round(safeKg * 10) / 10
+    weightLbs = kgToLbs(weightKg)
+    checkInWeightInput = String(weightKg)
+  }
+
+  const parsedBodyFatPct = $derived.by((): number | null => {
+    const trimmed = bodyFatPctStr.trim()
+    if (!trimmed) return null
+    const n = Number(trimmed)
+    if (!Number.isFinite(n) || n < 3 || n > 60) return null
+    return Math.round(n * 10) / 10
+  })
+
+  const ageYears = $derived.by(() => {
+    const yr = Number(birthYear)
+    const nowYr = new Date().getFullYear()
+    if (!Number.isFinite(yr) || yr < 1900 || yr > nowYr) return 34
+    return Math.max(2, nowYr - yr)
+  })
+
+  const isPediatric = $derived(
+    Boolean(myMember && isMemberChild(myMember)) || ageYears < 18 || goalKind === 'child_growth',
+  )
+
+  const calc = $derived(
+    calculateDailyTargets({
+      ageYears,
+      sex,
+      heightCm: heightCm > 40 ? heightCm : 172,
+      weightKg: weightKg > 8 ? weightKg : 75,
+      bodyFatPct: parsedBodyFatPct,
+      activityLevel,
+      goal: isPediatric ? 'child_growth' : goalKind,
+      isChild: isPediatric,
+    }),
+  )
+
+  const katchMcArdleActive = $derived(!isPediatric && parsedBodyFatPct !== null)
+
+  const effectiveTargets = $derived.by(() => {
+    if (!isPediatric && useCustomOverride) {
+      return {
+        dailyCalories: Math.max(1200, Math.min(10000, Math.round(Number(customCalories) || calc.dailyCalories))),
+        proteinG: Math.max(20, Math.min(600, Math.round(Number(customProteinG) || calc.proteinG))),
+        carbsG: Math.max(20, Math.min(1200, Math.round(Number(customCarbsG) || calc.carbsG))),
+        fatG: Math.max(20, Math.min(400, Math.round(Number(customFatG) || calc.fatG))),
+        fiberG: Math.max(10, Math.min(150, Math.round(Number(customFiberG) || calc.fiberG))),
+      }
+    }
+    return {
+      dailyCalories: calc.dailyCalories,
+      proteinG: calc.proteinG,
+      carbsG: calc.carbsG,
+      fatG: calc.fatG,
+      fiberG: calc.fiberG,
+    }
+  })
+
+  const macroCalSplit = $derived.by(() => {
+    const pCal = effectiveTargets.proteinG * 4
+    const cCal = effectiveTargets.carbsG * 4
+    const fCal = effectiveTargets.fatG * 9
+    const total = Math.max(1, pCal + cCal + fCal)
+    return {
+      proteinPct: Math.round((pCal / total) * 100),
+      carbsPct: Math.round((cCal / total) * 100),
+      fatPct: Math.max(0, 100 - Math.round((pCal / total) * 100) - Math.round((cCal / total) * 100)),
+    }
+  })
+
+  const waterfallScaleMax = $derived(
+    Math.max(calc.bmr ?? 0, calc.tdee ?? 0, effectiveTargets.dailyCalories, 1),
+  )
+
+  const targetDeltaVsTdee = $derived(
+    calc.tdee !== null ? effectiveTargets.dailyCalories - calc.tdee : 0,
+  )
+
+  function toggleCustomOverride(enabled: boolean) {
+    useCustomOverride = enabled
+    if (enabled) {
+      customCalories = calc.dailyCalories
+      customProteinG = calc.proteinG
+      customCarbsG = calc.carbsG
+      customFatG = calc.fatG
+      customFiberG = calc.fiberG
+    }
+  }
+
+  function resetToFormula() {
+    useCustomOverride = false
+    customCalories = calc.dailyCalories
+    customProteinG = calc.proteinG
+    customCarbsG = calc.carbsG
+    customFatG = calc.fatG
+    customFiberG = calc.fiberG
+  }
+
+  async function saveProfileAndTargets() {
+    if (!myMember || !canEditProfile || savingProfile) return
+    savingProfile = true
+
+    try {
+      const trimmedName = displayName.trim() || myMember.displayName
+
+      // 1. Update Member Biometrics & Clinical Targets
+      const safeBirthYear = Math.max(1900, Math.min(new Date().getFullYear(), Math.round(Number(birthYear) || 1990)))
+      const memberPatch: Record<string, unknown> = {
+        displayName: trimmedName,
+        birthYear: safeBirthYear,
+        sex,
+        heightCm: Math.round(heightCm * 10) / 10,
+        weightKg: Math.round(weightKg * 10) / 10,
+        bodyFatPct: parsedBodyFatPct,
+        activityLevel,
+        goalKind: isPediatric ? 'child_growth' : goalKind,
+      }
+
+      if (!isPediatric && useCustomOverride) {
+        memberPatch.recalculateTargets = false
+        memberPatch.customTargetOverrides = {
+          dailyCalorieTarget: effectiveTargets.dailyCalories,
+          dailyProteinTargetG: effectiveTargets.proteinG,
+          dailyCarbsTargetG: effectiveTargets.carbsG,
+          dailyFatTargetG: effectiveTargets.fatG,
+          dailyFiberTargetG: effectiveTargets.fiberG,
+        }
+      } else {
+        memberPatch.recalculateTargets = true
+        memberPatch.customTargetOverrides = null
+      }
+
+      const memberRes = await fetch(`/api/household/members/${encodeURIComponent(myMember.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(memberPatch),
+      })
+      const memberData = (await memberRes.json().catch(() => ({}))) as {
+        ok?: boolean
+        error?: string
+      }
+      if (!memberRes.ok || memberData.ok === false) {
+        throw new Error(memberData.error ?? `Could not save profile (HTTP ${memberRes.status})`)
+      }
+
+      // 2. Sync Account Display Name + Theme + Unit System via PATCH /api/auth/me
+      const meBody: Record<string, unknown> = {
+        name: trimmedName,
+        unitSystem,
+      }
+      if (themeCtx?.preference) {
+        meBody.themePreference = {
+          ...themeCtx.preference,
+          unitSystem,
+        }
+      }
+      await fetch('/api/auth/me', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(meBody),
+      }).catch(() => {
+        // Non-fatal if profile member already persisted
+      })
+
+      // Dismiss starter dashboard banner once real stats are saved
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(`meal-plan:dismiss-starter-profile-banner:v1:${myMember.id}`, '1')
+      }
+
+      await appState.refreshSession()
+      appState.pushToast(
+        isPediatric
+          ? 'Saved growth-positive profile & daily nutrition targets!'
+          : `Saved profile & targets (${effectiveTargets.dailyCalories} kcal · ${effectiveTargets.proteinG}g protein)!`,
+        'success',
+        4500,
+      )
+    } catch (err) {
+      appState.pushToast(err instanceof Error ? err.message : 'Failed to save profile', 'danger')
+    } finally {
+      savingProfile = false
+    }
+  }
+
+  async function submitQuickWeighIn(e: SubmitEvent) {
+    e.preventDefault()
+    if (!myMember || !canEditProfile || savingCheckIn) return
+    const raw = Number(checkInWeightInput)
+    if (!Number.isFinite(raw) || raw <= 0) {
+      appState.pushToast('Enter a valid weight to log a weigh-in.', 'warning')
+      return
+    }
+
+    const nextKg = unitSystem === 'imperial' ? lbsToKg(raw) : Math.round(raw * 10) / 10
+    if (nextKg < 7 || nextKg > 360) {
+      appState.pushToast('Weight looks out of range — check your units.', 'warning')
+      return
+    }
+
+    savingCheckIn = true
+    try {
+      const weighInPatch: Record<string, unknown> = {
+        weightKg: nextKg,
+        bodyFatPct: parsedBodyFatPct,
+        recalculateTargets: isPediatric || !useCustomOverride,
+      }
+      if (!isPediatric && useCustomOverride) {
+        weighInPatch.customTargetOverrides = {
+          dailyCalorieTarget: effectiveTargets.dailyCalories,
+          dailyProteinTargetG: effectiveTargets.proteinG,
+          dailyCarbsTargetG: effectiveTargets.carbsG,
+          dailyFatTargetG: effectiveTargets.fatG,
+          dailyFiberTargetG: effectiveTargets.fiberG,
+        }
+      }
+      const res = await fetch(`/api/household/members/${encodeURIComponent(myMember.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(weighInPatch),
+      })
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean
+        error?: string
+        targetCalculation?: { dailyCalories?: number; proteinG?: number }
+      }
+      if (!res.ok || data.ok === false) {
+        throw new Error(data.error ?? `Weigh-in failed (HTTP ${res.status})`)
+      }
+
+      weightKg = nextKg
+      weightLbs = kgToLbs(nextKg)
+      await appState.refreshSession()
+
+      const displayWeight =
+        unitSystem === 'imperial' ? `${kgToLbs(nextKg)} lbs` : `${nextKg} kg`
+      const nextCal = data.targetCalculation?.dailyCalories
+      appState.pushToast(
+        `Weight updated to ${displayWeight}${nextCal && !useCustomOverride && !isPediatric ? ` — daily target recalculated to ${nextCal} kcal` : ''}`,
+        'success',
+      )
+    } catch (err) {
+      appState.pushToast(err instanceof Error ? err.message : 'Weigh-in update failed', 'danger')
+    } finally {
+      savingCheckIn = false
+    }
+  }
+</script>
+
+<div class="space-y-5">
+  <!-- Top Profile Header Strip -->
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <div class="min-w-0">
+      <div class="flex flex-wrap items-center gap-2">
+        <h2 class="text-xl font-bold text-fg">My Profile &amp; Goals</h2>
+        {#if appState.user}
+          <Badge tone="primary">
+            <User class="h-3 w-3" /> {appState.user.email}
+          </Badge>
+        {/if}
+        {#if katchMcArdleActive}
+          <Badge tone="success">
+            <Sparkles class="h-3 w-3" /> Katch-McArdle Lean-Mass BMR active
+          </Badge>
+        {/if}
+      </div>
+      <p class="text-xs text-muted mt-0.5">
+        Personalize your theme, measurement units, biometrics, and medically grounded daily nutrition targets.
+      </p>
+    </div>
+
+    {#if canEditProfile}
+      <Button type="button" size="sm" variant="primary" disabled={savingProfile} onclick={saveProfileAndTargets}>
+        {#if savingProfile}
+          <Loader2 class="h-3.5 w-3.5 animate-spin" /> Saving...
+        {:else}
+          <Save class="h-3.5 w-3.5" /> Save My Profile &amp; Targets
+        {/if}
+      </Button>
+    {/if}
+  </div>
+
+  <!-- ========================================================================
+       CARD 1: APPEARANCE & UNITS (ACCOUNT-SYNCED ACROSS DESKTOP & ANDROID)
+       ======================================================================== -->
+  <Card
+    title="Appearance & Measurement Units"
+    subtitle="Synced to your personal account — your theme and unit preferences follow you across desktop and Android."
+  >
+    {#snippet actions()}
+      <Badge tone="success"><CheckCircle2 class="h-3 w-3" /> Account-Synced</Badge>
+    {/snippet}
+
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <!-- Personal Theme Picker -->
+      <div class="lg:col-span-7 space-y-2">
+        <p class="text-xs font-semibold text-fg flex items-center gap-1.5">
+          <Palette class="h-3.5 w-3.5 text-primary" /> Personal Color Palette &amp; Dark Mode
+        </p>
+        {#if themeCtx}
+          <ThemePicker inline={true} preference={themeCtx.preference} onchange={themeCtx.setPreference} />
+        {:else}
+          <p class="text-xs text-muted">Theme context unavailable.</p>
+        {/if}
+      </div>
+
+      <!-- Measurement Unit System Toggle -->
+      <div class="lg:col-span-5 space-y-2.5 lg:border-l lg:border-border lg:pl-5">
+        <p class="text-xs font-semibold text-fg flex items-center gap-1.5">
+          <Ruler class="h-3.5 w-3.5 text-primary" /> Unit System
+        </p>
+        <p class="text-[11px] text-muted leading-relaxed">
+          Choose how height and body weight display across your profile and weigh-ins. Conversions stay lossless in metric storage.
+        </p>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2 pt-1">
+          <button
+            type="button"
+            onclick={() => setUnitSystem('imperial')}
+            aria-pressed={unitSystem === 'imperial'}
+            class={`flex items-center justify-between gap-2 rounded-xl border p-3 text-left transition cursor-pointer ${
+              unitSystem === 'imperial'
+                ? 'border-primary bg-sidebar-accent/45 ring-1 ring-primary/30'
+                : 'border-border bg-surface-raised hover:bg-hover'
+            }`}
+          >
+            <div>
+              <p class="text-xs font-bold text-fg">US Imperial</p>
+              <p class="text-[11px] text-muted">Feet &amp; inches (ft/in), pounds (lbs)</p>
+            </div>
+            {#if unitSystem === 'imperial'}
+              <Badge tone="primary">Active</Badge>
+            {/if}
+          </button>
+
+          <button
+            type="button"
+            onclick={() => setUnitSystem('metric')}
+            aria-pressed={unitSystem === 'metric'}
+            class={`flex items-center justify-between gap-2 rounded-xl border p-3 text-left transition cursor-pointer ${
+              unitSystem === 'metric'
+                ? 'border-primary bg-sidebar-accent/45 ring-1 ring-primary/30'
+                : 'border-border bg-surface-raised hover:bg-hover'
+            }`}
+          >
+            <div>
+              <p class="text-xs font-bold text-fg">Metric (SI)</p>
+              <p class="text-[11px] text-muted">Centimeters (cm), kilograms (kg)</p>
+            </div>
+            {#if unitSystem === 'metric'}
+              <Badge tone="primary">Active</Badge>
+            {/if}
+          </button>
+        </div>
+      </div>
+    </div>
+  </Card>
+
+  {#if !appState.loadingSession && !appState.user}
+    <Card title="Sign in to customize your nutrition targets">
+      <p class="text-xs text-muted">
+        Your personal biometrics, activity level, and clinical macro calculator require a signed-in household account.
+      </p>
+    </Card>
+  {:else if myMember}
+    <!-- ======================================================================
+         CARD 2: BIOMETRICS, QUICK WEIGH-IN & ACTIVITY LEVEL
+         ====================================================================== -->
+    <Card
+      title="Biometrics & Daily Activity"
+      subtitle="Used to compute resting metabolism (BMR), daily energy expenditure (TDEE), and lean-mass protein targets."
+    >
+      {#snippet actions()}
+        {#if katchMcArdleActive}
+          <Badge tone="success"><Sparkles class="h-3 w-3" /> Katch-McArdle Lean-Mass BMR active</Badge>
+        {:else if isPediatric}
+          <Badge tone="success"><Sprout class="h-3 w-3" /> Pediatric Growth-Positive</Badge>
+        {:else}
+          <Badge tone="neutral">Mifflin-St Jeor (1990)</Badge>
+        {/if}
+      {/snippet}
+
+      <div class="space-y-5">
+        <!-- Quick Weight Check-In Strip -->
+        <form
+          onsubmit={submitQuickWeighIn}
+          class="rounded-xl border border-primary/25 bg-sidebar-accent/30 p-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+        >
+          <div class="flex items-center gap-2.5 min-w-0">
+            <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-surface text-primary border border-border">
+              <Scale class="h-4 w-4" />
+            </span>
+            <div class="min-w-0">
+              <p class="font-semibold text-fg">Quick Weight Check-In</p>
+              <p class="text-[11px] text-muted">
+                Update your current weight ({unitSystem === 'imperial' ? 'lbs' : 'kg'}) and refresh daily targets in 1 click.
+              </p>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-2 shrink-0">
+            <div class="relative w-32">
+              <input
+                type="number"
+                step="any"
+                min="10"
+                max="800"
+                bind:value={checkInWeightInput}
+                disabled={!canEditProfile || savingCheckIn}
+                aria-label={`Current weight in ${unitSystem === 'imperial' ? 'lbs' : 'kg'}`}
+                class="h-8 w-full rounded-lg border border-input bg-surface pl-2.5 pr-9 text-xs font-semibold text-fg tabular-nums disabled:opacity-60"
+              />
+              <span class="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-medium text-muted">
+                {unitSystem === 'imperial' ? 'lbs' : 'kg'}
+              </span>
+            </div>
+            <Button
+              type="submit"
+              size="sm"
+              variant="secondary"
+              disabled={!canEditProfile || savingCheckIn}
+            >
+              {#if savingCheckIn}
+                <Loader2 class="h-3.5 w-3.5 animate-spin" /> Updating...
+              {:else}
+                <CheckCircle2 class="h-3.5 w-3.5 text-success" /> Log Weigh-In
+              {/if}
+            </Button>
+          </div>
+        </form>
+
+        <!-- Biometrics Inputs Grid -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-xs">
+          <label class="lg:col-span-2 space-y-1">
+            <span class="font-medium text-muted">Display Name</span>
+            <input
+              type="text"
+              bind:value={displayName}
+              disabled={!canEditProfile}
+              placeholder="Your name"
+              class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg disabled:opacity-60"
+            />
+          </label>
+
+          <label class="space-y-1">
+            <span class="font-medium text-muted flex items-center justify-between">
+              <span>Birth Year</span>
+              <span class="text-[10px] text-primary tabular-nums">{ageYears} yrs</span>
+            </span>
+            <input
+              type="number"
+              min="1910"
+              max={new Date().getFullYear()}
+              bind:value={birthYear}
+              disabled={!canEditProfile}
+              class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg tabular-nums disabled:opacity-60"
+            />
+          </label>
+
+          <div class="space-y-1">
+            <span class="font-medium text-muted block">Biological Sex</span>
+            <Select
+              ariaLabel="Biological sex for BMR equation"
+              items={SEX_OPTIONS}
+              value={sex}
+              disabled={!canEditProfile}
+              onchange={(v) => (sex = v as typeof sex)}
+            />
+          </div>
+
+          <!-- Height (Imperial ft/in OR Metric cm) -->
+          {#if unitSystem === 'imperial'}
+            <div class="space-y-1">
+              <span class="font-medium text-muted flex items-center justify-between">
+                <span>Height</span>
+                <span class="text-[10px] text-muted tabular-nums">{Math.round(heightCm)} cm</span>
+              </span>
+              <div class="grid grid-cols-2 gap-1.5">
+                <div class="relative">
+                  <input
+                    type="number"
+                    min="2"
+                    max="8"
+                    bind:value={heightFeet}
+                    oninput={handleImperialHeightChange}
+                    disabled={!canEditProfile}
+                    aria-label="Height feet"
+                    class="h-9 w-full rounded-lg border border-input bg-surface-raised pl-2.5 pr-6 text-fg tabular-nums disabled:opacity-60"
+                  />
+                  <span class="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-muted">ft</span>
+                </div>
+                <div class="relative">
+                  <input
+                    type="number"
+                    min="0"
+                    max="11"
+                    step="any"
+                    bind:value={heightInches}
+                    oninput={handleImperialHeightChange}
+                    disabled={!canEditProfile}
+                    aria-label="Height inches"
+                    class="h-9 w-full rounded-lg border border-input bg-surface-raised pl-2.5 pr-6 text-fg tabular-nums disabled:opacity-60"
+                  />
+                  <span class="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-muted">in</span>
+                </div>
+              </div>
+            </div>
+          {:else}
+            <label class="space-y-1">
+              <span class="font-medium text-muted flex items-center justify-between">
+                <span>Height (cm)</span>
+                <span class="text-[10px] text-muted tabular-nums">
+                  {cmToFeetInches(heightCm).feet}'{cmToFeetInches(heightCm).inches}"
+                </span>
+              </span>
+              <input
+                type="number"
+                min="60"
+                max="250"
+                step="any"
+                bind:value={heightCm}
+                oninput={handleMetricHeightChange}
+                disabled={!canEditProfile}
+                class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg tabular-nums disabled:opacity-60"
+              />
+            </label>
+          {/if}
+
+          <!-- Weight (Imperial lbs OR Metric kg) -->
+          {#if unitSystem === 'imperial'}
+            <label class="space-y-1">
+              <span class="font-medium text-muted flex items-center justify-between">
+                <span>Weight (lbs)</span>
+                <span class="text-[10px] text-muted tabular-nums">{weightKg.toFixed(1)} kg</span>
+              </span>
+              <input
+                type="number"
+                min="15"
+                max="800"
+                step="any"
+                bind:value={weightLbs}
+                oninput={handleImperialWeightChange}
+                disabled={!canEditProfile}
+                class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg tabular-nums disabled:opacity-60"
+              />
+            </label>
+          {:else}
+            <label class="space-y-1">
+              <span class="font-medium text-muted flex items-center justify-between">
+                <span>Weight (kg)</span>
+                <span class="text-[10px] text-muted tabular-nums">{kgToLbs(weightKg)} lbs</span>
+              </span>
+              <input
+                type="number"
+                min="7"
+                max="360"
+                step="0.2"
+                bind:value={weightKg}
+                oninput={handleMetricWeightChange}
+                disabled={!canEditProfile}
+                class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg tabular-nums disabled:opacity-60"
+              />
+            </label>
+          {/if}
+        </div>
+
+        <!-- Optional Body Fat % Row -->
+        {#if !isPediatric}
+          <div class="rounded-xl border border-border bg-surface-raised p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div class="min-w-0 flex-1 space-y-0.5">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="font-semibold text-fg">Optional Body Fat %</span>
+                {#if katchMcArdleActive}
+                  <Badge tone="success">
+                    <Sparkles class="h-3 w-3" /> Katch-McArdle Lean-Mass BMR active
+                  </Badge>
+                {:else}
+                  <Badge tone="neutral">Leave blank for Mifflin-St Jeor</Badge>
+                {/if}
+              </div>
+              <p class="text-[11px] text-muted">
+                {#if katchMcArdleActive && calc.methodology.leanMassKg !== null}
+                  Using lean body mass ({unitSystem === 'imperial'
+                    ? `${kgToLbs(calc.methodology.leanMassKg)} lbs`
+                    : `${calc.methodology.leanMassKg} kg`}) for higher-precision BMR &amp; ISSN protein targeting.
+                {:else}
+                  If you know your approximate body fat % (DEXA, calipers, smart scale), entering 3–60% activates the lean-mass Katch-McArdle equation.
+                {/if}
+              </p>
+            </div>
+            <div class="relative w-32 shrink-0">
+              <input
+                type="number"
+                min="3"
+                max="60"
+                step="any"
+                bind:value={bodyFatPctStr}
+                disabled={!canEditProfile}
+                placeholder="e.g. 18"
+                aria-label="Optional body fat percentage"
+                class="h-9 w-full rounded-lg border border-input bg-surface pl-2.5 pr-7 text-xs text-fg tabular-nums disabled:opacity-60"
+              />
+              <span class="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-muted">%</span>
+            </div>
+          </div>
+        {/if}
+
+        <!-- Visual Activity Level Selector Cards -->
+        <div class="space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-semibold text-fg flex items-center gap-1.5">
+              <Activity class="h-3.5 w-3.5 text-primary" /> Activity Level
+            </span>
+            <span class="text-[11px] text-muted">Pick the card matching your typical week</span>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+            {#each ACTIVITY_CARDS as card (card.id)}
+              {@const active = activityLevel === card.id}
+              <button
+                type="button"
+                disabled={!canEditProfile}
+                onclick={() => (activityLevel = card.id)}
+                aria-pressed={active}
+                class={`flex flex-col justify-between gap-1.5 rounded-xl border p-3 text-left transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 ${
+                  active
+                    ? 'border-primary bg-sidebar-accent/45 ring-1 ring-primary/30 shadow-2xs'
+                    : 'border-border bg-surface-raised hover:bg-hover'
+                }`}
+              >
+                <div class="flex items-center justify-between gap-1">
+                  <span class="text-xs font-bold text-fg">{card.label}</span>
+                  <span class={`text-[10px] font-semibold tabular-nums ${active ? 'text-primary' : 'text-muted'}`}>
+                    {card.multiplier}
+                  </span>
+                </div>
+                <p class="text-[11px] font-medium text-primary/90">{card.steps}</p>
+                <p class="text-[10px] text-muted leading-snug">{card.workouts}</p>
+              </button>
+            {/each}
+          </div>
+        </div>
+      </div>
+    </Card>
+
+    <!-- ======================================================================
+         CARD 3: GOAL & CLINICAL TARGETS LIVE CALCULATOR
+         ====================================================================== -->
+    <Card
+      title="Goal & Clinical Targets Live Calculator"
+      subtitle="Transparent real-time targets powered by @meal-plan/domain clinical equations and DRI guardrails."
+    >
+      {#snippet actions()}
+        {#if !isPediatric && useCustomOverride}
+          <Button type="button" size="sm" variant="ghost" onclick={resetToFormula}>
+            <RotateCcw class="h-3.5 w-3.5" /> Reset to Formula
+          </Button>
+        {/if}
+      {/snippet}
+
+      <div class="space-y-5">
+        <!-- Goal Selection Cards (Strict Pediatric Guardrail if Child) -->
+        {#if isPediatric}
+          <div class="rounded-xl border border-success/40 bg-success/10 p-4 flex items-start gap-3 text-xs">
+            <Sprout class="h-5 w-5 text-success shrink-0 mt-0.5" />
+            <div class="space-y-1">
+              <p class="font-bold text-fg">Pediatric Growth-Positive Nutrition Mode Active</p>
+              <p class="text-muted leading-relaxed">
+                {calc.note} Weight-loss and calorie-deficit goals are strictly disabled for profiles under 18.
+              </p>
+            </div>
+          </div>
+        {:else}
+          <div class="space-y-2">
+            <span class="text-xs font-semibold text-fg flex items-center gap-1.5">
+              <Target class="h-3.5 w-3.5 text-primary" /> Nutrition Goal
+            </span>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              {#each ADULT_GOAL_CARDS as g (g.id)}
+                {@const active = goalKind === g.id}
+                <button
+                  type="button"
+                  disabled={!canEditProfile}
+                  onclick={() => (goalKind = g.id)}
+                  aria-pressed={active}
+                  class={`flex flex-col gap-1.5 rounded-xl border p-3 text-left transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 ${
+                    active
+                      ? 'border-primary bg-sidebar-accent/45 ring-1 ring-primary/30 shadow-2xs'
+                      : 'border-border bg-surface-raised hover:bg-hover'
+                  }`}
+                >
+                  <div class="flex items-center justify-between gap-1.5">
+                    <span class="text-xs font-bold text-fg flex items-center gap-1">
+                      {#if g.id === 'lose_slow' || g.id === 'lose_moderate'}
+                        <TrendingDown class="h-3.5 w-3.5 text-primary" />
+                      {:else if g.id === 'lean_gain'}
+                        <TrendingUp class="h-3.5 w-3.5 text-success" />
+                      {:else}
+                        <HeartPulse class="h-3.5 w-3.5 text-primary" />
+                      {/if}
+                      {g.label}
+                    </span>
+                    <Badge tone={active ? 'primary' : 'neutral'}>{g.pace}</Badge>
+                  </div>
+                  <p class="text-[11px] font-semibold text-primary tabular-nums">{g.deltaLabel}</p>
+                  <p class="text-[11px] text-muted leading-snug">{g.description}</p>
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/if}
+
+        <!-- Live BMR -> TDEE -> Daily Target Waterfall Bar -->
+        <div class="rounded-xl border border-primary/25 bg-surface-raised p-4 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <Flame class="h-4 w-4 text-primary" />
+              <h3 class="text-sm font-bold text-fg">
+                {isPediatric ? 'Daily Growth Energy & Adequacy Target' : 'Live BMR → TDEE → Daily Target Waterfall'}
+              </h3>
+            </div>
+            {#if !isPediatric}
+              <Badge tone={useCustomOverride ? 'warning' : 'primary'}>
+                {useCustomOverride
+                  ? 'Custom Clinician Override'
+                  : calc.methodology.weeklyRateLbs === 0
+                    ? 'Maintenance'
+                    : `${calc.methodology.weeklyRateLbs > 0 ? '+' : ''}${calc.methodology.weeklyRateLbs} lb/wk projected`}
+              </Badge>
+            {/if}
+          </div>
+
+          {#if !isPediatric && calc.bmr !== null && calc.tdee !== null}
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-3 items-stretch">
+              <!-- Step 1: BMR -->
+              <div class="rounded-xl border border-border bg-surface p-3 space-y-2">
+                <div class="flex items-center justify-between text-[11px]">
+                  <span class="font-semibold text-muted uppercase tracking-wide">1. Resting BMR</span>
+                  <span class="text-[10px] text-muted">{calc.methodology.formulaUsed}</span>
+                </div>
+                <p class="text-xl font-bold text-fg tabular-nums">
+                  {calc.bmr.toLocaleString()} <span class="text-xs font-normal text-muted">kcal</span>
+                </p>
+                <div class="h-2 w-full rounded-full bg-surface-raised overflow-hidden border border-border/70">
+                  <div
+                    class="h-full rounded-full bg-muted/60 transition-all duration-300"
+                    style={`width: ${Math.min(100, Math.round((calc.bmr / waterfallScaleMax) * 100))}%`}
+                  ></div>
+                </div>
+              </div>
+
+              <!-- Step 2: TDEE -->
+              <div class="rounded-xl border border-border bg-surface p-3 space-y-2">
+                <div class="flex items-center justify-between text-[11px]">
+                  <span class="font-semibold text-muted uppercase tracking-wide flex items-center gap-1">
+                    <ArrowRight class="h-3 w-3 text-primary" /> 2. Maintenance TDEE
+                  </span>
+                  <span class="text-[10px] text-primary tabular-nums">×{ACTIVITY_MULTIPLIERS[activityLevel]}</span>
+                </div>
+                <p class="text-xl font-bold text-fg tabular-nums">
+                  {calc.tdee.toLocaleString()} <span class="text-xs font-normal text-muted">kcal</span>
+                </p>
+                <div class="h-2 w-full rounded-full bg-surface-raised overflow-hidden border border-border/70">
+                  <div
+                    class="h-full rounded-full bg-primary/55 transition-all duration-300"
+                    style={`width: ${Math.min(100, Math.round((calc.tdee / waterfallScaleMax) * 100))}%`}
+                  ></div>
+                </div>
+              </div>
+
+              <!-- Step 3: Daily Target -->
+              <div class="rounded-xl border border-primary/45 bg-sidebar-accent/35 p-3 space-y-2">
+                <div class="flex items-center justify-between text-[11px]">
+                  <span class="font-bold text-sidebar-accent-fg uppercase tracking-wide flex items-center gap-1">
+                    <ArrowRight class="h-3 w-3 text-primary" /> 3. Daily Target
+                  </span>
+                  <span class="text-[10px] font-semibold tabular-nums text-primary">
+                    {targetDeltaVsTdee === 0 ? '±0 kcal' : `${targetDeltaVsTdee > 0 ? '+' : ''}${targetDeltaVsTdee} kcal`}
+                  </span>
+                </div>
+                <p class="text-2xl font-extrabold text-fg tabular-nums">
+                  {effectiveTargets.dailyCalories.toLocaleString()} <span class="text-xs font-normal text-muted">kcal/day</span>
+                </p>
+                <div class="h-2 w-full rounded-full bg-surface overflow-hidden border border-primary/30">
+                  <div
+                    class="h-full rounded-full bg-primary transition-all duration-300"
+                    style={`width: ${Math.min(100, Math.round((effectiveTargets.dailyCalories / waterfallScaleMax) * 100))}%`}
+                  ></div>
+                </div>
+              </div>
+            </div>
+          {:else}
+            <div class="rounded-xl border border-success/35 bg-surface p-3.5 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p class="text-xs font-semibold text-muted">Estimated Energy Requirement (EER)</p>
+                <p class="text-2xl font-extrabold text-fg tabular-nums">
+                  {calc.dailyCalories.toLocaleString()} <span class="text-xs font-normal text-muted">kcal/day</span>
+                </p>
+              </div>
+              <Badge tone="success">{calc.methodology.formulaUsed}</Badge>
+            </div>
+          {/if}
+
+          <!-- Proportional Macro Split Bar -->
+          <div class="space-y-2">
+            <div class="flex h-3 w-full overflow-hidden rounded-full border border-border bg-surface">
+              <div
+                class="h-full transition-all duration-300"
+                style={`width: ${macroCalSplit.proteinPct}%; background: var(--color-macro-protein)`}
+                title={`Protein ${macroCalSplit.proteinPct}%`}
+              ></div>
+              <div
+                class="h-full transition-all duration-300"
+                style={`width: ${macroCalSplit.carbsPct}%; background: var(--color-macro-carbs)`}
+                title={`Carbs ${macroCalSplit.carbsPct}%`}
+              ></div>
+              <div
+                class="h-full transition-all duration-300"
+                style={`width: ${macroCalSplit.fatPct}%; background: var(--color-macro-fat)`}
+                title={`Fat ${macroCalSplit.fatPct}%`}
+              ></div>
+            </div>
+
+            <!-- Macro Breakdown Tiles -->
+            <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
+              <div class="rounded-lg border border-border bg-surface p-2.5">
+                <p class="text-[10px] font-medium text-muted">Protein</p>
+                <p class="text-base font-bold tabular-nums" style="color: var(--color-macro-protein)">
+                  {effectiveTargets.proteinG}g
+                </p>
+                <p class="text-[10px] text-muted tabular-nums">{macroCalSplit.proteinPct}% kcal</p>
+              </div>
+              <div class="rounded-lg border border-border bg-surface p-2.5">
+                <p class="text-[10px] font-medium text-muted">Carbs</p>
+                <p class="text-base font-bold tabular-nums" style="color: var(--color-macro-carbs)">
+                  {effectiveTargets.carbsG}g
+                </p>
+                <p class="text-[10px] text-muted tabular-nums">{macroCalSplit.carbsPct}% kcal</p>
+              </div>
+              <div class="rounded-lg border border-border bg-surface p-2.5">
+                <p class="text-[10px] font-medium text-muted">Fat</p>
+                <p class="text-base font-bold tabular-nums" style="color: var(--color-macro-fat)">
+                  {effectiveTargets.fatG}g
+                </p>
+                <p class="text-[10px] text-muted tabular-nums">{macroCalSplit.fatPct}% kcal</p>
+              </div>
+              <div class="rounded-lg border border-border bg-surface p-2.5">
+                <p class="text-[10px] font-medium text-muted">Fiber (IOM AI)</p>
+                <p class="text-base font-bold tabular-nums" style="color: var(--color-macro-fiber)">
+                  {effectiveTargets.fiberG}g
+                </p>
+                <p class="text-[10px] text-muted">14g / 1,000 kcal</p>
+              </div>
+              <div class="rounded-lg border border-border bg-surface p-2.5">
+                <p class="text-[10px] font-medium text-muted">AHA Max Added Sugar</p>
+                <p class="text-base font-bold text-fg tabular-nums">≤ {calc.maxAddedSugarG}g</p>
+                <p class="text-[10px] text-muted">Clinical cap</p>
+              </div>
+              <div class="rounded-lg border border-border bg-surface p-2.5">
+                <p class="text-[10px] font-medium text-muted">Max Sodium</p>
+                <p class="text-base font-bold text-fg tabular-nums">≤ {calc.maxSodiumMg.toLocaleString()} mg</p>
+                <p class="text-[10px] text-muted">AHA / NASEM</p>
+              </div>
+            </div>
+          </div>
+
+          <p class="text-[11px] text-muted">{calc.note}</p>
+        </div>
+
+        <!-- Collapsible Clinical Methodology & Citations Disclosure -->
+        <div class="rounded-xl border border-border bg-surface-raised overflow-hidden">
+          <button
+            type="button"
+            onclick={() => (showMethodology = !showMethodology)}
+            class="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-semibold text-fg hover:bg-hover transition cursor-pointer"
+          >
+            <span class="flex items-center gap-2">
+              <BookOpen class="h-3.5 w-3.5 text-primary" />
+              Clinical Methodology &amp; Citations
+              <Badge tone="neutral">{calc.methodology.formulaUsed}</Badge>
+            </span>
+            {#if showMethodology}
+              <ChevronDown class="h-4 w-4 text-muted" />
+            {:else}
+              <ChevronRight class="h-4 w-4 text-muted" />
+            {/if}
+          </button>
+
+          {#if showMethodology}
+            <div class="border-t border-border bg-surface px-4 py-3 space-y-3 text-xs">
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                <div class="rounded-lg border border-border bg-surface-raised p-2.5">
+                  <p class="text-[10px] text-muted uppercase tracking-wide">Energy Equation</p>
+                  <p class="font-semibold text-fg mt-0.5">{calc.methodology.formulaUsed}</p>
+                </div>
+                <div class="rounded-lg border border-border bg-surface-raised p-2.5">
+                  <p class="text-[10px] text-muted uppercase tracking-wide">Protein Basis</p>
+                  <p class="font-semibold text-fg mt-0.5">{calc.methodology.proteinBasis}</p>
+                </div>
+                <div class="rounded-lg border border-border bg-surface-raised p-2.5">
+                  <p class="text-[10px] text-muted uppercase tracking-wide">Computed BMI</p>
+                  <p class="font-semibold text-fg mt-0.5 tabular-nums">
+                    {calc.methodology.bmi !== null ? calc.methodology.bmi.toFixed(1) : '—'}
+                  </p>
+                </div>
+                <div class="rounded-lg border border-border bg-surface-raised p-2.5">
+                  <p class="text-[10px] text-muted uppercase tracking-wide">Lean Body Mass</p>
+                  <p class="font-semibold text-fg mt-0.5 tabular-nums">
+                    {#if calc.methodology.leanMassKg !== null}
+                      {unitSystem === 'imperial'
+                        ? `${kgToLbs(calc.methodology.leanMassKg)} lbs (${calc.methodology.leanMassKg} kg)`
+                        : `${calc.methodology.leanMassKg} kg`}
+                    {:else}
+                      Enter Body Fat % to compute
+                    {/if}
+                  </p>
+                </div>
+              </div>
+
+              <div class="space-y-1">
+                <p class="text-[11px] font-semibold text-fg flex items-center gap-1.5">
+                  <ShieldCheck class="h-3.5 w-3.5 text-success" /> Evidence-Based Reference Standards
+                </p>
+                <ul class="list-disc pl-5 space-y-0.5 text-[11px] text-muted">
+                  {#each calc.methodology.citations as cite}
+                    <li>{cite}</li>
+                  {/each}
+                </ul>
+              </div>
+            </div>
+          {/if}
+        </div>
+
+        <!-- Optional Custom Doctor / Dietitian Target Override (Adult only) -->
+        {#if !isPediatric}
+          <div class="rounded-xl border border-border bg-surface-raised p-3.5 space-y-3 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <Switch
+                checked={useCustomOverride}
+                disabled={!canEditProfile}
+                label="Custom Doctor / Dietitian Target Override"
+                description="Lock specific calorie & macro targets prescribed by a clinician instead of formula-computed values."
+                onchange={toggleCustomOverride}
+              />
+              {#if useCustomOverride}
+                <Button type="button" size="sm" variant="ghost" onclick={resetToFormula}>
+                  <RotateCcw class="h-3 w-3" /> Reset to Formula
+                </Button>
+              {/if}
+            </div>
+
+            {#if useCustomOverride}
+              <div class="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-2 border-t border-border">
+                <label class="space-y-1">
+                  <span class="text-[11px] text-muted">Daily Calories (kcal)</span>
+                  <input
+                    type="number"
+                    min="1200"
+                    max="10000"
+                    step="25"
+                    bind:value={customCalories}
+                    disabled={!canEditProfile}
+                    class="h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-fg tabular-nums"
+                  />
+                </label>
+                <label class="space-y-1">
+                  <span class="text-[11px] text-muted">Protein (g)</span>
+                  <input
+                    type="number"
+                    min="20"
+                    max="600"
+                    bind:value={customProteinG}
+                    disabled={!canEditProfile}
+                    class="h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-fg tabular-nums"
+                  />
+                </label>
+                <label class="space-y-1">
+                  <span class="text-[11px] text-muted">Carbs (g)</span>
+                  <input
+                    type="number"
+                    min="20"
+                    max="1200"
+                    bind:value={customCarbsG}
+                    disabled={!canEditProfile}
+                    class="h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-fg tabular-nums"
+                  />
+                </label>
+                <label class="space-y-1">
+                  <span class="text-[11px] text-muted">Fat (g)</span>
+                  <input
+                    type="number"
+                    min="20"
+                    max="400"
+                    bind:value={customFatG}
+                    disabled={!canEditProfile}
+                    class="h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-fg tabular-nums"
+                  />
+                </label>
+                <label class="space-y-1">
+                  <span class="text-[11px] text-muted">Fiber (g)</span>
+                  <input
+                    type="number"
+                    min="10"
+                    max="150"
+                    bind:value={customFiberG}
+                    disabled={!canEditProfile}
+                    class="h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-fg tabular-nums"
+                  />
+                </label>
+              </div>
+            {/if}
+          </div>
+        {/if}
+
+        <!-- Bottom Save CTA Bar -->
+        <div class="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
+          <div class="flex items-center gap-2 text-xs text-muted">
+            <SlidersHorizontal class="h-3.5 w-3.5 text-primary shrink-0" />
+            <span>
+              Saving updates your Dashboard rings, Food Log goals, Meal Planner portions, and account theme/unit settings.
+            </span>
+          </div>
+          <Button
+            type="button"
+            size="md"
+            variant="primary"
+            disabled={!canEditProfile || savingProfile}
+            onclick={saveProfileAndTargets}
+          >
+            {#if savingProfile}
+              <Loader2 class="h-4 w-4 animate-spin" /> Saving Profile...
+            {:else}
+              <Save class="h-4 w-4" /> Save My Profile &amp; Targets
+            {/if}
+          </Button>
+        </div>
+      </div>
+    </Card>
+  {/if}
+</div>

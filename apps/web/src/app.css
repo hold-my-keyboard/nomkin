@@ -1,0 +1,2 @@
+@import "@meal-plan/ui/styles/tokens.css";
+@source "../../../packages/ui/src/**/*.{svelte,ts}";

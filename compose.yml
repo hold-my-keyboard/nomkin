@@ -1,0 +1,135 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: mealplan
+      POSTGRES_USER: mealplan
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mealplan_dev}
+    ports:
+      - "${POSTGRES_PORT:-5435}:5432"
+    volumes:
+      - mealplan_pg_data:/var/lib/postgresql/data
+      - ./docker/postgres-init.sql:/docker-entrypoint-initdb.d/01-extensions.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mealplan -d mealplan"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  meilisearch:
+    image: getmeili/meilisearch:v1.12.8@sha256:c9fac23131cca4db95173d41cc50fd5639121ee381795528fdd7522d7978a7b8
+    restart: unless-stopped
+    environment:
+      MEILI_ENV: ${MEILI_ENV:-development}
+      MEILI_MASTER_KEY: ${MEILISEARCH_MASTER_KEY:-mealplan-meili-dev-key}
+      MEILI_NO_ANALYTICS: "true"
+    ports:
+      - "${MEILISEARCH_PORT:-7700}:7700"
+    volumes:
+      - mealplan_meili_data:/meili_data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:7700/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  searxng:
+    image: searxng/searxng:latest@sha256:2c7656ab9a5f6d50783c9345174d126c070de859ac784045b603b90db7effcd0
+    restart: unless-stopped
+    ports:
+      - "${SEARXNG_PORT:-8085}:8080"
+    volumes:
+      - ./docker/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    environment:
+      SEARXNG_BASE_URL: ${SEARXNG_BASE_URL:-http://localhost:8085/}
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+
+  browser:
+    build:
+      context: .
+      dockerfile: apps/browser/Dockerfile
+    restart: unless-stopped
+    environment:
+      PORT: "4200"
+      BROWSER_API_TOKEN: ${BROWSER_API_TOKEN:-dev-browser-token-change-me}
+      BROWSER_MAX_SESSIONS: ${BROWSER_MAX_SESSIONS:-6}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:4200/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+  agents:
+    build:
+      context: .
+      dockerfile: apps/agents/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      meilisearch:
+        condition: service_healthy
+      browser:
+        condition: service_healthy
+    environment:
+      PORT: "4100"
+      DATABASE_URL: postgres://mealplan:${POSTGRES_PASSWORD:-mealplan_dev}@postgres:5432/mealplan
+      MEILISEARCH_URL: http://meilisearch:7700
+      MEILISEARCH_MASTER_KEY: ${MEILISEARCH_MASTER_KEY:-mealplan-meili-dev-key}
+      SEARXNG_URL: http://searxng:8080
+      BROWSER_SERVICE_URL: http://browser:4200
+      BROWSER_API_TOKEN: ${BROWSER_API_TOKEN:-dev-browser-token-change-me}
+      SECRETS_MASTER_KEY: ${SECRETS_MASTER_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      KAGI_API_KEY: ${KAGI_API_KEY:-}
+      USDA_FDC_API_KEY: ${USDA_FDC_API_KEY:-DEMO_KEY}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:4100/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 30s
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      meilisearch:
+        condition: service_healthy
+      agents:
+        condition: service_healthy
+    ports:
+      - "${WEB_PORT:-5173}:3000"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "3000"
+      CONNECTION_IDLE_TIMEOUT: "180"
+      APP_URL: ${APP_URL:-http://localhost:5173}
+      DATABASE_URL: postgres://mealplan:${POSTGRES_PASSWORD:-mealplan_dev}@postgres:5432/mealplan
+      MEILISEARCH_URL: http://meilisearch:7700
+      MEILISEARCH_MASTER_KEY: ${MEILISEARCH_MASTER_KEY:-mealplan-meili-dev-key}
+      SEARXNG_URL: http://searxng:8080
+      AGENTS_URL: http://agents:4100
+      SECRETS_MASTER_KEY: ${SECRETS_MASTER_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      AUTH_SECRET: ${AUTH_SECRET:-dev-auth-secret-change-me-in-production-32-chars-min}
+      USDA_FDC_API_KEY: ${USDA_FDC_API_KEY:-DEMO_KEY}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+volumes:
+  mealplan_pg_data:
+  mealplan_meili_data:
