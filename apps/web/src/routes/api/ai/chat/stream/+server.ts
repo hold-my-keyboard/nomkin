@@ -13,6 +13,8 @@ const ChatStreamSchema = z.object({
   agentId: z.string().trim().min(1).max(64).default('kitchen-chat'),
   conversationId: z.string().uuid().nullable().optional(),
   memberId: z.string().uuid().nullable().optional(),
+  timeZone: z.string().trim().max(100).optional(),
+  timezone: z.string().trim().max(100).optional(),
   message: z.string().trim().min(1, 'Message cannot be empty').max(24_000),
   attachments: z.array(z.unknown()).max(6).optional(),
   sessionOverrides: z.record(z.string(), z.unknown()).optional(),
@@ -115,12 +117,16 @@ export const POST: RequestHandler = async ({ locals, request }) => {
       resolvedMemberId = ownMember?.id ?? null
     }
 
+    const clientTimeZone =
+      body.timeZone ?? body.timezone ?? request.headers.get('x-timezone')?.trim() ?? undefined
+
     const upstreamUrl = `${getAgentsUrl()}/api/agents/${encodeURIComponent(body.agentId)}/turn/stream`
     const upstreamRes = await fetch(upstreamUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'text/event-stream',
+        ...(clientTimeZone ? { 'X-Timezone': clientTimeZone } : {}),
       },
       body: JSON.stringify({
         conversationId: conversationId ?? undefined,
@@ -128,6 +134,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
         userId: user.id,
         scope: householdScope(householdId),
         memberId: resolvedMemberId ?? undefined,
+        timeZone: clientTimeZone,
         message: body.message,
         attachments: body.attachments,
         sessionOverrides: body.sessionOverrides,

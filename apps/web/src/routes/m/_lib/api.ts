@@ -721,10 +721,22 @@ export async function createVoiceSession(params: {
   mode: VoiceModeKind
   providerId?: string
   voice?: string
+  timeZone?: string
 }): Promise<VoiceSessionConfig> {
+  let browserTimeZone = params.timeZone
+  if (!browserTimeZone) {
+    try {
+      browserTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined
+    } catch {
+      browserTimeZone = undefined
+    }
+  }
   const res = await fetchJson<Record<string, unknown>>('/api/ai/voice/session', {
     method: 'POST',
-    body: JSON.stringify(params),
+    body: JSON.stringify({
+      ...params,
+      ...(browserTimeZone ? { timeZone: browserTimeZone } : {}),
+    }),
   })
   if (!res.ok || !res.data) {
     return {
@@ -795,6 +807,12 @@ export async function sendVoiceChatTurn(params: {
   loggedItems: VoiceLoggedItemCard[]
   error?: string
 }> {
+  let browserTimeZone: string | undefined
+  try {
+    browserTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined
+  } catch {
+    browserTimeZone = undefined
+  }
   const res = await fetchJson<Record<string, unknown>>('/api/ai/chat', {
     method: 'POST',
     body: JSON.stringify({
@@ -802,6 +820,7 @@ export async function sendVoiceChatTurn(params: {
       conversationId: params.conversationId ?? undefined,
       memberId: params.memberId ?? undefined,
       householdId: params.householdId ?? undefined,
+      ...(browserTimeZone ? { timeZone: browserTimeZone } : {}),
       message: params.message,
       sessionOverrides:
         params.providerId || params.modelId

@@ -246,6 +246,8 @@ const VoiceSessionSchema = z.object({
   mode: z.enum(['realtime', 'modular']).optional(),
   providerId: z.string().trim().max(64).optional(),
   voice: z.string().trim().max(80).optional(),
+  timeZone: z.string().trim().max(100).optional(),
+  timezone: z.string().trim().max(100).optional(),
 })
 
 const SpeakSchema = z.object({
@@ -1153,11 +1155,14 @@ export async function handlePostVoiceSession(
       )
     }
 
+    const clientTimeZone =
+      body.timeZone ?? body.timezone ?? request.headers.get('x-timezone')?.trim() ?? undefined
     const callAgents = deps?.callAgentsJson ?? callAgentsJson
     const remote = await callAgents<Record<string, unknown>>('/api/ai/voice/session', {
       method: 'POST',
       body: {
         ...body,
+        ...(clientTimeZone ? { timeZone: clientTimeZone } : {}),
         householdId,
         scope,
       },

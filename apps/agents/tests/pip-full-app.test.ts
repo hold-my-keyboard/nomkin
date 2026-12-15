@@ -11,8 +11,9 @@ import { BrowserServiceClient } from '@meal-plan/crawler'
 import { createAgentsApp } from '../src/app'
 import { PARALLEL_READ_ONLY_TOOLS, type AgentStreamEvent } from '../src/runner'
 import { dispatchTool, TOOL_REGISTRY, type ToolExecutionContext } from '../src/tools'
+import { formatDateInTimeZone, formatIsoInTimeZone } from '../src/timezone'
 import { getAppWideMemoryStore } from '../src/tools-app-wide'
-import { executeLogMealCapture } from '../src/tools-food-log'
+import { executeLogMealCapture, parseNaturalEatenTime } from '../src/tools-food-log'
 
 const TEST_HH_ID = '11111111-1111-4111-8111-111111111111'
 const TEST_RYAN_MEMBER_ID = '22222222-2222-4222-8222-222222222221'
@@ -744,6 +745,153 @@ describe('Pip Full-App Tools, Family Messaging & Bulletproof Runner', () => {
     expect(res.response).toContain('230 kcal')
     expect(res.response).toContain('1970 kcal')
     expect(res.response).toContain('Fairlife Core Power Shake')
+
+    await app.close()
+  })
+
+  test('7. timezone handling formats meal clock times, parses spoken local times (EST & EDT), and prevents evening UTC date rollover', async () => {
+    const app = makeTestApp()
+    seedHouseholdFixtures(app)
+
+    // 1. Late evening in EST (9:30 PM EST = 02:30 UTC next day) must stay on Dec 15
+    expect(formatDateInTimeZone(new Date('2026-12-16T02:30:00.000Z'), 'America/New_York')).toBe('2026-12-15')
+
+    // 2. DST-safe spoken local time -> exact UTC instant
+    expect(parseNaturalEatenTime('2026-12-15', '12:00 PM', undefined, 'America/New_York').toISOString()).toBe(
+      '2026-12-15T17:00:00.000Z',
+    )
+    expect(parseNaturalEatenTime('2026-07-15', '12:00 PM', undefined, 'America/New_York').toISOString()).toBe(
+      '2026-07-15T16:00:00.000Z',
+    )
+    expect(formatIsoInTimeZone(new Date('2026-12-15T17:15:00.000Z'), 'America/New_York')).toBe(
+      '2026-12-15T12:15:00-05:00',
+    )
+
+    // 3. Seed logs with exact UTC timestamps (9:00 AM, 12:00 PM, 12:15 PM EST) and read back in America/New_York
+    const nyCtx = makeTestCtx(app, { timeZone: 'America/New_York' })
+    await executeLogMealCapture(
+      {
+        rawInputText: 'Coffee with Creamer',
+        logDate: '2026-12-15',
+        loggedAt: '2026-12-15T14:00:00.000Z',
+        entries: [
+          {
+            entryKind: 'product',
+            title: 'Coffee with Creamer',
+            mealSlot: 'breakfast',
+            servings: 1,
+            calories: 110,
+            proteinG: 1,
+            carbsG: 14,
+            fatG: 5,
+            fiberG: 0,
+            enrichmentStatus: 'verified',
+          },
+        ],
+      },
+      nyCtx,
+    )
+    const wrapCap = await executeLogMealCapture(
+      {
+        rawInputText: 'Homemade Chicken Salad Wrap',
+        logDate: '2026-12-15',
+        loggedAt: '2026-12-15T17:00:00.000Z',
+        entries: [
+          {
+            entryKind: 'meal',
+            title: 'Homemade Chicken Salad Wrap',
+            mealSlot: 'lunch',
+            servings: 1,
+            calories: 493,
+            proteinG: 73,
+            carbsG: 20,
+            fatG: 12,
+            fiberG: 8,
+            enrichmentStatus: 'verified',
+          },
+        ],
+      },
+      nyCtx,
+    )
+    await executeLogMealCapture(
+      {
+        rawInputText: 'Bai Cocofusions Puna Coconut Pineapple',
+        logDate: '2026-12-15',
+        loggedAt: '2026-12-15T17:15:00.000Z',
+        entries: [
+          {
+            entryKind: 'product',
+            title: 'Bai Cocofusions Puna Coconut Pineapple',
+            mealSlot: 'drink',
+            servings: 1,
+            calories: 10,
+            proteinG: 0,
+            carbsG: 2,
+            fatG: 0,
+            fiberG: 0,
+            enrichmentStatus: 'verified',
+          },
+        ],
+      },
+      nyCtx,
+    )
+
+    const dayRes = await dispatchTool('get_day_food_logs', { logDate: '2026-12-15' }, nyCtx)
+    expect(dayRes.ok).toBe(true)
+    const raw = dayRes.raw as {
+      timeZone: string
+      entries: Array<{ title: string; clockTime: string; loggedAt: string }>
+    }
+    expect(raw.timeZone).toBe('America/New_York')
+    expect(raw.entries.map((e) => [e.title, e.clockTime])).toEqual([
+      ['Coffee with Creamer', '9:00 AM'],
+      ['Homemade Chicken Salad Wrap', '12:00 PM'],
+      ['Bai Cocofusions Puna Coconut Pineapple', '12:15 PM'],
+    ])
+    expect(raw.entries[1]!.loggedAt).toBe('2026-12-15T12:00:00-05:00')
+
+    // 4. Updating eatenTime in America/New_York stores exact UTC and formats local clockTime
+    const updRes = await dispatchTool(
+      'update_food_log',
+      { logId: wrapCap.primaryLog!.id, eatenTime: '10:30 AM' },
+      nyCtx,
+    )
+    expect(updRes.ok).toBe(true)
+    expect((updRes.raw as { clockTime: string }).clockTime).toBe('10:30 AM')
+    expect(app.dbRuntime.memory.foodLogs.get(wrapCap.primaryLog!.id)?.loggedAt.toISOString()).toBe(
+      '2026-12-15T15:30:00.000Z',
+    )
+
+    // 5. End-to-end HTTP turn forwards timeZone into runner & deterministic fallback readout
+    const faux = fauxProvider({
+      provider: 'xai',
+      models: [{ id: 'grok-4', reasoning: false, input: ['text'], contextWindow: 128000 }],
+    })
+    app.providers.registerRuntimeProvider(faux.provider, TEST_HH_SCOPE)
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall('get_day_food_logs', { logDate: '2026-12-15' })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage([], { stopReason: 'stop' }),
+      fauxAssistantMessage([], { stopReason: 'stop' }),
+    ])
+
+    const httpRes = await app.app.request('/api/agents/kitchen-chat/turn', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        householdId: TEST_HH_ID,
+        memberId: TEST_RYAN_MEMBER_ID,
+        userId: TEST_RYAN_USER_ID,
+        timeZone: 'America/New_York',
+        message: 'What did I eat today?',
+      }),
+    })
+    expect(httpRes.status).toBe(200)
+    const body = (await httpRes.json()) as { ok: boolean; response: string }
+    expect(body.ok).toBe(true)
+    expect(body.response).toContain('9:00 AM')
+    expect(body.response).toContain('10:30 AM')
+    expect(body.response).toContain('12:15 PM')
+    expect(body.response).not.toContain('5:15 PM')
 
     await app.close()
   })

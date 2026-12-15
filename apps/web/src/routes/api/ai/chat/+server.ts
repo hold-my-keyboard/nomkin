@@ -13,6 +13,8 @@ const ChatRequestSchema = z.object({
   agentId: z.string().trim().min(1).max(64).default('kitchen-chat'),
   conversationId: z.string().uuid().nullable().optional(),
   memberId: z.string().uuid().nullable().optional(),
+  timeZone: z.string().trim().max(100).optional(),
+  timezone: z.string().trim().max(100).optional(),
   message: z.string().trim().min(1, 'Message cannot be empty').max(24_000),
   attachments: z.array(z.unknown()).optional(),
   sessionOverrides: z.record(z.string(), z.unknown()).optional(),
@@ -116,6 +118,9 @@ export const POST: RequestHandler = async ({ locals, request }) => {
       resolvedMemberId = ownMember?.id ?? null
     }
 
+    const clientTimeZone =
+      body.timeZone ?? body.timezone ?? request.headers.get('x-timezone')?.trim() ?? undefined
+
     const agentRes = await callAgentsJson<Record<string, unknown>>(
       `/api/agents/${encodeURIComponent(body.agentId)}/turn`,
       {
@@ -126,6 +131,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
           userId: user.id,
           scope: householdScope(householdId),
           memberId: resolvedMemberId ?? undefined,
+          timeZone: clientTimeZone,
           message: body.message,
           attachments: body.attachments,
           sessionOverrides: body.sessionOverrides,

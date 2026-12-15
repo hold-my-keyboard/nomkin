@@ -43,6 +43,12 @@ import { parseProviderScope, type ProviderManager } from './providers'
 import type { RecipeHunter } from './recipe-hunter'
 import type { LocalStoreMatcher } from './store-matcher'
 import {
+  formatClock12hInTimeZone,
+  formatDateInTimeZone,
+  getZonedParts,
+  resolveEffectiveTimeZone,
+} from './timezone'
+import {
   buildPiTools,
   dispatchTool,
   TOOL_REGISTRY,
@@ -90,6 +96,8 @@ export interface AgentTurnRequest {
   userId?: string | null
   scope?: SecretScope
   memberId?: string
+  /** Optional IANA timezone for the active user/browser (e.g. "America/New_York"). */
+  timeZone?: string
   message: string
   attachments?: AgentTurnAttachment[]
   sessionOverrides?: AgentSessionOverrides
@@ -214,6 +222,7 @@ export interface AgentRunner {
     householdId?: string
     memberId?: string
     userId?: string | null
+    timeZone?: string
     voiceMode?: boolean
   }): Promise<Record<string, TemplateValue>>
   setRuntimeToolDeps?(deps: AgentRunnerToolDeps): void
@@ -440,10 +449,15 @@ export function createAgentRunner(params: {
     householdId?: string
     memberId?: string
     userId?: string | null
+    timeZone?: string
     voiceMode?: boolean
   }): Promise<Record<string, TemplateValue>> {
-    const todayDate = new Date().toISOString().slice(0, 10)
-    const seasonalProduce = getSeasonalProduceForMonth(new Date().getMonth() + 1).join(', ')
+    const now = new Date()
+    const effectiveTz = resolveEffectiveTimeZone(opts.timeZone)
+    const todayDate = formatDateInTimeZone(now, effectiveTz)
+    const currentTime = formatClock12hInTimeZone(now, effectiveTz)
+    const timeZoneLabel = effectiveTz ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC'
+    const seasonalProduce = getSeasonalProduceForMonth(getZonedParts(now, effectiveTz).month).join(', ')
 
     const defaults: Record<string, TemplateValue> = {
       familyName: 'Your Family',
@@ -451,6 +465,8 @@ export function createAgentRunner(params: {
       familyMembers: 'No other family members recorded yet.',
       unreadMessagesNote: 'None',
       todayDate,
+      currentTime,
+      timeZone: timeZoneLabel,
       approvedStores: 'Not yet configured',
       kitchenEquipment: 'oven, stovetop, microwave',
       dinnerwareSummary: 'Standard Dinner Plate (26.7 cm / 10.5 in), Everyday Bowl (15.2 cm / 6 in)',
@@ -851,11 +867,13 @@ export function createAgentRunner(params: {
           .map(([toolName]) => toolName)
 
     // Layer 1 (source) + Layer 2 (DB overrides) + Layer 3 (per-session overlays)
+    const effectiveTimeZone = resolveEffectiveTimeZone(req.timeZone)
     const registry = await docsManager.getEffectiveRegistry(req.sessionOverrides?.sections)
     const templateValues = await buildHouseholdTemplateValues({
       householdId: req.householdId,
       memberId: req.memberId,
       userId: req.userId,
+      timeZone: effectiveTimeZone,
       voiceMode: req.voiceMode,
     })
 
@@ -1054,6 +1072,7 @@ export function createAgentRunner(params: {
       userId: req.userId ?? null,
       scope,
       memberId: req.memberId,
+      timeZone: effectiveTimeZone,
       sessionId: conversationId,
       decisionProviderId: agentConfig.decisionProviderId,
       decisionModelId: agentConfig.decisionModelId,

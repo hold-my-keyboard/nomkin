@@ -10,6 +10,7 @@ import { isUuid, type AgentDbRuntime } from './db'
 import type { AgentDocsManager } from './docs'
 import { parseProviderScope, type ProviderManager } from './providers'
 import type { AgentRunner } from './runner'
+import { resolveEffectiveTimeZone } from './timezone'
 import { buildPiTools, dispatchTool, type ToolExecutionContext } from './tools'
 import {
   buildFoodLogTools,
@@ -34,6 +35,7 @@ export interface VoiceSessionRequest {
   voice?: string
   householdId?: string
   memberId?: string
+  timeZone?: string
   scope?: SecretScope
 }
 
@@ -42,6 +44,7 @@ export interface VoiceToolCallRequest {
   args: Record<string, unknown>
   householdId?: string
   memberId?: string
+  timeZone?: string
   scope?: SecretScope
   sessionId?: string
 }
@@ -240,6 +243,7 @@ export function createVoiceService(params: {
       householdId: req.householdId,
       scope,
       memberId: req.memberId,
+      timeZone: resolveEffectiveTimeZone(req.timeZone),
       sessionId: req.sessionId || `voice-${Date.now()}`,
       collectedProductCards: [],
       collectedLoggedItems: [],
@@ -449,6 +453,7 @@ export function createVoiceService(params: {
     const templateValues = await runner.buildHouseholdTemplateValues({
       householdId: req.householdId,
       memberId: req.memberId,
+      timeZone: resolveEffectiveTimeZone(req.timeZone),
       voiceMode: true,
     })
     const instructions = docsManager.renderAgentSystemPrompt({

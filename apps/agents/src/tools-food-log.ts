@@ -41,6 +41,14 @@ import {
   type StoredFoodLogRecord,
   type StoredProductRecord,
 } from './db'
+import {
+  formatClock12hInTimeZone,
+  formatDateInTimeZone,
+  formatIsoInTimeZone,
+  getHourInTimeZone,
+  getZonedParts,
+  zonedWallTimeToUtcDate,
+} from './timezone'
 import type { LoggedItemSummary, ProductCardSummary, RegisteredTool, ToolExecutionContext } from './tools'
 import { getAppWideMemoryStore, isPediatricMember, type StoredHouseholdMemberRecord } from './tools-app-wide'
 
@@ -81,8 +89,8 @@ function formatProductDisplayName(brand: string | null | undefined, name: string
   return `${cleanBrand} ${cleanName}`
 }
 
-function todayIsoDate(): string {
-  return new Date().toISOString().slice(0, 10)
+function todayIsoDate(timeZone?: string): string {
+  return formatDateInTimeZone(new Date(), timeZone)
 }
 
 function slugify(value: string): string {
@@ -1606,7 +1614,7 @@ const SolidifyMealLogArgsSchema = z.object({
 const LogMealCaptureArgsSchema = z.object({
   rawInputText: z.string().min(1),
   mealSlot: z.enum(['breakfast', 'lunch', 'dinner', 'snack', 'drink']).optional(),
-  logDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default(() => todayIsoDate()),
+  logDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   eatenTime: z.string().max(64).optional(),
   loggedAt: z.string().max(64).optional(),
   forceDuplicate: z.boolean().default(false),
@@ -1634,19 +1642,18 @@ const DUPLICATE_STOPWORDS = new Set([
   'one', 'two', 'three', 'four', 'five', 'half', 'quarter', 'large', 'small', 'medium', 'light',
 ])
 
-export function formatClock12h(dt: Date | string | null | undefined): string {
-  if (!dt) return ''
-  const d = dt instanceof Date ? dt : new Date(dt)
-  if (Number.isNaN(d.getTime())) return ''
-  const h24 = d.getHours()
-  const mins = String(d.getMinutes()).padStart(2, '0')
-  const suffix = h24 >= 12 ? 'PM' : 'AM'
-  const h12 = h24 % 12 === 0 ? 12 : h24 % 12
-  return `${h12}:${mins} ${suffix}`
+export function formatClock12h(
+  dt: Date | string | null | undefined,
+  timeZone?: string,
+): string {
+  return formatClock12hInTimeZone(dt, timeZone)
 }
 
-export function inferMealSlotFromDate(dt: Date): 'breakfast' | 'lunch' | 'dinner' | 'snack' {
-  const h = dt.getHours()
+export function inferMealSlotFromDate(
+  dt: Date,
+  timeZone?: string,
+): 'breakfast' | 'lunch' | 'dinner' | 'snack' {
+  const h = getHourInTimeZone(dt, timeZone)
   if (h >= 5 && h < 11) return 'breakfast'
   if (h >= 11 && h < 15) return 'lunch'
   if (h >= 17 && h < 21) return 'dinner'
@@ -1657,21 +1664,23 @@ export function parseNaturalEatenTime(
   logDate: string,
   eatenTime?: string | null,
   loggedAt?: string | null,
+  timeZone?: string,
 ): Date {
   if (loggedAt) {
     const parsedIso = new Date(loggedAt)
     if (!Number.isNaN(parsedIso.getTime())) return parsedIso
   }
   const now = new Date()
+  const nowParts = getZonedParts(now, timeZone)
   const [y, m, d] = logDate.split('-').map(Number)
-  const safeY = Number.isFinite(y) ? y! : now.getFullYear()
-  const safeM = Number.isFinite(m) ? m! - 1 : now.getMonth()
-  const safeD = Number.isFinite(d) ? d! : now.getDate()
+  const safeY = Number.isFinite(y) ? y! : nowParts.year
+  const safeM = Number.isFinite(m) ? m! : nowParts.month
+  const safeD = Number.isFinite(d) ? d! : nowParts.day
 
   if (eatenTime && eatenTime.trim()) {
     const clean = eatenTime.trim().toLowerCase()
-    if (clean === 'noon') return new Date(safeY, safeM, safeD, 12, 0, 0, 0)
-    if (clean === 'midnight') return new Date(safeY, safeM, safeD, 0, 0, 0, 0)
+    if (clean === 'noon') return zonedWallTimeToUtcDate(safeY, safeM, safeD, 12, 0, timeZone)
+    if (clean === 'midnight') return zonedWallTimeToUtcDate(safeY, safeM, safeD, 0, 0, timeZone)
     const match = clean.match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.|a|p)?\b/)
     if (match) {
       let hh = Number(match[1])
@@ -1680,15 +1689,15 @@ export function parseNaturalEatenTime(
       if (meridiem.startsWith('p') && hh < 12) hh += 12
       else if (meridiem.startsWith('a') && hh === 12) hh = 0
       if (hh >= 0 && hh <= 23) {
-        return new Date(safeY, safeM, safeD, hh, mm, 0, 0)
+        return zonedWallTimeToUtcDate(safeY, safeM, safeD, hh, mm, timeZone)
       }
     }
   }
 
-  // Default to current clock time if logDate is today, else 12:00 local on logDate
-  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+  // Default to current clock time if logDate is today, else current local clock on logDate
+  const todayStr = formatDateInTimeZone(now, timeZone)
   if (logDate === todayStr) return now
-  return new Date(safeY, safeM, safeD, now.getHours(), now.getMinutes(), 0, 0)
+  return zonedWallTimeToUtcDate(safeY, safeM, safeD, nowParts.hour, nowParts.minute, timeZone)
 }
 
 function tokenizeFoodKeywords(text: string): Set<string> {
@@ -1822,7 +1831,7 @@ export async function findPossibleDuplicateFoodLogs(
       (sharedCount >= 1 && overlapRatio >= 0.75 && (closeInTime || minLen === 1))
 
     if (isLikelyDupe) {
-      const clock = formatClock12h(log.loggedAt)
+      const clock = formatClock12h(log.loggedAt, ctx.timeZone)
       const timeNote =
         minutesApart !== null && minutesApart <= 180
           ? `logged around ${clock}`
@@ -1831,7 +1840,7 @@ export async function findPossibleDuplicateFoodLogs(
         id: log.id,
         title: log.title,
         logDate: log.logDate,
-        loggedAt: new Date(log.loggedAt).toISOString(),
+        loggedAt: formatIsoInTimeZone(log.loggedAt, ctx.timeZone),
         clockTime: clock,
         calories: Math.round(log.calories),
         proteinG: Math.round(log.proteinG * 10) / 10,
@@ -1867,12 +1876,13 @@ export async function executeLogMealCapture(
   ctx: ToolExecutionContext,
   deps?: { enqueueSolidify?: SolidifyEnqueuer },
 ): Promise<LogMealCaptureResult> {
-  const args = LogMealCaptureArgsSchema.parse(rawArgs)
+  const parsed = LogMealCaptureArgsSchema.parse(rawArgs)
+  const args = { ...parsed, logDate: parsed.logDate ?? todayIsoDate(ctx.timeZone) }
   const effectiveMemberId = args.memberId ?? ctx.memberId ?? 'default-member'
   const effectiveHouseholdId = ctx.householdId ?? 'default-household'
   const now = new Date()
-  const effectiveLoggedAt = parseNaturalEatenTime(args.logDate, args.eatenTime, args.loggedAt)
-  const effectiveMealSlot = args.mealSlot ?? inferMealSlotFromDate(effectiveLoggedAt)
+  const effectiveLoggedAt = parseNaturalEatenTime(args.logDate, args.eatenTime, args.loggedAt, ctx.timeZone)
+  const effectiveMealSlot = args.mealSlot ?? inferMealSlotFromDate(effectiveLoggedAt, ctx.timeZone)
 
   // Smart duplicate check before inserting a new entry (unless user explicitly confirmed forceDuplicate: true)
   if (!args.forceDuplicate) {
@@ -2442,7 +2452,7 @@ export function buildFoodLogTools(deps?: BuildFoodLogToolsDeps): Record<string, 
     async execute(rawArgs, ctx) {
       const args = z
         .object({
-          logDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default(() => todayIsoDate()),
+          logDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default(() => todayIsoDate(ctx.timeZone)),
           memberId: z.string().optional(),
         })
         .parse(rawArgs ?? {})
@@ -2519,8 +2529,8 @@ export function buildFoodLogTools(deps?: BuildFoodLogToolsDeps): Record<string, 
           id: log.id,
           title: log.title,
           logDate: log.logDate,
-          loggedAt: new Date(log.loggedAt).toISOString(),
-          clockTime: formatClock12h(log.loggedAt),
+          loggedAt: formatIsoInTimeZone(log.loggedAt, ctx.timeZone),
+          clockTime: formatClock12h(log.loggedAt, ctx.timeZone),
           entryKind: log.entryKind ?? 'quick_manual',
           enrichmentStatus: log.enrichmentStatus,
           servings: log.servings,
@@ -2551,6 +2561,7 @@ export function buildFoodLogTools(deps?: BuildFoodLogToolsDeps): Record<string, 
         return {
           ok: true,
           logDate: args.logDate,
+          timeZone: ctx.timeZone ?? null,
           memberName: member?.displayName ?? null,
           isChildProfile: true,
           count: entries.length,
@@ -2590,6 +2601,7 @@ export function buildFoodLogTools(deps?: BuildFoodLogToolsDeps): Record<string, 
       return {
         ok: true,
         logDate: args.logDate,
+        timeZone: ctx.timeZone ?? null,
         memberName: member?.displayName ?? null,
         isChildProfile: false,
         count: entries.length,
@@ -2645,13 +2657,13 @@ export function buildFoodLogTools(deps?: BuildFoodLogToolsDeps): Record<string, 
         if (!existing) return null
         if (ctx.householdId && existing.householdId !== ctx.householdId) return null
         const nextTime = args.eatenTime
-          ? parseNaturalEatenTime(existing.logDate, args.eatenTime)
+          ? parseNaturalEatenTime(existing.logDate, args.eatenTime, undefined, ctx.timeZone)
           : existing.loggedAt
         const rec: StoredFoodLogRecord = {
           ...existing,
           title: args.title ?? existing.title,
           loggedAt: nextTime,
-          mealSlot: args.eatenTime ? inferMealSlotFromDate(nextTime) : existing.mealSlot,
+          mealSlot: args.eatenTime ? inferMealSlotFromDate(nextTime, ctx.timeZone) : existing.mealSlot,
           servings: args.servings ?? existing.servings,
           calories: args.calories !== undefined ? Math.round(args.calories) : existing.calories,
           proteinG: args.proteinG !== undefined ? round1(args.proteinG) : existing.proteinG,
@@ -2675,13 +2687,13 @@ export function buildFoodLogTools(deps?: BuildFoodLogToolsDeps): Record<string, 
           const [existing] = await db.select().from(foodLogs).where(whereClause).limit(1)
           if (!existing) return null
           const nextTime = args.eatenTime
-            ? parseNaturalEatenTime(existing.logDate, args.eatenTime)
+            ? parseNaturalEatenTime(existing.logDate, args.eatenTime, undefined, ctx.timeZone)
             : undefined
           const [saved] = await db
             .update(foodLogs)
             .set({
               ...(args.title !== undefined ? { title: args.title } : {}),
-              ...(nextTime ? { loggedAt: nextTime, mealSlot: inferMealSlotFromDate(nextTime) } : {}),
+              ...(nextTime ? { loggedAt: nextTime, mealSlot: inferMealSlotFromDate(nextTime, ctx.timeZone) } : {}),
               ...(args.servings !== undefined ? { servings: args.servings } : {}),
               ...(args.calories !== undefined ? { calories: Math.round(args.calories) } : {}),
               ...(args.proteinG !== undefined ? { proteinG: round1(args.proteinG) } : {}),
@@ -2708,7 +2720,7 @@ export function buildFoodLogTools(deps?: BuildFoodLogToolsDeps): Record<string, 
       return {
         ok: true,
         log: summary,
-        clockTime: formatClock12h(updated.loggedAt),
+        clockTime: formatClock12h(updated.loggedAt, ctx.timeZone),
         url: `/log?date=${encodeURIComponent(updated.logDate)}&focus=${encodeURIComponent(updated.id)}`,
       }
     },

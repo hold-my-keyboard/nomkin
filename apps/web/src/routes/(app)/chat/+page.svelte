@@ -1025,10 +1025,18 @@
     void scrollToBottom()
 
     try {
+      let browserTimeZone: string | undefined
+      try {
+        browserTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined
+      } catch {
+        browserTimeZone = undefined
+      }
+
       const payload = {
         agentId: selectedAgentId,
         conversationId: activeConversationId,
         memberId: appState.activeMemberId,
+        timeZone: browserTimeZone,
         message: trimmed,
         attachments: attachedNow.length
           ? attachedNow.map((p) => ({
@@ -1043,7 +1051,11 @@
 
       const res = await fetch('/api/ai/chat/stream', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+          ...(browserTimeZone ? { 'X-Timezone': browserTimeZone } : {}),
+        },
         credentials: 'include',
         body: JSON.stringify(payload),
       })

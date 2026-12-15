@@ -79,6 +79,7 @@ import type { ProviderManager } from './providers'
 import type { RecipeHunter } from './recipe-hunter'
 import type { AgentRunner } from './runner'
 import type { LocalStoreMatcher } from './store-matcher'
+import { formatClock12hInTimeZone, formatDateInTimeZone } from './timezone'
 import { buildAppWideTools } from './tools-app-wide'
 import { buildCookbookTools } from './tools-cookbook'
 import {
@@ -172,6 +173,8 @@ export interface ToolExecutionContext {
   userId?: string | null
   scope?: SecretScope
   memberId?: string
+  /** Optional IANA timezone for the active user/browser (e.g. "America/New_York"). */
+  timeZone?: string
   sessionId: string
   decisionProviderId?: string | null
   decisionModelId?: string | null
@@ -196,8 +199,8 @@ export interface RegisteredTool {
 
 const CHALLENGE_RE = /(verify you are human|just a moment\.\.\.|attention required! \| cloudflare|robot or human\?|press & hold|recaptcha|hcaptcha|turnstile)/i
 
-function todayIsoDate(): string {
-  return new Date().toISOString().slice(0, 10)
+function todayIsoDate(timeZone?: string): string {
+  return formatDateInTimeZone(new Date(), timeZone)
 }
 
 function stripHtmlToText(html: string): string {
@@ -1727,7 +1730,7 @@ const logFoodTool: RegisteredTool = {
         loggedAt: z.string().max(64).optional(),
         forceDuplicate: z.boolean().default(false),
         mealSlot: z.enum(['breakfast', 'lunch', 'dinner', 'snack', 'drink']).optional(),
-        logDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default(todayIsoDate()),
+        logDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default(() => todayIsoDate(ctx.timeZone)),
         memberId: z.string().optional(),
         productId: z.string().nullable().optional(),
         servings: z.number().positive().default(1),
@@ -1748,8 +1751,8 @@ const logFoodTool: RegisteredTool = {
 
     const effectiveMemberId = args.memberId ?? ctx.memberId ?? 'default-member'
     const effectiveHouseholdId = ctx.householdId ?? 'default-household'
-    const effectiveLoggedAt = parseNaturalEatenTime(args.logDate, args.eatenTime, args.loggedAt)
-    const effectiveMealSlot = args.mealSlot ?? inferMealSlotFromDate(effectiveLoggedAt)
+    const effectiveLoggedAt = parseNaturalEatenTime(args.logDate, args.eatenTime, args.loggedAt, ctx.timeZone)
+    const effectiveMealSlot = args.mealSlot ?? inferMealSlotFromDate(effectiveLoggedAt, ctx.timeZone)
 
     // If caller passed a multi-item meal/compound capture without a specific productId, delegate cleanly to log_meal_capture
     const compoundCandidateText = (args.rawInputText ?? args.title).trim()
@@ -1901,7 +1904,12 @@ const logFoodTool: RegisteredTool = {
       productId: saved.productId,
     }
     ctx.collectedLoggedItems.push(summary)
-    return { ok: true, loggedItem: summary }
+    return {
+      ok: true,
+      loggedItem: summary,
+      clockTime: formatClock12hInTimeZone(saved.loggedAt, ctx.timeZone),
+      url: `/log?date=${encodeURIComponent(saved.logDate)}&focus=${encodeURIComponent(saved.id)}`,
+    }
   },
 }
 

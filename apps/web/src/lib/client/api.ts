@@ -1670,12 +1670,24 @@ export const api = {
     agentId: string
     conversationId?: string | null
     memberId?: string | null
+    timeZone?: string
     message: string
     sessionOverrides?: AgentSessionOverrides
   }) {
+    let browserTimeZone = body.timeZone
+    if (!browserTimeZone) {
+      try {
+        browserTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined
+      } catch {
+        browserTimeZone = undefined
+      }
+    }
     return request<ChatTurnResponse>('/api/ai/chat', {
       method: 'POST',
-      body: JSON.stringify(body),
+      body: JSON.stringify({
+        ...body,
+        ...(browserTimeZone ? { timeZone: browserTimeZone } : {}),
+      }),
     })
   },
 
@@ -1741,10 +1753,21 @@ export const api = {
     return res.blob()
   },
 
-  async createVoiceSession(body: { agentId?: string; mode?: 'realtime' | 'modular'; providerId?: string; voice?: string }): Promise<VoiceSessionResponse> {
+  async createVoiceSession(body: { agentId?: string; mode?: 'realtime' | 'modular'; providerId?: string; voice?: string; timeZone?: string }): Promise<VoiceSessionResponse> {
+    let browserTimeZone = body.timeZone
+    if (!browserTimeZone) {
+      try {
+        browserTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined
+      } catch {
+        browserTimeZone = undefined
+      }
+    }
     const res = await request<VoiceSessionResponse>('/api/ai/voice/session', {
       method: 'POST',
-      body: JSON.stringify(body),
+      body: JSON.stringify({
+        ...body,
+        ...(browserTimeZone ? { timeZone: browserTimeZone } : {}),
+      }),
     })
     const websocketUrl = res.websocketUrl ?? res.realtimeUrl ?? res.wsUrl
     const clientSecret = res.clientSecret ?? res.ephemeralToken ?? null

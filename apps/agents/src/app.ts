@@ -59,6 +59,8 @@ const TurnBodySchema = z.object({
   userId: z.string().nullable().optional(),
   scope: z.string().optional(),
   memberId: z.string().optional(),
+  timeZone: z.string().max(100).optional(),
+  timezone: z.string().max(100).optional(),
   message: z.string().min(1),
   attachments: z
     .array(
@@ -382,6 +384,7 @@ export function createAgentsApp(options?: CreateAgentsAppOptions) {
       userId: parsed.data.userId ?? null,
       scope: scopeCheck.scope,
       memberId: parsed.data.memberId,
+      timeZone: parsed.data.timeZone ?? parsed.data.timezone ?? c.req.header('x-timezone') ?? undefined,
       message: parsed.data.message,
       attachments: parsed.data.attachments as AgentTurnAttachment[] | undefined,
       sessionOverrides: parsed.data.sessionOverrides as AgentSessionOverrides | undefined,
@@ -439,6 +442,7 @@ export function createAgentsApp(options?: CreateAgentsAppOptions) {
             userId: parsed.data.userId ?? null,
             scope: scopeCheck.scope,
             memberId: parsed.data.memberId,
+            timeZone: parsed.data.timeZone ?? parsed.data.timezone ?? c.req.header('x-timezone') ?? undefined,
             message: parsed.data.message,
             attachments: parsed.data.attachments as AgentTurnAttachment[] | undefined,
             sessionOverrides: parsed.data.sessionOverrides as AgentSessionOverrides | undefined,
@@ -957,6 +961,8 @@ export function createAgentsApp(options?: CreateAgentsAppOptions) {
       voice?: string
       householdId?: string
       memberId?: string
+      timeZone?: string
+      timezone?: string
       scope?: string
     }
 
@@ -983,6 +989,7 @@ export function createAgentsApp(options?: CreateAgentsAppOptions) {
       voice: body.voice,
       householdId: body.householdId,
       memberId: body.memberId,
+      timeZone: body.timeZone ?? body.timezone ?? c.req.header('x-timezone') ?? undefined,
       scope: scopeCheck.scope,
     })
 

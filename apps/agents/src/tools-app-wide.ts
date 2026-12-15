@@ -19,6 +19,11 @@ import {
   type InMemoryAgentStore,
   type StoredFamilyMessageRecord,
 } from './db'
+import {
+  formatIsoInTimeZone,
+  formatLocalDateTimeInTimeZone,
+  getCurrentMondayIsoDateInTimeZone,
+} from './timezone'
 import type { RegisteredTool, ToolExecutionContext } from './tools'
 
 /* ============================================================================
@@ -133,12 +138,8 @@ export function isSafeInternalHref(href: string): boolean {
   return true
 }
 
-function getCurrentMondayIsoDate(now = new Date()): string {
-  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()))
-  const day = d.getUTCDay()
-  const diff = day === 0 ? -6 : 1 - day
-  d.setUTCDate(d.getUTCDate() + diff)
-  return d.toISOString().slice(0, 10)
+function getCurrentMondayIsoDate(now = new Date(), timeZone?: string): string {
+  return getCurrentMondayIsoDateInTimeZone(now, timeZone)
 }
 
 function addDaysIso(isoDate: string, deltaDays: number): string {
@@ -530,7 +531,7 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
           weekStart: z
             .string()
             .regex(/^\d{4}-\d{2}-\d{2}$/)
-            .default(() => getCurrentMondayIsoDate()),
+            .default(() => getCurrentMondayIsoDate(new Date(), ctx.timeZone)),
           days: z.number().int().min(1).max(14).default(7),
         })
         .parse(rawArgs ?? {})
@@ -1102,7 +1103,8 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
         category: saved.category,
         body: saved.body,
         linkedHref: saved.linkedHref,
-        createdAt: saved.createdAt.toISOString(),
+        createdAt: formatIsoInTimeZone(saved.createdAt, ctx.timeZone),
+        sentAtLocal: formatLocalDateTimeInTimeZone(saved.createdAt, ctx.timeZone),
       }
       ctx.collectedFamilyMessages?.push(summary)
 
@@ -1217,8 +1219,9 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
           linkedHref: row.linkedHref,
           isMine,
           isUnread,
-          readAt: row.readAt ? row.readAt.toISOString() : null,
-          createdAt: row.createdAt.toISOString(),
+          readAt: row.readAt ? formatIsoInTimeZone(row.readAt, ctx.timeZone) : null,
+          createdAt: formatIsoInTimeZone(row.createdAt, ctx.timeZone),
+          sentAtLocal: formatLocalDateTimeInTimeZone(row.createdAt, ctx.timeZone),
         }
       })
 
