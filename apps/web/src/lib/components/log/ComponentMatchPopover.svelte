@@ -1,12 +1,12 @@
 <script lang="ts">
   import { formatCents } from '@meal-plan/domain'
   import { Badge, Button, Popover } from '@meal-plan/ui'
-  import { ArrowLeftRight, CheckCircle2, Loader2, PackageCheck, Search, Sparkles } from '@lucide/svelte'
+  import { ArrowLeftRight, CheckCircle2, Loader2, Search, Sparkles } from '@lucide/svelte'
   import {
     fmtMacro1,
-    searchCatalogAndPantry,
+    searchCatalogProductsRanked,
+    type CatalogProductMatch,
     type HydratedProductPreviewDTO,
-    type PantryCatalogMatch,
   } from '$lib/client/meal-breakdown-api'
   import ProductThumb from '../../../routes/m/_components/ProductThumb.svelte'
 
@@ -37,7 +37,7 @@
   }: Props = $props()
 
   let query = $state('')
-  let results = $state<PantryCatalogMatch[]>([])
+  let results = $state<CatalogProductMatch[]>([])
   let loading = $state(false)
   let errorMsg = $state<string | null>(null)
   let searchSeq = 0
@@ -48,7 +48,7 @@
     loading = true
     errorMsg = null
     try {
-      const matches = await searchCatalogAndPantry(term, {
+      const matches = await searchCatalogProductsRanked(term, {
         candidateProductIds,
         limit: 14,
       })
@@ -109,7 +109,7 @@
   <div class="border-b border-border bg-surface-raised/80 p-2.5 space-y-2">
     <div class="flex items-center justify-between gap-2">
       <span class="text-[11px] font-semibold uppercase tracking-wider text-muted">
-        Pantry & Product Catalog
+        Product Catalog
       </span>
       {#if loading}
         <Loader2 class="h-3.5 w-3.5 animate-spin text-primary" />
@@ -121,7 +121,7 @@
         type="text"
         bind:value={query}
         oninput={(e) => scheduleSearch(e.currentTarget.value)}
-        placeholder="Search brand, food, or pantry..."
+        placeholder="Search brand or food..."
         class="h-9 w-full rounded-lg border border-input bg-surface pl-8 pr-2.5 text-xs text-fg placeholder:text-muted focus:border-primary focus:outline-none"
       />
     </div>
@@ -132,7 +132,7 @@
       <p class="p-3 text-xs text-danger">{errorMsg}</p>
     {:else if loading && results.length === 0}
       <div class="flex items-center justify-center gap-2 py-8 text-xs text-muted">
-        <Loader2 class="h-4 w-4 animate-spin text-primary" /> Searching pantry & catalog…
+        <Loader2 class="h-4 w-4 animate-spin text-primary" /> Searching product catalog…
       </div>
     {:else if results.length === 0}
       <div class="p-4 text-center space-y-2">
@@ -167,11 +167,7 @@
                   {prod.brand}
                 </span>
               {/if}
-              {#if match.inPantry}
-                <Badge tone="success" class="px-1.5 py-0 text-[10px]">
-                  <PackageCheck class="h-2.5 w-2.5" /> In Pantry{match.pantryPercentRemaining != null ? ` · ${match.pantryPercentRemaining}%` : ''}
-                </Badge>
-              {:else if match.isCandidate}
+              {#if match.isCandidate}
                 <Badge tone="primary" class="px-1.5 py-0 text-[10px]">Suggested</Badge>
               {/if}
             </div>

@@ -493,7 +493,7 @@
 
     <footer class="flex items-center justify-center gap-2 pt-4 pb-6 text-[11px] text-muted">
       <ShieldCheck class="h-3.5 w-3.5 text-primary" />
-      <span>Private household store prices, pantry stock, and family member tweaks are never exposed in shared links.</span>
+      <span>Private household store prices and family member tweaks are never exposed in shared links.</span>
     </footer>
   </main>
 </div>

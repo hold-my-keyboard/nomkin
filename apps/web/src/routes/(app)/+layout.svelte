@@ -20,9 +20,9 @@
     LogOut,
     Menu,
     PackageSearch,
-    Refrigerator,
     Settings,
     ShieldCheck,
+    ShoppingBasket,
     Smartphone,
     Sparkles,
     Sprout,
@@ -76,11 +76,11 @@
     sprites?: readonly [string, string]
   }> = [
     { href: '/', label: 'Dashboard', icon: LayoutDashboard },
+    { href: '/meals', label: 'Meal Planner', icon: ChefHat },
+    { href: '/groceries', label: 'Grocery Lists', icon: ShoppingBasket },
     { href: '/log', label: 'Food Log', icon: UtensilsCrossed },
     { href: '/catalog', label: 'Product Catalog', icon: PackageSearch },
-    { href: '/pantry', label: 'Pantry', icon: Refrigerator },
-    { href: '/meals', label: 'Meals & Cookbook', icon: ChefHat },
-    { href: '/stores', label: 'Stores & Groceries', icon: Store },
+    { href: '/stores', label: 'Local Stores', icon: Store },
     { href: '/chat', label: 'Crew', icon: Sparkles, sprites: ['/brand/staff/chat.png', '/brand/staff/chef.png'] },
   ]
 
@@ -91,7 +91,7 @@
     if (isChatRoute) return 'Crew'
     const exact = primaryNav.find((n) => n.href === currentPath)
     if (exact) return exact.label
-    if (currentPath.startsWith('/meals/recipes/')) return 'Meals & Cookbook'
+    if (currentPath.startsWith('/meals/recipes/')) return 'Meal Planner'
     const prefix = primaryNav.find((n) => n.href !== '/' && currentPath.startsWith(`${n.href}/`))
     return prefix?.label ?? 'Nomkin'
   })
@@ -470,7 +470,7 @@
     {#if !appState.loadingSession && !appState.user}
       <div class="border-b border-primary/25 bg-sidebar-accent/70 px-4 lg:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
         <span class="text-sidebar-accent-fg font-medium">
-          Sign in or create your household account to sync family nutrition logs, pantry inventory, and meal plans.
+          Sign in or create your household account to sync family nutrition logs, meal plans, and grocery lists.
         </span>
         <a
           href="/login"

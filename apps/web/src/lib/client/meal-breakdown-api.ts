@@ -26,7 +26,6 @@ import type {
   FoodLogItemDTO,
   FoodLogItemMatchConfidence,
   MealSlot,
-  PantryItemDTO,
   ProductDTO,
   ProductStoreListingDTO,
   RecipeDTO,
@@ -89,12 +88,8 @@ export interface HydratedDayLogsResponse {
   pendingQueueCount: number
 }
 
-export interface PantryCatalogMatch {
+export interface CatalogProductMatch {
   product: HydratedProductPreviewDTO
-  inPantry: boolean
-  pantryPercentRemaining: number | null
-  pantryQuantityText: string | null
-  pantryLocation: PantryItemDTO['location'] | null
   isCandidate: boolean
   lowestPriceCents: number | null
   storeChain: string | null
@@ -1431,24 +1426,8 @@ export async function saveLogToCookbook(
 }
 
 /* ============================================================================
- * Ranked Pantry + Product Catalog Search & Candidate Hydrator
+ * Ranked Product Catalog Search & Candidate Hydrator
  * ============================================================================ */
-
-let cachedPantryItems: { loadedAt: number; items: PantryItemDTO[] } | null = null
-
-async function getCachedPantryItems(): Promise<PantryItemDTO[]> {
-  if (cachedPantryItems && Date.now() - cachedPantryItems.loadedAt < 30_000) {
-    return cachedPantryItems.items
-  }
-  try {
-    const res = await apiJson<{ items?: PantryItemDTO[] }>('/api/pantry')
-    const items = Array.isArray(res.items) ? res.items : []
-    cachedPantryItems = { loadedAt: Date.now(), items }
-    return items
-  } catch {
-    return cachedPantryItems?.items ?? []
-  }
-}
 
 export async function fetchProductsByIds(ids: readonly string[]): Promise<HydratedProductPreviewDTO[]> {
   const unique = [...new Set(ids.filter(Boolean))].slice(0, 6)
@@ -1516,26 +1495,25 @@ function productMatchesMeaningfulQuery(queryTokens: readonly string[], prod: Hyd
   return hits / queryTokens.length >= 0.45
 }
 
-export async function searchCatalogAndPantry(
+export async function searchCatalogProductsRanked(
   query: string,
   options?: {
     candidateProductIds?: readonly string[]
     limit?: number
   },
-): Promise<PantryCatalogMatch[]> {
+): Promise<CatalogProductMatch[]> {
   const cleanedTokens = cleanSearchTokens(query)
   const q = cleanedTokens.length > 0 ? cleanedTokens.join(' ') : query.trim()
   const qs = new URLSearchParams()
   if (q) qs.set('q', q)
   qs.set('limit', String(options?.limit ?? 16))
 
-  const [catalogRes, pantryItems, candidateProducts] = await Promise.all([
+  const [catalogRes, candidateProducts] = await Promise.all([
     apiJson<{ products?: HydratedProductPreviewDTO[]; hits?: HydratedProductPreviewDTO[] }>(
       `/api/products/search?${qs.toString()}`,
     ).catch((): { products?: HydratedProductPreviewDTO[]; hits?: HydratedProductPreviewDTO[] } => ({
       products: [],
     })),
-    getCachedPantryItems(),
     options?.candidateProductIds?.length
       ? fetchProductsByIds(options.candidateProductIds)
       : Promise.resolve([] as HydratedProductPreviewDTO[]),
@@ -1546,20 +1524,6 @@ export async function searchCatalogAndPantry(
     : Array.isArray(catalogRes.hits)
       ? catalogRes.hits
       : []
-
-  const pantryByProductId = new Map<string, PantryItemDTO>()
-  const pantryProductIdsToFetch: string[] = []
-  const qLower = q.toLowerCase()
-
-  for (const p of pantryItems) {
-    if (p.percentRemaining <= 0) continue
-    if (p.productId) {
-      pantryByProductId.set(p.productId, p)
-      if (!qLower || p.name.toLowerCase().includes(qLower)) {
-        pantryProductIdsToFetch.push(p.productId)
-      }
-    }
-  }
 
   const seenIds = new Set<string>()
   const allProducts: HydratedProductPreviewDTO[] = []
@@ -1576,34 +1540,21 @@ export async function searchCatalogAndPantry(
   for (const c of candidateProducts) pushUnique(c)
   for (const c of catalogProducts) pushUnique(c)
 
-  // Hydrate top matching in-stock pantry products if they weren't already in the catalog page
-  const missingPantryIds = pantryProductIdsToFetch.filter((id) => !seenIds.has(id)).slice(0, 4)
-  if (missingPantryIds.length > 0) {
-    const hydratedPantry = await fetchProductsByIds(missingPantryIds)
-    for (const hp of hydratedPantry) pushUnique(hp)
-  }
-
   const candidateSet = new Set(options?.candidateProductIds ?? [])
 
-  const matches: PantryCatalogMatch[] = allProducts.map((product) => {
-    const pantry = pantryByProductId.get(product.id) ?? null
+  const matches: CatalogProductMatch[] = allProducts.map((product) => {
     const { priceCents, storeChain } = getLowestProductPriceCents(product)
     return {
       product,
-      inPantry: Boolean(pantry && pantry.percentRemaining > 0),
-      pantryPercentRemaining: pantry ? pantry.percentRemaining : null,
-      pantryQuantityText: pantry ? pantry.quantityText : null,
-      pantryLocation: pantry ? pantry.location : null,
       isCandidate: candidateSet.has(product.id),
       lowestPriceCents: priceCents,
       storeChain,
     }
   })
 
-  // Rank: Pantry in-stock first, then explicit candidateProductIds, then verified catalog hits
+  // Rank: explicit candidateProductIds first, then verified catalog hits, then priced items
   matches.sort((a, b) => {
-    const score = (m: PantryCatalogMatch) =>
-      (m.inPantry ? 100 : 0) +
+    const score = (m: CatalogProductMatch) =>
       (m.isCandidate ? 50 : 0) +
       (m.product.verified ? 10 : 0) +
       (m.lowestPriceCents !== null ? 3 : 0)

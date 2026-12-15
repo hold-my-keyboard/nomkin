@@ -4,7 +4,7 @@
  * Implements Section 4.4 of cookbook-wiki-smart-meals.md:
  * - 6-stage streaming engine emitting SSE events (`job`, `step`, `activity`, `filtered`,
  *   `recipe`, `done`, `error`):
- *   1. `intent`: Loads household allergies, dislikes, equipment & optional Pantry anchors;
+ *   1. `intent`: Loads household allergies, dislikes & equipment;
  *      builds 2–3 focused culinary search queries.
  *   2. `search`: Over-fetches 20–25 hits via Kagi -> SearXNG with **single-failure Kagi
  *      short-circuit** per run so a broken/rate-limited Kagi key never burns 24s × 3.
@@ -34,7 +34,6 @@ import {
 import {
   householdMembers,
   households,
-  pantryItems,
   recipes,
 } from '@meal-plan/db'
 import {
@@ -56,7 +55,6 @@ export interface RecipeHuntRequest {
   householdId?: string | null
   memberId?: string | null
   targetCount?: number
-  usePantry?: boolean
   maxMinutes?: number | null
   maxCalories?: number | null
   minProteinG?: number | null
@@ -109,8 +107,6 @@ export interface HuntedRecipePreviewCard {
   ingredientCoreKeys: string[]
   extractionLayer: 'jsonld' | 'microdata' | 'browser_jsonld' | 'ai'
   dedupBadge: RecipeDedupBadge
-  pantryMatchCount: number
-  pantryMatchedKeys: string[]
 }
 
 export interface FilteredHuntHit {
@@ -274,7 +270,6 @@ export function buildHuntSearchQueries(params: {
   equipment?: string[]
   maxMinutes?: number | null
   minProteinG?: number | null
-  pantryAnchors?: string[]
   allergies?: string[]
 }): string[] {
   const base = params.query.trim().replace(/\s+/g, ' ')
@@ -293,17 +288,12 @@ export function buildHuntSearchQueries(params: {
 
   const queries: string[] = [q1]
 
-  // Second query: incorporates pantry anchors or trusted recipe structure hints
-  if (params.pantryAnchors && params.pantryAnchors.length > 0) {
-    const anchors = params.pantryAnchors.slice(0, 2).join(' ')
-    queries.push(`${base} with ${anchors} recipe`.replace(/\s+/g, ' ').trim())
+  // Second query: incorporates equipment or trusted recipe structure hints
+  const equipHint = params.equipment?.find((e) => /air fryer|instant pot|slow cooker|sheet pan/i.test(e))
+  if (equipHint && !base.toLowerCase().includes(equipHint.toLowerCase())) {
+    queries.push(`${base} ${equipHint} easy recipe`.trim())
   } else {
-    const equipHint = params.equipment?.find((e) => /air fryer|instant pot|slow cooker|sheet pan/i.test(e))
-    if (equipHint && !base.toLowerCase().includes(equipHint.toLowerCase())) {
-      queries.push(`${base} ${equipHint} easy recipe`.trim())
-    } else {
-      queries.push(`${base} homemade easy recipe ingredients nutrition`.trim())
-    }
+    queries.push(`${base} homemade easy recipe ingredients nutrition`.trim())
   }
 
   // Third query: dietary/allergen-safe or macro angle for over-fetching 20-25 hits
@@ -463,7 +453,6 @@ export function createRecipeHunter(deps: RecipeHunterDependencies): RecipeHunter
           payload: {
             query: req.query,
             targetCount,
-            usePantry: Boolean(req.usePantry),
             maxMinutes: req.maxMinutes ?? null,
           },
           entityType: 'cookbook',
@@ -483,7 +472,7 @@ export function createRecipeHunter(deps: RecipeHunterDependencies): RecipeHunter
 
     try {
       // ======================================================================
-      // STAGE 1: INTENT — Load household allergies, dislikes, equipment, pantry
+      // STAGE 1: INTENT — Load household allergies, dislikes, equipment
       // ======================================================================
       emit({
         type: 'step',
@@ -497,12 +486,11 @@ export function createRecipeHunter(deps: RecipeHunterDependencies): RecipeHunter
       const hhContext = await dbRuntime.runSafe(
         async (db) => {
           if (!isUuid(req.householdId)) {
-            return { allergies: [] as string[], dislikes: [] as string[], equipment: [] as string[], pantryKeys: [] as string[], pantryAnchors: [] as string[] }
+            return { allergies: [] as string[], dislikes: [] as string[], equipment: [] as string[] }
           }
-          const [hhRows, memberRows, pantryRows] = await Promise.all([
+          const [hhRows, memberRows] = await Promise.all([
             db.select().from(households).where(eq(households.id, req.householdId)).limit(1),
             db.select().from(householdMembers).where(eq(householdMembers.householdId, req.householdId)),
-            db.select().from(pantryItems).where(eq(pantryItems.householdId, req.householdId)),
           ])
           const allergies = new Set<string>()
           const dislikes = new Set<string>()
@@ -510,42 +498,24 @@ export function createRecipeHunter(deps: RecipeHunterDependencies): RecipeHunter
             for (const a of m.allergies ?? []) if (a.trim()) allergies.add(a.trim())
             for (const d of m.dislikes ?? []) if (d.trim()) dislikes.add(d.trim())
           }
-          const inStock = pantryRows.filter((p) => p.percentRemaining > 0)
-          const pantryKeys = inStock
-            .map((p) => p.canonicalKey?.trim().toLowerCase() || '')
-            .filter(Boolean)
-          const pantryAnchors = inStock
-            .filter((p) => p.stockRole === 'anchor')
-            .map((p) => p.name)
-            .slice(0, 4)
 
           return {
             allergies: [...allergies],
             dislikes: [...dislikes],
             equipment: hhRows[0]?.kitchenEquipment ?? [],
-            pantryKeys,
-            pantryAnchors,
           }
         },
-        () => {
-          const inStock = dbRuntime.memory.pantryItems.filter(
-            (p) => p.percentRemaining > 0 && (!req.householdId || p.householdId === req.householdId),
-          )
-          return {
-            allergies: [] as string[],
-            dislikes: [] as string[],
-            equipment: [] as string[],
-            pantryKeys: inStock.map((p) => p.canonicalKey ?? '').filter(Boolean),
-            pantryAnchors: inStock.filter((p) => p.stockRole === 'anchor').map((p) => p.name).slice(0, 4),
-          }
-        },
+        () => ({
+          allergies: [] as string[],
+          dislikes: [] as string[],
+          equipment: [] as string[],
+        }),
       )
 
       const effectiveAllergies = [
         ...new Set([...hhContext.allergies, ...(req.excludeAllergens ?? [])].map((s) => s.trim()).filter(Boolean)),
       ]
       const effectiveEquipment = req.equipment?.length ? req.equipment : hhContext.equipment
-      const pantryKeySet = new Set(hhContext.pantryKeys)
 
       const queries = buildHuntSearchQueries({
         query: req.query,
@@ -553,7 +523,6 @@ export function createRecipeHunter(deps: RecipeHunterDependencies): RecipeHunter
         equipment: effectiveEquipment,
         maxMinutes: req.maxMinutes,
         minProteinG: req.minProteinG,
-        pantryAnchors: req.usePantry ? hhContext.pantryAnchors : [],
         allergies: effectiveAllergies,
       })
 
@@ -988,7 +957,6 @@ export function createRecipeHunter(deps: RecipeHunterDependencies): RecipeHunter
           emittedFingerprints.add(fp.ingredientFingerprint)
 
           const dedupBadge = computeDedupBadge(extractedRes.finalUrl, rec.title, fp)
-          const pantryMatchedKeys = fp.coreKeys.filter((k) => pantryKeySet.has(k))
           const servings = (() => {
             const n = parseNumeric(rec.servings)
             return n > 0 && n <= 100 ? n : 4
@@ -1036,8 +1004,6 @@ export function createRecipeHunter(deps: RecipeHunterDependencies): RecipeHunter
             ingredientCoreKeys: fp.coreKeys,
             extractionLayer: extractedRes.layer,
             dedupBadge,
-            pantryMatchCount: pantryMatchedKeys.length,
-            pantryMatchedKeys,
           }
 
           cards.push(card)

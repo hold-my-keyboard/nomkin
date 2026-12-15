@@ -23,7 +23,6 @@
     Mail,
     MapPin,
     MessageSquarePlus,
-    PackageCheck,
     PanelLeft,
     PanelLeftClose,
     ShoppingBag,
@@ -216,7 +215,6 @@
     proteinPerServingG?: number
     carbsPerServingG?: number
     fatPerServingG?: number
-    pantryMatchCount?: number
     dedupBadge?: {
       status?: 'new' | 'already_in_family' | 'already_in_global' | 'similar_in_cookbook'
       matchedRecipeId?: string
@@ -234,7 +232,6 @@
     estimatedLocalCostPerServingCents?: number | null
     costCoverage?: { pricedCount?: number; totalNonStapleCount?: number; isPartial?: boolean }
     outOfPocketToShopCents?: number | null
-    pantryCoverage?: { inPantryCount?: number; totalCount?: number; coveragePct?: number }
   }
 
   interface PendingPhotoAttachment {
@@ -506,7 +503,6 @@
           estimatedLocalCostPerServingCents?: number | null
           costCoverage?: RecipeStoreMatchView['costCoverage']
           outOfPocketToShopCents?: number | null
-          pantryCoverage?: RecipeStoreMatchView['pantryCoverage']
         }
         if (entry.name === 'save_product_card' && parsed.product?.id && !seenCardIds.has(parsed.product.id)) {
           seenCardIds.add(parsed.product.id)
@@ -556,7 +552,6 @@
             estimatedLocalCostPerServingCents: parsed.estimatedLocalCostPerServingCents,
             costCoverage: parsed.costCoverage,
             outOfPocketToShopCents: parsed.outOfPocketToShopCents,
-            pantryCoverage: parsed.pantryCoverage,
           })
         }
       } catch {
@@ -1904,11 +1899,6 @@
                                 {#if card.proteinPerServingG}
                                   <span class="text-macro-protein font-medium">{Math.round(card.proteinPerServingG)}g P</span>
                                 {/if}
-                                {#if card.pantryMatchCount && card.pantryMatchCount > 0}
-                                  <span class="inline-flex items-center gap-0.5 text-success font-medium">
-                                    <PackageCheck class="h-3 w-3" /> {card.pantryMatchCount} in pantry
-                                  </span>
-                                {/if}
                               </div>
                             </div>
 
@@ -1969,12 +1959,6 @@
                           <div class="flex flex-wrap items-center gap-2 text-[11px] tabular-nums text-muted">
                             {#if typeof match.step1MatchedCount === 'number'}
                               <Badge tone="success">{match.step1MatchedCount} matched locally</Badge>
-                            {/if}
-                            {#if match.pantryCoverage?.totalCount}
-                              <Badge tone="neutral">
-                                <PackageCheck class="h-3 w-3 text-success" />
-                                {match.pantryCoverage.inPantryCount ?? 0}/{match.pantryCoverage.totalCount} in pantry
-                              </Badge>
                             {/if}
                             {#if typeof match.estimatedLocalCostPerServingCents === 'number'}
                               <span class="font-semibold text-fg">

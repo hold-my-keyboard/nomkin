@@ -8,7 +8,6 @@ import { proxyUpstreamSse } from '$lib/server/sse'
 const HuntStreamRequestSchema = z.object({
   query: z.string().trim().min(2, 'Search query must be at least 2 characters').max(300),
   targetCount: z.number().int().min(1).max(12).default(6),
-  usePantry: z.boolean().default(false),
   maxMinutes: z.number().int().min(5).max(300).nullable().optional(),
   maxCalories: z.number().int().min(50).max(3000).nullable().optional(),
   minProteinG: z.number().min(0).max(200).nullable().optional(),

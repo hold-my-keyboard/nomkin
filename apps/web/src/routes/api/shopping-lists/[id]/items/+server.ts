@@ -1,5 +1,6 @@
 import type { RequestHandler } from './$types'
 import { products, shoppingListItems, shoppingLists } from '@meal-plan/db'
+import { classifyGroceryAisle, normalizeCanonicalIngredientKey } from '@meal-plan/domain'
 import { and, eq } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireHousehold } from '$lib/server/auth'
@@ -45,26 +46,30 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
 
     for (const item of incoming) {
       let name = item.name?.trim()
-      let aisle = item.aisle ?? null
-      if (!name && item.productId) {
+      let productCategory: string | null = null
+      if (item.productId) {
         const [prod] = await db
           .select({ name: products.name, category: products.category })
           .from(products)
           .where(eq(products.id, item.productId))
           .limit(1)
         if (prod) {
-          name = prod.name
-          if (!aisle) aisle = prod.category ?? null
+          if (!name) name = prod.name
+          productCategory = prod.category ?? null
         }
       }
       if (!name) {
         throw new ApiError(400, 'Each shopping list item requires a name or valid productId')
       }
 
+      const aisle = item.aisle?.trim() || classifyGroceryAisle(name, productCategory)
+      const canonicalKey = normalizeCanonicalIngredientKey(name) || name.toLowerCase()
+
       valuesToInsert.push({
         listId: list.id,
         productId: item.productId ?? null,
         assignedStoreId: item.assignedStoreId ?? null,
+        canonicalKey,
         name,
         quantity: item.quantity,
         unit: item.unit,

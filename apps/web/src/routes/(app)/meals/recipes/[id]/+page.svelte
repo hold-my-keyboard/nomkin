@@ -18,7 +18,7 @@
 
 <RecipeDetailView
   {recipeId}
-  backHref="/meals"
+  backHref="/meals?tab=cookbooks"
   recipeBasePath="/meals/recipes"
   onOpenPromote={() => (promoteOpen = true)}
   onOpenStoreMatcher={() => (matcherOpen = true)}

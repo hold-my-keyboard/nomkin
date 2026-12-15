@@ -54,7 +54,6 @@
 
   interface Props {
     item: FoodLogItem | null
-    pantryPercentByProductId?: Record<string, number>
     onclose: () => void
     onupdated: (log: FoodLogItem) => void
     ondeleted: (id: string, offlineLocalId?: string) => void
@@ -63,7 +62,6 @@
 
   let {
     item,
-    pantryPercentByProductId = {},
     onclose,
     onupdated,
     ondeleted,
@@ -585,7 +583,6 @@
                   item={row}
                   variant="mobile"
                   isPediatric={shell.isPediatric}
-                  {pantryPercentByProductId}
                   onUpdated={handleComponentLogUpdated}
                   onOpenPicker={openSwapPicker}
                 />

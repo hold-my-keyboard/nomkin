@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte'
+  import { page } from '$app/state'
   import { formatCents } from '@meal-plan/domain'
   import { buildStoreSearchDeepLink, getSeasonalProduceForMonth, isWithinShoppingBoundary } from '@meal-plan/stores'
   import { Badge, Button, Card, Dialog, Select, Switch, Tabs, type SelectOption, type TabItem } from '@meal-plan/ui'
@@ -55,6 +56,20 @@
 
   type PageTab = 'map' | 'lists' | 'deals'
   let activeTab = $state<PageTab>('map')
+  let lastHandledTabParam = ''
+
+  $effect(() => {
+    const tabParam = page.url.searchParams.get('tab')
+    if (!tabParam) {
+      lastHandledTabParam = ''
+      return
+    }
+    if (tabParam === lastHandledTabParam) return
+    lastHandledTabParam = tabParam
+    if (tabParam === 'lists' || tabParam === 'deals' || tabParam === 'map') {
+      activeTab = tabParam
+    }
+  })
 
   // Geo & Map Boundary State
   let zipCode = $state('')
@@ -617,7 +632,7 @@
       '',
       'Instructions:',
       '1. Use search_web / browser_session to find the CURRENT weekly ad, circular, or digital coupon page for this store (prefer the exact location / ZIP).',
-      '2. For each real, verifiable GROCERY/FOOD deal valid this week (max 15, prioritize produce, proteins, dairy, pantry staples), call save_store_deal with:',
+      '2. For each real, verifiable GROCERY/FOOD deal valid this week (max 15, prioritize produce, proteins, dairy, dry goods & staples), call save_store_deal with:',
       `   storeId="${st.id}", title (product + size), dealPriceCents (integer cents), regularPriceCents if shown, couponCode if any, dealUrl (the source page), endsAt (ISO date the ad/coupon expires), and a short description (e.g. "BOGO", "Digital coupon", "$/lb").`,
       '3. Never invent or estimate deals. If you cannot verify a current circular, save nothing and say so.',
       existing.length ? `4. Skip deals already saved for this store: ${existing.join('; ')}` : null,
@@ -865,9 +880,9 @@
   <!-- Header & Tabs -->
   <div class="flex flex-wrap items-center justify-between gap-3">
     <div class="min-w-0">
-      <h2 class="text-xl font-bold text-fg">Stores &amp; Groceries</h2>
+      <h2 class="text-xl font-bold text-fg">Local Stores</h2>
       <p class="text-xs text-muted mt-0.5">
-        Set your shopping area, manage approved stores, and plan grocery hauls.
+        Set your shopping area, manage approved stores, scout weekly deals, or open <a href="/groceries" class="text-primary font-semibold hover:underline">Grocery Lists →</a>
       </p>
     </div>
     <Tabs value={activeTab} items={tabItems} onchange={(v) => (activeTab = v as PageTab)} />
@@ -1371,6 +1386,12 @@
           <Button size="sm" variant="secondary" disabled={!activeList} onclick={triggerWalmartExtension}>
             <Puzzle class="h-3.5 w-3.5 text-primary" /> Load Walmart Cart via Extension
           </Button>
+          <a
+            href={activeList ? `/groceries?list=${encodeURIComponent(activeList.id)}` : '/groceries'}
+            class="inline-flex h-8 items-center gap-1 rounded-lg border border-primary/35 bg-sidebar-accent px-2.5 text-xs font-semibold text-sidebar-accent-fg hover:brightness-95 transition"
+          >
+            <ShoppingCart class="h-3.5 w-3.5" /> Open Grocery Lists
+          </a>
         </div>
       {/snippet}
 
@@ -1403,7 +1424,7 @@
       {#if !activeList || activeList.items.length === 0}
         <div class="py-8 text-center space-y-2 text-xs text-muted">
           <ShoppingCart class="h-7 w-7 mx-auto" />
-          <p>Your shopping list is empty. Add items above or send products directly from the Catalog &amp; Pantry!</p>
+          <p>Your shopping list is empty. Add items above, pull from your <a href="/meals" class="text-primary font-semibold hover:underline">Meal Planner</a>, or open <a href="/groceries" class="text-primary font-semibold hover:underline">Grocery Lists</a>.</p>
         </div>
       {:else}
         <div class="space-y-4">

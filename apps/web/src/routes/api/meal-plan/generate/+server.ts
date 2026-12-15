@@ -1,5 +1,5 @@
 import type { RequestHandler } from './$types'
-import { householdMembers, pantryItems, recipes, storeDeals } from '@meal-plan/db'
+import { householdMembers, recipes, storeDeals } from '@meal-plan/db'
 import { getSeasonalProduceForMonth } from '@meal-plan/stores'
 import { eq } from 'drizzle-orm'
 import { z } from 'zod'
@@ -13,7 +13,6 @@ const GenerateMealPlanSchema = z.object({
   weekStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   days: z.number().int().min(1).max(14).default(7),
   notes: z.string().max(2000).optional(),
-  prioritizePantry: z.boolean().optional(),
   kidFriendly: z.boolean().optional(),
   sessionOverrides: z.record(z.string(), z.unknown()).optional(),
 })
@@ -24,9 +23,8 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     const body = await parseOptionalJsonBody(request, GenerateMealPlanSchema)
     const db = getDb()
 
-    const [members, pantry, cookbook, deals] = await Promise.all([
+    const [members, cookbook, deals] = await Promise.all([
       db.select().from(householdMembers).where(eq(householdMembers.householdId, householdId)),
-      db.select().from(pantryItems).where(eq(pantryItems.householdId, householdId)),
       db.select().from(recipes).where(eq(recipes.householdId, householdId)),
       db.select().from(storeDeals).where(eq(storeDeals.householdId, householdId)),
     ])
@@ -42,12 +40,6 @@ export const POST: RequestHandler = async ({ locals, request }) => {
             `${m.displayName} (${m.role}, goal=${m.goalKind}, target=${m.dailyCalorieTarget ?? 'auto'} kcal / ${m.dailyProteinTargetG ?? 'auto'}g protein, allergies=[${(m.allergies ?? []).join(',')}], dislikes=[${(m.dislikes ?? []).join(',')}])`,
         )
         .join('; ') || 'Default adult profile'}.`,
-      pantry.length
-        ? `Current pantry/fridge items to prioritize: ${pantry
-            .slice(0, 20)
-            .map((p) => `${p.name} (${p.location}, ${p.percentRemaining}% left)`)
-            .join(', ')}.`
-        : 'Pantry is not populated yet.',
       cookbook.length
         ? `Saved household recipes: ${cookbook
             .slice(0, 15)
@@ -61,7 +53,6 @@ export const POST: RequestHandler = async ({ locals, request }) => {
             .join(', ')}.`
         : '',
       `In-season produce right now: ${seasonalProduce.join(', ')}.`,
-      body.prioritizePantry ? 'Strongly prioritize using expiring pantry and fridge items first.' : '',
       body.kidFriendly ? 'Ensure every dinner has an easy, kid-friendly plating option.' : '',
       body.notes ? `Additional family requests: ${body.notes}` : '',
       'Use one shared base dinner with adult high-protein tweaks and growth-positive kid plating (never calorie deficits for children). Save entries via save_meal_plan.',

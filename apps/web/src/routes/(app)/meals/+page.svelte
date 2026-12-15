@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import { goto } from '$app/navigation'
   import { page } from '$app/state'
+  import { GROCERY_AISLES, type GroceryAisle } from '@meal-plan/domain'
   import {
     Badge,
     Button,
@@ -21,18 +23,21 @@
     ChevronLeft,
     ChevronRight,
     Loader2,
+    Pencil,
     Plus,
     Search,
-    ShoppingCart,
+    ShoppingBasket,
     Sparkles,
     Stethoscope,
     Trash2,
     Users,
+    UtensilsCrossed,
     X,
   } from '@lucide/svelte'
   import {
     api,
     type MealPlanEntryDTO,
+    type MealPlanNeedsSummaryDTO,
     type NutritionKnowledgeDocDTO,
   } from '$lib/client/api'
   import { productImageSrc } from '$lib/client/catalog-api'
@@ -43,10 +48,10 @@
   import CookbooksHub from '$lib/components/cookbooks/CookbooksHub.svelte'
   import PlanRecipePickerDialog from '$lib/components/cookbooks/PlanRecipePickerDialog.svelte'
   import RecipeDiscoveryModal from '$lib/components/cookbooks/RecipeDiscoveryModal.svelte'
-  import WeekShoppingPreviewDialog from '$lib/components/cookbooks/WeekShoppingPreviewDialog.svelte'
+  import MealPlanNeedsPanel from '$lib/components/meals/MealPlanNeedsPanel.svelte'
 
-  // Top Tabs: Cookbooks (default) | Weekly Meal Plan | Nutrition KB
-  let activeTab = $state<'cookbooks' | 'calendar' | 'kb'>('cookbooks')
+  // Top Tabs: Weekly Plan & What's Needed (default) | Cookbooks | Nutrition KB
+  let activeTab = $state<'plan' | 'cookbooks' | 'kb'>('plan')
   let loadedRecipeCount = $state(0)
   let cookbooksHub = $state<ReturnType<typeof CookbooksHub> | null>(null)
 
@@ -54,7 +59,7 @@
   let discoveryOpen = $state(false)
   let discoveryTab = $state<'hunt' | 'url'>('hunt')
   let discoveryCookbookId = $state<string | null>(null)
-  let lastHandledTabParam = ''
+  let lastHandledUrlKey = ''
 
   // Deep-link params from Job Queue / navigation
   const initialCookbookId = $derived(page.url.searchParams.get('cookbook'))
@@ -63,22 +68,53 @@
 
   // Weekly Meal Calendar State
   let weekStart = $state(startOfWeekIso(todayIso()))
+  const weekEnd = $derived(shiftIsoDate(weekStart, 6))
   let entries = $state<MealPlanEntryDTO[]>([])
   let loadingPlan = $state(true)
   let generatingPlan = $state(false)
   let planGenResponse = $state<string | null>(null)
+  let needsRefreshKey = $state(0)
+  let needsSummary = $state<MealPlanNeedsSummaryDTO>({
+    totalCount: 0,
+    neededCount: 0,
+    haveItCount: 0,
+    onListCount: 0,
+    unsentNeededCount: 0,
+    estimatedTotalCents: null,
+  })
 
-  // Upgraded Plan Recipe Picker & Week Shopping Preview Dialogs
+  // Plan Meal Picker Dialog (Cookbook recipes OR Quick / Ad-Hoc meals)
   let pickerOpen = $state(false)
   let pickerDate = $state(todayIso())
   let pickerSlot = $state<'breakfast' | 'lunch' | 'dinner' | 'snack'>('dinner')
+  let pickerMode = $state<'recipe' | 'adhoc'>('recipe')
   let pickerPreselectedRecipe = $state<HydratedRecipeDTO | null>(null)
-  let shoppingPreviewOpen = $state(false)
+
+  // Edit Planned Meal Dialog (servings, slot, date, title, notes, custom needed items)
+  let editOpen = $state(false)
+  let editingEntry = $state<MealPlanEntryDTO | null>(null)
+  let editTitle = $state('')
+  let editDate = $state('')
+  let editSlot = $state<'breakfast' | 'lunch' | 'dinner' | 'snack'>('dinner')
+  let editServings = $state('1')
+  let editNotes = $state('')
+  let savingEdit = $state(false)
+  let editNewItemName = $state('')
+  let editNewItemQty = $state('1')
+  let editNewItemUnit = $state('')
+  let editNewItemCategory = $state<GroceryAisle | ''>('')
+  let addingEditItem = $state(false)
 
   // AI Generate Weekly Meal Plan modal
   type CalorieFocus = 'maintain' | 'fat_loss' | 'muscle_gain' | 'family_default'
   type ProteinFocus = 'standard' | 'high' | 'very_high'
   type PrepEffort = 'quick_15' | 'weeknight_30' | 'batch_prep' | 'mixed'
+  const SLOT_OPTIONS: SelectOption[] = [
+    { value: 'breakfast', label: 'Breakfast' },
+    { value: 'lunch', label: 'Lunch' },
+    { value: 'dinner', label: 'Dinner' },
+    { value: 'snack', label: 'Snack' },
+  ]
   const CALORIE_FOCUS_OPTIONS: SelectOption[] = [
     { value: 'family_default', label: 'Use each member’s targets', description: 'Follow household profile calorie goals' },
     { value: 'fat_loss', label: 'Fat loss (adults)', description: 'Moderate adult deficit; kids always fully fueled' },
@@ -103,7 +139,6 @@
     proteinFocus: 'high' as ProteinFocus,
     prepEffort: 'weeknight_30' as PrepEffort,
     slots: { breakfast: false, lunch: false, dinner: true, snack: false },
-    prioritizePantry: true,
     kidFriendly: false,
     useCookbook: true,
     preferences: '',
@@ -145,6 +180,10 @@
     loadingPlan = true
     try {
       entries = await api.getMealPlan(weekStart)
+      if (editingEntry) {
+        const refreshed = entries.find((e) => e.id === editingEntry!.id)
+        if (refreshed) editingEntry = refreshed
+      }
     } catch (err) {
       appState.pushToast(err instanceof Error ? err.message : 'Could not load meal plan', 'danger')
     } finally {
@@ -170,27 +209,26 @@
     void loadKb()
   })
 
+  // Deep-link rule: auto-select 'cookbooks' whenever ?cookbook=, ?family=, or ?tab=cookbooks|hunt|import is present.
   $effect(() => {
     const tabParam = urlTabParam
-    if (!tabParam) {
-      lastHandledTabParam = ''
-      return
-    }
-    const key = `${page.url.pathname}?${page.url.searchParams.toString()}`
-    if (key === lastHandledTabParam) return
-    lastHandledTabParam = key
+    const cbId = initialCookbookId
+    const famId = initialFamilyId
+    const key = `${page.url.pathname}?tab=${tabParam ?? ''}&cookbook=${cbId ?? ''}&family=${famId ?? ''}`
+    if (key === lastHandledUrlKey) return
+    lastHandledUrlKey = key
 
-    if (tabParam === 'calendar' || tabParam === 'plan') {
-      activeTab = 'calendar'
+    if (cbId || famId || tabParam === 'cookbooks' || tabParam === 'hunt' || tabParam === 'import') {
+      activeTab = 'cookbooks'
+      if (tabParam === 'hunt' || tabParam === 'import') {
+        discoveryTab = tabParam === 'import' ? 'url' : 'hunt'
+        discoveryCookbookId = cbId
+        discoveryOpen = true
+      }
     } else if (tabParam === 'kb') {
       activeTab = 'kb'
-    } else if (tabParam === 'hunt' || tabParam === 'import') {
-      activeTab = 'cookbooks'
-      discoveryTab = tabParam === 'import' ? 'url' : 'hunt'
-      discoveryCookbookId = initialCookbookId
-      discoveryOpen = true
-    } else {
-      activeTab = 'cookbooks'
+    } else if (tabParam === 'plan' || tabParam === 'calendar') {
+      activeTab = 'plan'
     }
   })
 
@@ -199,15 +237,115 @@
     void loadMealPlan()
   })
 
+  function defaultPickerDateForWeek(): string {
+    const today = todayIso()
+    return today >= weekStart && today <= weekEnd ? today : weekStart
+  }
+
   function openPlanPicker(opts?: {
     date?: string
     slot?: 'breakfast' | 'lunch' | 'dinner' | 'snack'
+    mode?: 'recipe' | 'adhoc'
     recipe?: HydratedRecipeDTO | null
   }) {
-    pickerDate = opts?.date ?? todayIso()
+    pickerDate = opts?.date ?? defaultPickerDateForWeek()
     pickerSlot = opts?.slot ?? 'dinner'
+    pickerMode = opts?.recipe ? 'recipe' : (opts?.mode ?? 'recipe')
     pickerPreselectedRecipe = opts?.recipe ?? null
     pickerOpen = true
+  }
+
+  function openEditModal(entry: MealPlanEntryDTO) {
+    editingEntry = entry
+    editTitle = entry.title
+    editDate = entry.planDate
+    editSlot = entry.mealSlot
+    editServings = String(entry.servings ?? entry.recipe?.servings ?? 1)
+    editNotes = entry.notes ?? ''
+    editNewItemName = ''
+    editNewItemQty = '1'
+    editNewItemUnit = ''
+    editNewItemCategory = ''
+    editOpen = true
+  }
+
+  async function saveEditEntry(e: SubmitEvent) {
+    e.preventDefault()
+    if (!editingEntry || savingEdit) return
+    const title = editTitle.trim()
+    if (!title) return
+    const parsedServings = Number(editServings)
+    const servings =
+      Number.isFinite(parsedServings) && parsedServings > 0
+        ? Math.round(parsedServings * 100) / 100
+        : editingEntry.servings ?? editingEntry.recipe?.servings ?? 1
+
+    savingEdit = true
+    try {
+      await api.updateMealPlanEntry(editingEntry.id, {
+        title,
+        planDate: editDate,
+        mealSlot: editSlot,
+        servings,
+        notes: editNotes.trim() || null,
+      })
+      appState.pushToast(`Updated "${title}"`, 'success')
+      editOpen = false
+      await loadMealPlan()
+      needsRefreshKey += 1
+    } catch (err) {
+      appState.pushToast(err instanceof Error ? err.message : 'Could not update meal', 'danger')
+    } finally {
+      savingEdit = false
+    }
+  }
+
+  async function addItemToEditingEntry() {
+    if (!editingEntry || !editNewItemName.trim() || addingEditItem) return
+    addingEditItem = true
+    try {
+      const q = Number(editNewItemQty)
+      await api.createMealPlanItem({
+        weekStartDate: startOfWeekIso(editDate || editingEntry.planDate),
+        mealPlanEntryId: editingEntry.id,
+        name: editNewItemName.trim(),
+        quantity: Number.isFinite(q) && q > 0 ? q : 1,
+        unit: editNewItemUnit.trim() || null,
+        category: editNewItemCategory || null,
+      })
+      editNewItemName = ''
+      editNewItemQty = '1'
+      editNewItemUnit = ''
+      editNewItemCategory = ''
+      await loadMealPlan()
+      needsRefreshKey += 1
+    } catch (err) {
+      appState.pushToast(err instanceof Error ? err.message : 'Could not add item', 'danger')
+    } finally {
+      addingEditItem = false
+    }
+  }
+
+  async function removeMealPlanCustomItem(itemId: string) {
+    try {
+      await api.deleteMealPlanItem(itemId)
+      await loadMealPlan()
+      needsRefreshKey += 1
+    } catch (err) {
+      appState.pushToast(err instanceof Error ? err.message : 'Could not remove item', 'danger')
+    }
+  }
+
+  async function adjustEntryServings(entry: MealPlanEntryDTO, delta: number) {
+    const current = entry.servings ?? entry.recipe?.servings ?? 1
+    const next = Math.max(0.5, Math.round((current + delta) * 2) / 2)
+    try {
+      await api.updateMealPlanEntry(entry.id, { servings: next })
+      entries = entries.map((e) => (e.id === entry.id ? { ...e, servings: next } : e))
+      needsRefreshKey += 1
+    } catch (err) {
+      appState.pushToast(err instanceof Error ? err.message : 'Could not update servings', 'danger')
+    }
   }
 
   function openGenerateModal() {
@@ -274,13 +412,15 @@
       const res = await api.generateMealPlan({
         weekStart: targetWeek,
         notes: buildGenerateNotes(),
-        prioritizePantry: genForm.prioritizePantry,
         kidFriendly: genForm.kidFriendly,
       })
       if (!res.ok && res.error) throw new Error(res.error)
       planGenResponse = res.response ?? null
       genDone = true
-      if (weekStart === targetWeek) await loadMealPlan()
+      if (weekStart === targetWeek) {
+        await loadMealPlan()
+        needsRefreshKey += 1
+      }
       genLiveCount = weekStart === targetWeek ? entries.length : genLiveCount
       const added = Math.max(0, genLiveCount - genBaselineCount)
       appState.pushToast(
@@ -301,6 +441,7 @@
     try {
       await api.deleteMealPlanEntry(id)
       entries = entries.filter((e) => e.id !== id)
+      needsRefreshKey += 1
       appState.pushToast('Removed meal from plan', 'info')
     } catch (err) {
       appState.pushToast(err instanceof Error ? err.message : 'Delete failed', 'danger')
@@ -313,7 +454,6 @@
     )
     try {
       if (entry.recipeId) {
-        // Server instantiates decomposed recipe food_log_items with household bindings!
         await api.createLog({
           memberId: appState.activeMemberId,
           logDate: entry.planDate,
@@ -341,42 +481,31 @@
       appState.pushToast(err instanceof Error ? err.message : 'Failed to log meal', 'danger')
     }
   }
+
+  function scrollToNeedsPanel() {
+    if (typeof document !== 'undefined') {
+      document.getElementById('whats-needed-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+  }
 </script>
 
 <div class="space-y-5">
   <Tabs bind:value={activeTab}>
     <TabsList>
+      <TabsTrigger value="plan" badge={entries.length > 0 ? entries.length : undefined}>
+        <CalendarDays class="h-3.5 w-3.5" /> Weekly Plan &amp; What’s Needed
+      </TabsTrigger>
       <TabsTrigger value="cookbooks" badge={loadedRecipeCount > 0 ? loadedRecipeCount : undefined}>
         <BookOpen class="h-3.5 w-3.5" /> Cookbooks
-      </TabsTrigger>
-      <TabsTrigger value="calendar" badge={entries.length > 0 ? entries.length : undefined}>
-        <CalendarDays class="h-3.5 w-3.5" /> Weekly Meal Plan
       </TabsTrigger>
       <TabsTrigger value="kb">
         <Stethoscope class="h-3.5 w-3.5" /> Nutrition KB
       </TabsTrigger>
     </TabsList>
 
-    <!-- TAB 1 (DEFAULT): COOKBOOKS HUB -->
-    <TabsContent value="cookbooks">
-      <CookbooksHub
-        bind:this={cookbooksHub}
-        recipeBasePath="/meals/recipes"
-        {initialCookbookId}
-        {initialFamilyId}
-        onRecipesLoaded={(list) => (loadedRecipeCount = list.length)}
-        onPlanRecipe={(rec) => openPlanPicker({ recipe: rec })}
-        onOpenDiscovery={(ctx) => {
-          discoveryTab = 'hunt'
-          discoveryCookbookId = ctx?.cookbookId ?? initialCookbookId
-          discoveryOpen = true
-        }}
-      />
-    </TabsContent>
-
-    <!-- TAB 2: WEEKLY MEAL PLAN (UPGRADED WITH PICKER & STORE-GROUPED SHOPPING PREVIEW) -->
-    <TabsContent value="calendar">
-      <div class="space-y-4">
+    <!-- TAB 1 (DEFAULT): WEEKLY MEAL PLAN & WHAT'S NEEDED -->
+    <TabsContent value="plan">
+      <div class="space-y-5">
         <Card>
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div class="flex flex-wrap items-center gap-2">
@@ -393,25 +522,23 @@
             </div>
 
             <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={entries.length === 0}
-                onclick={() => (shoppingPreviewOpen = true)}
-                title={entries.length === 0
-                  ? 'Plan some meals first'
-                  : 'Preview store-grouped shopping haul with Pantry items auto-excluded'}
-              >
-                <ShoppingCart class="h-3.5 w-3.5" /> Preview Week’s Shopping List
+              {#if needsSummary.neededCount > 0}
+                <Button size="sm" variant="outline" onclick={scrollToNeedsPanel}>
+                  <ShoppingBasket class="h-3.5 w-3.5 text-primary" />
+                  What’s Needed ({needsSummary.neededCount})
+                </Button>
+              {/if}
+              <Button size="sm" variant="secondary" onclick={() => openPlanPicker({ date: defaultPickerDateForWeek(), mode: 'adhoc' })}>
+                <UtensilsCrossed class="h-3.5 w-3.5" /> Quick / Ad-Hoc Meal
               </Button>
-              <Button size="sm" variant="secondary" onclick={() => openPlanPicker({ date: todayIso() })}>
-                <Plus class="h-3.5 w-3.5" /> Schedule Recipe
+              <Button size="sm" variant="primary" onclick={() => openPlanPicker({ date: defaultPickerDateForWeek(), mode: 'recipe' })}>
+                <Plus class="h-3.5 w-3.5" /> Add Meal
               </Button>
-              <Button size="sm" variant="primary" onclick={openGenerateModal}>
+              <Button size="sm" variant="secondary" onclick={openGenerateModal}>
                 {#if generatingPlan}
                   <Loader2 class="h-3.5 w-3.5 animate-spin" /> Generating... {genElapsed}s
                 {:else}
-                  <Sparkles class="h-3.5 w-3.5" /> AI Generate Weekly Meal Plan
+                  <Sparkles class="h-3.5 w-3.5 text-primary" /> AI Plan Week
                 {/if}
               </Button>
             </div>
@@ -437,7 +564,7 @@
           {/if}
         </Card>
 
-        <!-- 7-Day Grid -->
+        <!-- 7-Day Calendar Grid (Mon–Sun) -->
         {#if loadingPlan}
           <p class="py-10 text-center text-xs text-muted">Loading weekly meal calendar...</p>
         {:else}
@@ -461,9 +588,9 @@
                   </div>
                   <button
                     type="button"
-                    onclick={() => openPlanPicker({ date: day.iso })}
+                    onclick={() => openPlanPicker({ date: day.iso, mode: 'recipe' })}
                     aria-label={`Schedule meal on ${day.iso}`}
-                    title="Schedule meal on this day"
+                    title="Add meal on this day"
                     class="inline-flex h-6 w-6 items-center justify-center rounded-md border border-border bg-surface-raised text-muted hover:text-fg hover:bg-hover cursor-pointer"
                   >
                     <Plus class="h-3 w-3" />
@@ -476,18 +603,30 @@
                   {:else}
                     {#each dayEntries as entry (entry.id)}
                       {@const entryThumb = productImageSrc(entry.recipe?.imageUrl)}
+                      {@const effServings = entry.servings ?? entry.recipe?.servings ?? 1}
                       <div class="rounded-lg border border-border bg-surface-raised p-2.5 space-y-1.5">
                         <div class="flex items-start justify-between gap-1">
                           <Badge tone="primary" class="capitalize">{entry.mealSlot}</Badge>
-                          <button
-                            type="button"
-                            onclick={() => deletePlanEntry(entry.id)}
-                            class="text-muted hover:text-danger cursor-pointer"
-                            aria-label={`Remove ${entry.title}`}
-                            title="Remove"
-                          >
-                            <Trash2 class="h-3 w-3" />
-                          </button>
+                          <div class="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onclick={() => openEditModal(entry)}
+                              class="text-muted hover:text-primary cursor-pointer p-0.5"
+                              aria-label={`Edit ${entry.title}`}
+                              title="Edit meal, servings & needed items"
+                            >
+                              <Pencil class="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onclick={() => deletePlanEntry(entry.id)}
+                              class="text-muted hover:text-danger cursor-pointer p-0.5"
+                              aria-label={`Remove ${entry.title}`}
+                              title="Remove"
+                            >
+                              <Trash2 class="h-3 w-3" />
+                            </button>
+                          </div>
                         </div>
 
                         {#if entryThumb}
@@ -520,6 +659,44 @@
                           <p class="text-xs font-semibold text-fg leading-snug">{entry.title}</p>
                         {/if}
 
+                        <!-- Servings Quick Adjuster -->
+                        <div class="flex items-center justify-between gap-1 rounded-md border border-border/80 bg-surface px-1.5 py-0.5 text-[10px]">
+                          <span class="text-muted">Servings</span>
+                          <div class="flex items-center gap-1 tabular-nums font-semibold text-fg">
+                            <button
+                              type="button"
+                              onclick={() => void adjustEntryServings(entry, -1)}
+                              aria-label={`Decrease servings for ${entry.title}`}
+                              class="px-1 text-muted hover:text-primary cursor-pointer"
+                            >
+                              −
+                            </button>
+                            <span>{effServings}</span>
+                            <button
+                              type="button"
+                              onclick={() => void adjustEntryServings(entry, 1)}
+                              aria-label={`Increase servings for ${entry.title}`}
+                              class="px-1 text-muted hover:text-primary cursor-pointer"
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
+
+                        <!-- Custom Needed Items Attached to This Meal -->
+                        {#if entry.items && entry.items.length > 0}
+                          <div class="space-y-1 pt-0.5">
+                            <p class="text-[10px] font-semibold text-muted">Needed items:</p>
+                            <div class="flex flex-wrap gap-1">
+                              {#each entry.items as item (item.id)}
+                                <span class="inline-flex items-center gap-1 rounded border border-border bg-surface px-1.5 py-0.5 text-[10px] text-fg">
+                                  <span class="truncate max-w-28">{item.quantity}{item.unit ? ` ${item.unit}` : ''} {item.name}</span>
+                                </span>
+                              {/each}
+                            </div>
+                          </div>
+                        {/if}
+
                         {#if appState.members.length > 0}
                           <div class="flex flex-wrap gap-1">
                             {#each appState.members as m (m.id)}
@@ -545,10 +722,45 @@
             {/each}
           </div>
         {/if}
+
+        <!-- Live Integrated "What's Needed This Week" Panel -->
+        <section id="whats-needed-panel" aria-label="What's Needed This Week">
+          <Card
+            title="What’s Needed This Week"
+            subtitle={`Aggregated ingredients & custom items for ${weekStart} to ${weekEnd} — mark anything you already have for this week, then build your grocery list.`}
+          >
+            <MealPlanNeedsPanel
+              {weekStart}
+              {weekEnd}
+              refreshKey={needsRefreshKey}
+              onNeedsChanged={(next) => (needsSummary = next)}
+              onSentToGroceryList={(res) => {
+                void goto(`/groceries?list=${encodeURIComponent(res.listId)}`)
+              }}
+            />
+          </Card>
+        </section>
       </div>
     </TabsContent>
 
-    <!-- TAB 3: MEDICAL & DIET RESEARCH KB (RETAINED) -->
+    <!-- TAB 2: COOKBOOKS HUB -->
+    <TabsContent value="cookbooks">
+      <CookbooksHub
+        bind:this={cookbooksHub}
+        recipeBasePath="/meals/recipes"
+        {initialCookbookId}
+        {initialFamilyId}
+        onRecipesLoaded={(list) => (loadedRecipeCount = list.length)}
+        onPlanRecipe={(rec) => openPlanPicker({ recipe: rec, mode: 'recipe' })}
+        onOpenDiscovery={(ctx) => {
+          discoveryTab = 'hunt'
+          discoveryCookbookId = ctx?.cookbookId ?? initialCookbookId
+          discoveryOpen = true
+        }}
+      />
+    </TabsContent>
+
+    <!-- TAB 3: MEDICAL & DIET RESEARCH KB -->
     <TabsContent value="kb">
       <div class="space-y-4">
         <Card
@@ -622,26 +834,178 @@
   </Tabs>
 </div>
 
-<!-- Upgraded Weekly Meal Plan Recipe Picker -->
+<!-- Plan Meal Picker Dialog (Cookbook recipes OR Quick / Ad-Hoc meals) -->
 <PlanRecipePickerDialog
   bind:open={pickerOpen}
   initialDate={pickerDate}
   initialSlot={pickerSlot}
+  initialMode={pickerMode}
   preselectedRecipe={pickerPreselectedRecipe}
   onclose={() => (pickerOpen = false)}
   onscheduled={() => {
     void loadMealPlan()
-    activeTab = 'calendar'
+    needsRefreshKey += 1
+    activeTab = 'plan'
   }}
 />
 
-<!-- Store-Grouped, Pantry-Aware Week Shopping Preview Dialog -->
-<WeekShoppingPreviewDialog
-  bind:open={shoppingPreviewOpen}
-  {weekStart}
-  {entries}
-  onclose={() => (shoppingPreviewOpen = false)}
-/>
+<!-- Edit Planned Meal Dialog (Title, Date, Slot, Servings & Custom Needed Items) -->
+<Dialog
+  bind:open={editOpen}
+  onclose={() => (editOpen = false)}
+  size="lg"
+  title="Edit Planned Meal"
+  description="Adjust servings, reschedule, or manage needed items for this planned meal."
+>
+  {#if editingEntry}
+    <form id="edit-meal-form" onsubmit={saveEditEntry} class="space-y-4 text-xs">
+      <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+        <label class="sm:col-span-5 space-y-1">
+          <span class="font-medium text-fg">Meal Title</span>
+          <input
+            type="text"
+            required
+            bind:value={editTitle}
+            class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg focus:border-primary focus:outline-none"
+          />
+        </label>
+        <label class="sm:col-span-3 space-y-1">
+          <span class="font-medium text-fg">Date</span>
+          <input
+            type="date"
+            required
+            bind:value={editDate}
+            class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg"
+          />
+        </label>
+        <div class="sm:col-span-2 space-y-1">
+          <span class="font-medium text-fg block">Slot</span>
+          <Select
+            ariaLabel="Meal slot"
+            items={SLOT_OPTIONS}
+            value={editSlot}
+            onchange={(v) => (editSlot = v as typeof editSlot)}
+          />
+        </div>
+        <label class="sm:col-span-2 space-y-1">
+          <span class="font-medium text-fg">Servings</span>
+          <input
+            type="number"
+            step="any"
+            min="0.25"
+            max="200"
+            required
+            bind:value={editServings}
+            class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2 text-center font-semibold tabular-nums text-fg"
+          />
+        </label>
+      </div>
+
+      <label class="block space-y-1">
+        <span class="font-medium text-fg">Notes (optional)</span>
+        <input
+          type="text"
+          bind:value={editNotes}
+          placeholder="Prep notes or reminders..."
+          class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg"
+        />
+      </label>
+
+      <!-- Custom Needed Items on this Meal -->
+      <div class="rounded-xl border border-border bg-surface-raised/60 p-3 space-y-2.5">
+        <p class="font-semibold text-fg">
+          {editingEntry.recipeId ? 'Extra Needed Items on This Meal' : 'Ingredients / Items Needed for This Meal'}
+        </p>
+
+        {#if editingEntry.items && editingEntry.items.length > 0}
+          <div class="space-y-1.5">
+            {#each editingEntry.items as item (item.id)}
+              <div class="flex items-center justify-between gap-2 rounded-lg border border-border bg-surface px-2.5 py-1.5">
+                <div class="min-w-0 flex items-center gap-2">
+                  <span class="font-semibold tabular-nums text-primary">{item.quantity}{item.unit ? ` ${item.unit}` : ''}</span>
+                  <span class="truncate font-medium text-fg">{item.name}</span>
+                  {#if item.category}
+                    <Badge tone="neutral">{item.category}</Badge>
+                  {/if}
+                </div>
+                <button
+                  type="button"
+                  onclick={() => void removeMealPlanCustomItem(item.id)}
+                  aria-label={`Remove ${item.name}`}
+                  class="text-muted hover:text-danger cursor-pointer"
+                >
+                  <Trash2 class="h-3.5 w-3.5" />
+                </button>
+              </div>
+            {/each}
+          </div>
+        {:else}
+          <p class="text-[11px] text-muted">No custom items attached yet.</p>
+        {/if}
+
+        <div class="grid grid-cols-12 gap-1.5 items-center">
+          <input
+            type="text"
+            bind:value={editNewItemName}
+            placeholder="Add needed item (e.g. Tortillas)"
+            class="col-span-12 sm:col-span-5 h-8 rounded-lg border border-input bg-surface px-2.5 text-xs text-fg"
+          />
+          <input
+            type="number"
+            step="any"
+            min="0.01"
+            bind:value={editNewItemQty}
+            aria-label="Quantity"
+            class="col-span-4 sm:col-span-2 h-8 rounded-lg border border-input bg-surface px-2 text-center text-xs tabular-nums text-fg"
+          />
+          <input
+            type="text"
+            bind:value={editNewItemUnit}
+            aria-label="Unit"
+            placeholder="Unit"
+            class="col-span-4 sm:col-span-2 h-8 rounded-lg border border-input bg-surface px-2 text-xs text-fg"
+          />
+          <select
+            bind:value={editNewItemCategory}
+            aria-label="Grocery aisle"
+            class="col-span-4 sm:col-span-2 h-8 rounded-lg border border-input bg-surface px-1.5 text-[11px] text-fg"
+          >
+            <option value="">Auto aisle</option>
+            {#each GROCERY_AISLES as aisle (aisle)}
+              <option value={aisle}>{aisle}</option>
+            {/each}
+          </select>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={addingEditItem || !editNewItemName.trim()}
+            onclick={() => void addItemToEditingEntry()}
+            class="col-span-12 sm:col-span-1 h-8 px-2"
+            aria-label="Add item to meal"
+          >
+            {#if addingEditItem}
+              <Loader2 class="h-3.5 w-3.5 animate-spin" />
+            {:else}
+              <Plus class="h-3.5 w-3.5" />
+            {/if}
+          </Button>
+        </div>
+      </div>
+    </form>
+  {/if}
+
+  {#snippet footer()}
+    <Button type="button" size="sm" variant="ghost" onclick={() => (editOpen = false)}>Cancel</Button>
+    <Button type="submit" form="edit-meal-form" size="sm" variant="primary" disabled={savingEdit}>
+      {#if savingEdit}
+        <Loader2 class="h-3.5 w-3.5 animate-spin" /> Saving...
+      {:else}
+        Save Changes
+      {/if}
+    </Button>
+  {/snippet}
+</Dialog>
 
 <!-- Streaming AI Recipe Hunter + 5-Layer URL Importer -->
 <RecipeDiscoveryModal
@@ -660,13 +1024,13 @@
   onclose={() => (genOpen = false)}
   size="lg"
   title="AI Generate Weekly Meal Plan"
-  description={`Week of ${weekStart} · Meal Planner uses your household profiles, pantry, cookbook, and store deals.`}
+  description={`Week of ${weekStart} · Meal Planner uses your household profiles, cookbook recipes, and local store deals.`}
   closeOnOutsideClick={!generatingPlan}
 >
   <div class="space-y-4 text-xs">
     {#if generatingPlan || genDone || genError}
       {@const steps = [
-        { label: 'Gathering household profiles, pantry, cookbook & deals', at: 0 },
+        { label: 'Gathering household profiles, cookbook & deals', at: 0 },
         { label: 'Meal Planner is drafting the week', at: 4 },
         { label: 'Balancing calories, protein & prep effort', at: 20 },
         { label: 'Saving meals to your calendar', at: 40 },
@@ -772,10 +1136,7 @@
         ></textarea>
       </label>
 
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-        <div class="flex h-9 items-center rounded-lg border border-border bg-surface-raised px-3">
-          <Switch bind:checked={genForm.prioritizePantry} label="Use pantry first" />
-        </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
         <div class="flex h-9 items-center rounded-lg border border-border bg-surface-raised px-3">
           <Switch bind:checked={genForm.kidFriendly} label="Kid-friendly" />
         </div>

@@ -26,7 +26,7 @@ const UpsertIngredientBindingSchema = z.object({
   overrideGrams: z.number().positive().max(100_000).nullable().optional(),
   substitutionNote: z.string().max(400).nullable().optional(),
   bindingSource: z
-    .enum(['user_selected', 'pantry_auto', 'prior_binding', 'catalog_auto', 'ai_researched'])
+    .enum(['user_selected', 'prior_binding', 'catalog_auto', 'ai_researched'])
     .default('user_selected'),
   confidence: z.number().min(0).max(1).nullable().optional(),
   lockedByUser: z.boolean().default(true),

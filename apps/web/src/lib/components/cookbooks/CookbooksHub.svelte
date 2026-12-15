@@ -13,7 +13,6 @@
     Home,
     Link2,
     Loader2,
-    PackageCheck,
     PenLine,
     Plus,
     Search,
@@ -84,7 +83,6 @@
   // Search, sort & smart filters
   let searchQ = $state('')
   let sortBy = $state<'newest' | 'protein_desc' | 'protein_density' | 'time_asc' | 'calories_asc'>('newest')
-  let pantryReady = $state(false)
   let highProtein = $state(false)
   let quick15 = $state(false)
   let kidApproved = $state(false)
@@ -195,7 +193,6 @@
         cookbookId: selectedCookbookId ?? undefined,
         dishFamilyId: selectedFamily?.id ?? undefined,
         q: searchQ.trim() || undefined,
-        pantryReady: pantryReady || undefined,
         boundOnly: localBound || undefined,
         maxMinutes: quick15 ? 15 : undefined,
         minProtein: minProtVal > 0 ? minProtVal : undefined,
@@ -260,7 +257,6 @@
 
   function resetFilters() {
     searchQ = ''
-    pantryReady = false
     highProtein = false
     quick15 = false
     kidApproved = false
@@ -329,7 +325,7 @@
   }
 
   const activeFilterCount = $derived(
-    [pantryReady, highProtein, quick15, kidApproved, localBound, Boolean(maxCalories), Boolean(minProtein), Boolean(maxCostDollars), Boolean(selectedFamily)].filter(Boolean).length,
+    [highProtein, quick15, kidApproved, localBound, Boolean(maxCalories), Boolean(minProtein), Boolean(maxCostDollars), Boolean(selectedFamily)].filter(Boolean).length,
   )
 </script>
 
@@ -683,21 +679,6 @@
 
         <!-- Smart Filter Chips -->
         <div class="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onclick={() => {
-              pantryReady = !pantryReady
-              void loadRecipes()
-            }}
-            class={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
-              pantryReady
-                ? 'border-success bg-success/15 text-success font-semibold'
-                : 'border-border bg-surface-raised text-fg hover:bg-hover'
-            }`}
-          >
-            <PackageCheck class="h-3 w-3" /> Pantry Ready
-          </button>
-
           <button
             type="button"
             onclick={() => {

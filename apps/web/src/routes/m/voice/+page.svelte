@@ -88,7 +88,7 @@
     {
       id: 'welcome',
       role: 'system',
-      text: 'Tap the orb to speak hands-free while cooking or shopping. Ask to log food, compare grocery swaps, or check pantry & dinner plans.',
+      text: 'Tap the orb to speak hands-free while cooking or shopping. Ask to log food, compare grocery swaps, or check meal plans & grocery lists.',
       timestamp: new Date().toISOString(),
     },
   ])
@@ -124,7 +124,7 @@
   const QUICK_PROMPTS = [
     'Log 2 scrambled eggs and iced coffee with creamer',
     'Compare low-calorie swaps for French vanilla creamer',
-    'What high-protein snack is in my pantry?',
+    'What’s on our meal plan & grocery list this week?',
   ]
 
   const familyVoiceProviders = $derived(

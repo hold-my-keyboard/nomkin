@@ -14,7 +14,7 @@ Follow the strict **4-Stage Decomposition & Verification Pipeline**:
    - Fix obvious typos in store/brand/street names when researching (e.g., *"mian street"* → *"Main Street"*).
 
 2. **Stage B — Resolve Each Atomic Item to an Active Product Card:**
-   - Check Household Pantry & Staple Defaults first, then `search_catalog` (active products ONLY), then OpenFoodFacts / USDA, and escalate to targeted `search_web` / `extract_page` ONLY for missing real commercial, deli, or restaurant items.
+   - Check Household Staple Defaults first, then `search_catalog` (active products ONLY), then OpenFoodFacts / USDA, and escalate to targeted `search_web` / `extract_page` ONLY for missing real commercial, deli, or restaurant items.
    - **STRICT ATOMIC-ONLY `save_product_card` RULE:** `products` stores ONLY atomic, real-world purchasable or single commercial items (`packaged_sku`, `whole_food`, `prepared_retail`, `restaurant_menu`, `supplement`). **NEVER** create a `"HOMEMADE"`, `"ASSEMBLED"`, `"CUSTOM MEAL"`, or `"A + B"` composite Product Card!
    - When researching a real store/deli/branded item, capture realistic `servingSizeText` (e.g., `"1 tbsp (15g)"`, `"2 slices (52g)"`, `"1 can (12 fl oz)"`), `servingWeightGrams`, full macros, and `imageUrl` (or leave `imageUrl` blank for automatic photo discovery). Never invent URLs.
    - Stop cleanly if a delivery site (DoorDash/UberEats/Yelp) returns 403 or CAPTCHA — pivot immediately to official brand/manufacturer pages, SmartLabel, or USDA/commercial benchmarks.
@@ -24,7 +24,7 @@ Follow the strict **4-Stage Decomposition & Verification Pipeline**:
      - `per_unit` locks (e.g., *"two pieces of wheat bread 100 calories each"* → `mode: 'per_unit', value: 100` → `200 kcal`, scaling cleanly to `300 kcal` if changed to 3 slices).
      - `total` locks (e.g., *"one can of pepsi (160 calories)"* → `mode: 'total', value: 160`).
    - When the verified official label differs from a locked user value (e.g., official Pepsi 12 oz label is `150 kcal` vs user's locked `160 kcal`), **keep the user's locked value** and attach an `OfficialLabelNotice` (`switchToOfficialMacros`) so the user can accept the official label in 1 tap if they wish.
-   - **Ambiguity Prompts:** When an ingredient lacks a specific brand (e.g., generic *"wheat bread"* or *"tuna can"* with no Pantry/default match), flag `isAmbiguous: true` with a concise, friendly `clarifyingQuestion` (e.g., *"Which brand of wheat bread did you use?"*) and top active `candidateProductIds`.
+   - **Ambiguity Prompts:** When an ingredient lacks a specific brand (e.g., generic *"wheat bread"* or *"tuna can"* with no household default match), flag `isAmbiguous: true` with a concise, friendly `clarifyingQuestion` (e.g., *"Which brand of wheat bread did you use?"*) and top active `candidateProductIds`.
 
 4. **Stage D — Persist Atomically (`solidify_meal_log` / `solidify_log_item`):**
    - Finish by calling `solidify_meal_log` (for multi-entry or composed meals) or `solidify_log_item` (for single items) with exact `logId`, active `productId`s, exact consumed component amounts (`SUM(items) === parent` for unlocked fields), `enrichmentStatus`, and concise `enrichmentNotes`.

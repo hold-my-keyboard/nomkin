@@ -30,7 +30,6 @@
 
   let dayData = $state<HydratedDayLogsResponse | null>(null)
   let loading = $state(true)
-  let pantryPercentByProductId = $state<Record<string, number>>({})
 
   // Add Food Modal state
   let addModalOpen = $state(false)
@@ -112,28 +111,10 @@
     }
   }
 
-  async function loadPantryMap() {
-    try {
-      const items = await api.listPantry()
-      const map: Record<string, number> = {}
-      for (const p of items) {
-        if (p.productId && p.percentRemaining > 0) map[p.productId] = p.percentRemaining
-      }
-      pantryPercentByProductId = map
-    } catch {
-      // non-fatal
-    }
-  }
-
   $effect(() => {
     void selectedDate
     void appState.activeMemberId
     void loadDay()
-  })
-
-  $effect(() => {
-    void appState.household?.id
-    if (appState.user) void loadPantryMap()
   })
 
   // Live poll while any entry is queued or researching
@@ -333,7 +314,6 @@
 <LogDetailModal
   log={selectedLog}
   isPediatric={appState.isKidProfile}
-  {pantryPercentByProductId}
   onclose={() => (selectedLogId = null)}
   onupdated={(updated) => {
     applyUpdatedLog(updated)

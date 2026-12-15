@@ -17,7 +17,6 @@
     Layers,
     ListChecks,
     Loader2,
-    PackageCheck,
     PenLine,
     Plus,
     Share2,
@@ -525,7 +524,7 @@
               </div>
             {/if}
 
-            <!-- Honest Local Cost & Pantry Strip -->
+            <!-- Honest Local Cost Strip -->
             <div class="flex flex-wrap items-center gap-2 text-xs">
               <div class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-raised px-2.5 py-1.5">
                 <span class="text-muted">Est. local cost:</span>
@@ -546,14 +545,13 @@
 
               {#if typeof recipe.outOfPocketToShopCents === 'number' && recipe.outOfPocketToShopCents > 0}
                 <div class="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-raised px-2.5 py-1.5 tabular-nums">
-                  <span class="text-muted">To buy:</span>
+                  <span class="text-muted">Est. basket:</span>
                   <strong class="font-semibold text-fg">{formatCents(recipe.outOfPocketToShopCents)}</strong>
                 </div>
               {/if}
 
-              <Badge tone={recipe.pantryCoverage.missingKeys.length === 0 && recipe.pantryCoverage.totalNonStapleCount > 0 ? 'success' : 'neutral'}>
-                <PackageCheck class="h-3 w-3" />
-                {recipe.pantryCoverage.inPantryCount}/{recipe.pantryCoverage.totalNonStapleCount} in pantry
+              <Badge tone={recipe.bindingCoverage.isComplete ? 'success' : 'neutral'}>
+                {recipe.bindingCoverage.boundCount}/{recipe.bindingCoverage.totalNonStapleCount} SKUs bound
               </Badge>
             </div>
           </div>

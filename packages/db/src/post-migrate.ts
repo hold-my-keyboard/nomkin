@@ -214,7 +214,7 @@ async function seedDefaultCookbooksStep(sql: postgres.Sql): Promise<void> {
          VALUES (
            'global', NULL, 'global-official-cookbook', 'Global Official Cookbook',
            'Store-agnostic community and canonical recipes curated for every family.',
-           '# Global Official Cookbook\n\nCanonical recipes stay brand-free so every household can bind them to their own local stores and pantry.',
+           '# Global Official Cookbook\n\nCanonical recipes stay brand-free so every household can bind them to their own local stores.',
            'public_homelab', true, 1
          )
          ON CONFLICT DO NOTHING

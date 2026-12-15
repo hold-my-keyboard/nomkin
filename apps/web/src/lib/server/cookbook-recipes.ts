@@ -7,7 +7,6 @@ import {
   householdIngredientDefaults,
   householdRecipeBindings,
   localStores,
-  pantryItems,
   products,
   productStoreListings,
   recipeCategoryLinks,
@@ -1354,7 +1353,7 @@ export async function rollbackRecipeToRevision(
 }
 
 /* ============================================================================
- * 5-Tier Household Hydration (Macros, Local Bindings, Cost, Pantry & Variants)
+ * 4-Tier Household Hydration (Macros, Local Bindings, Cost & Variants)
  * ============================================================================ */
 
 export interface HydratedRecipeIngredient extends RecipeIngredientRow {
@@ -1403,11 +1402,6 @@ export interface HydratedRecipe extends RecipeRow {
   }
   estimatedLocalCostPerServingCents: number | null
   outOfPocketToShopCents: number | null
-  pantryCoverage: {
-    inPantryCount: number
-    totalNonStapleCount: number
-    missingKeys: string[]
-  }
   dishFamily: {
     id: string
     name: string
@@ -1440,7 +1434,6 @@ export async function hydrateRecipesForHousehold(
   const [
     allIngredients,
     allBindings,
-    hhPantry,
     hhDefaults,
     hhApprovedStores,
     famRows,
@@ -1460,16 +1453,6 @@ export async function hydrateRecipesForHousehold(
           inArray(householdRecipeBindings.recipeId, recipeIds),
         ),
       ),
-    db
-      .select({
-        id: pantryItems.id,
-        productId: pantryItems.productId,
-        canonicalKey: pantryItems.canonicalKey,
-        name: pantryItems.name,
-        percentRemaining: pantryItems.percentRemaining,
-      })
-      .from(pantryItems)
-      .where(eq(pantryItems.householdId, householdId)),
     db
       .select()
       .from(householdIngredientDefaults)
@@ -1499,14 +1482,11 @@ export async function hydrateRecipesForHousehold(
       ),
   ])
 
-  // Collect all candidate active product IDs across all 5 resolution tiers
+  // Collect all candidate active product IDs across all resolution tiers
   const candidateProductIds = new Set<string>()
   for (const b of allBindings) candidateProductIds.add(b.productId)
   for (const ing of allIngredients) {
     if (ing.defaultProductId) candidateProductIds.add(ing.defaultProductId)
-  }
-  for (const p of hhPantry) {
-    if (p.productId && p.percentRemaining > 0) candidateProductIds.add(p.productId)
   }
   for (const d of hhDefaults) candidateProductIds.add(d.productId)
 
@@ -1541,7 +1521,7 @@ export async function hydrateRecipesForHousehold(
       l.storeId === null
         ? approvedChainSet.size === 0 || approvedChainSet.has(l.chainSlug.toLowerCase())
         : approvedStoreIdSet.has(l.storeId)
-    if (!storeMatches && approvedStoreIdSet.size > 0) continue
+    if (!storeMatches) continue
     const arr = listingsByProduct.get(l.productId) ?? []
     arr.push(l)
     listingsByProduct.set(l.productId, arr)
@@ -1679,7 +1659,6 @@ export async function hydrateRecipesForHousehold(
       })),
       productsById,
       bindings: binds,
-      pantryItems: hhPantry,
       householdDefaults: hhDefaults,
     })
 
@@ -1771,7 +1750,6 @@ export async function hydrateRecipesForHousehold(
       estimatedCostPerServingCents:
         economics.estimatedLocalCostPerServingCents ?? recipe.estimatedCostPerServingCents ?? null,
       outOfPocketToShopCents: economics.outOfPocketToShopCents,
-      pantryCoverage: economics.pantryCoverage,
       dishFamily: fam
         ? {
             id: fam.id,

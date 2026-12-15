@@ -12,8 +12,11 @@ import {
   type SignInStatus,
 } from '@meal-plan/ai'
 import type {
+  AggregatedMealPlanNeed,
   ComputedRollupMacros,
   DinnerwareProfile,
+  GroceryAisle,
+  NeedSourceProvenance,
   OfficialLabelNotice,
   ProductKind,
   ProductStatus,
@@ -458,20 +461,6 @@ export interface VisionAnalyzeResponse {
   error?: string
 }
 
-export interface PantryItemDTO {
-  id: string
-  householdId: string
-  productId: string | null
-  name: string
-  location: 'fridge' | 'freezer' | 'pantry' | 'counter'
-  stockRole: 'anchor' | 'flavor_multiplier' | 'smart_snack' | 'staple'
-  quantityText: string
-  percentRemaining: number
-  expiresAt: string | null
-  autoRestock: boolean
-  preferredStoreId: string | null
-}
-
 export type RecipeScope = 'global' | 'household'
 export type RecipeOriginType = 'original' | 'promoted' | 'imported_url' | 'ai_hunted' | 'forked' | 'from_log'
 export type RecipeMacroSource =
@@ -483,7 +472,6 @@ export type CookbookScope = 'global' | 'household' | 'personal'
 export type CookbookVisibility = 'private' | 'household' | 'shared_link' | 'public_homelab'
 export type HouseholdBindingSource =
   | 'user_selected'
-  | 'pantry_auto'
   | 'prior_binding'
   | 'catalog_auto'
   | 'ai_researched'
@@ -689,6 +677,21 @@ export interface RecipeDTO {
   updatedAt?: string
 }
 
+export interface MealPlanItemDTO {
+  id: string
+  householdId: string
+  mealPlanEntryId: string | null
+  weekStartDate: string
+  productId: string | null
+  name: string
+  canonicalKey: string | null
+  quantity: number
+  unit: string | null
+  category: string | null
+  notes: string | null
+  createdAt?: string
+}
+
 export interface MealPlanEntryDTO {
   id: string
   householdId: string
@@ -696,9 +699,72 @@ export interface MealPlanEntryDTO {
   mealSlot: 'breakfast' | 'lunch' | 'dinner' | 'snack'
   recipeId: string | null
   title: string
+  servings: number | null
   memberPortionsJson: Record<string, number>
   notes: string | null
   recipe?: RecipeDTO | null
+  items?: MealPlanItemDTO[]
+  createdAt?: string
+}
+
+export type MealPlanNeedStatus = 'needed' | 'have_it' | 'skipped'
+
+export interface MealPlanNeedDTO extends AggregatedMealPlanNeed {
+  status: MealPlanNeedStatus
+  adjustedQuantity: number | null
+  adjustedUnit: string | null
+  effectiveQuantity: number
+  effectiveUnit: string | null
+  notes: string | null
+  onShoppingList: boolean
+  shoppingListIds: string[]
+}
+
+export type { GroceryAisle, NeedSourceProvenance }
+
+export interface MealPlanNeedsSummaryDTO {
+  totalCount: number
+  neededCount: number
+  haveItCount: number
+  onListCount: number
+  unsentNeededCount: number
+  estimatedTotalCents: number | null
+}
+
+export interface MealPlanNeedsResponseDTO {
+  ok: boolean
+  weekStart: string
+  weekEnd: string
+  needs: MealPlanNeedDTO[]
+  summary: MealPlanNeedsSummaryDTO
+}
+
+export interface MealPlanNeedUpdateInput {
+  needKey: string
+  status?: MealPlanNeedStatus
+  adjustedQuantity?: number | null
+  adjustedUnit?: string | null
+  notes?: string | null
+}
+
+export interface SendMealPlanToGroceryListInput {
+  weekStart: string
+  endDate?: string
+  listId?: string | '__new__'
+  listTitle?: string
+  needKeys?: string[]
+  includeStaples?: boolean
+  includeOptional?: boolean
+  onlyUnsent?: boolean
+}
+
+export interface SendMealPlanToGroceryListResponseDTO {
+  ok: boolean
+  listId: string
+  listTitle: string
+  addedCount: number
+  updatedCount: number
+  items: ShoppingListItemDTO[]
 }
 
 export interface NutritionKnowledgeDocDTO {
@@ -751,6 +817,12 @@ export interface ShoppingListItemDTO {
   assignedStoreId: string | null
   assignedStoreName?: string | null
   chainSlug?: string | null
+  assignedChainSlug?: string | null
+  sourceRecipeId?: string | null
+  sourceMealPlanEntryId?: string | null
+  sourceNeedKey?: string | null
+  sourceWeekStartDate?: string | null
+  canonicalKey?: string | null
   name: string
   quantity: number
   unit: string | null
@@ -770,6 +842,9 @@ export interface ShoppingListDTO {
   weekStartDate: string | null
   createdAt: string
   items: ShoppingListItemDTO[]
+  itemCount?: number
+  checkedCount?: number
+  estimatedTotalCents?: number
 }
 
 export interface AgentConversationDTO {
@@ -1411,30 +1486,6 @@ export const api = {
     })
   },
 
-  // --- Pantry ---
-  async listPantry(): Promise<PantryItemDTO[]> {
-    const res = await request<{ items?: PantryItemDTO[] } | PantryItemDTO[]>('/api/pantry')
-    return Array.isArray(res) ? res : asArray<PantryItemDTO>(res.items)
-  },
-
-  createPantryItem(body: Partial<PantryItemDTO> & { name: string }) {
-    return request<{ ok: boolean; item: PantryItemDTO }>('/api/pantry', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    })
-  },
-
-  updatePantryItem(id: string, patch: Partial<PantryItemDTO>) {
-    return request<{ ok: boolean; item: PantryItemDTO }>(`/api/pantry/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    })
-  },
-
-  deletePantryItem(id: string) {
-    return request<{ ok: boolean }>(`/api/pantry/${encodeURIComponent(id)}`, { method: 'DELETE' })
-  },
-
   // --- Recipes, Meal Plans & Nutrition KB ---
   async listRecipes(q?: string): Promise<RecipeDTO[]> {
     const qs = q ? `?q=${encodeURIComponent(q)}` : ''
@@ -1456,9 +1507,11 @@ export const api = {
     })
   },
 
-  async getMealPlan(weekStart: string): Promise<MealPlanEntryDTO[]> {
+  async getMealPlan(weekStart: string, endDate?: string): Promise<MealPlanEntryDTO[]> {
+    const qs = new URLSearchParams({ weekStart })
+    if (endDate) qs.set('endDate', endDate)
     const res = await request<{ entries?: MealPlanEntryDTO[]; plan?: MealPlanEntryDTO[] } | MealPlanEntryDTO[]>(
-      `/api/meal-plan?weekStart=${encodeURIComponent(weekStart)}`,
+      `/api/meal-plan?${qs.toString()}`,
     )
     return Array.isArray(res) ? res : asArray<MealPlanEntryDTO>(res.entries ?? res.plan)
   },
@@ -1468,8 +1521,17 @@ export const api = {
     mealSlot: 'breakfast' | 'lunch' | 'dinner' | 'snack'
     recipeId?: string | null
     title: string
+    servings?: number | null
     memberPortionsJson?: Record<string, number>
     notes?: string | null
+    items?: Array<{
+      name: string
+      quantity?: number
+      unit?: string | null
+      category?: string | null
+      productId?: string | null
+      notes?: string | null
+    }>
   }) {
     return request<{ ok: boolean; entry: MealPlanEntryDTO }>('/api/meal-plan', {
       method: 'POST',
@@ -1477,12 +1539,83 @@ export const api = {
     })
   },
 
+  updateMealPlanEntry(
+    id: string,
+    patch: {
+      planDate?: string
+      mealSlot?: 'breakfast' | 'lunch' | 'dinner' | 'snack'
+      recipeId?: string | null
+      title?: string
+      servings?: number | null
+      memberPortionsJson?: Record<string, number>
+      notes?: string | null
+    },
+  ) {
+    return request<{ ok: boolean; entry: MealPlanEntryDTO }>(`/api/meal-plan/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    })
+  },
+
   deleteMealPlanEntry(id: string) {
     return request<{ ok: boolean }>(`/api/meal-plan/${encodeURIComponent(id)}`, { method: 'DELETE' })
   },
 
-  generateMealPlan(body: { weekStart: string; notes?: string; prioritizePantry?: boolean; kidFriendly?: boolean }) {
+  generateMealPlan(body: {
+    weekStart: string
+    days?: number
+    notes?: string
+    kidFriendly?: boolean
+    sessionOverrides?: AgentSessionOverrides
+  }) {
     return request<{ ok: boolean; entries?: MealPlanEntryDTO[]; response?: string; error?: string }>('/api/meal-plan/generate', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  },
+
+  async getMealPlanNeeds(weekStart: string, endDate?: string): Promise<MealPlanNeedsResponseDTO> {
+    const qs = new URLSearchParams({ weekStart })
+    if (endDate) qs.set('endDate', endDate)
+    return request<MealPlanNeedsResponseDTO>(`/api/meal-plan/needs?${qs.toString()}`)
+  },
+
+  updateMealPlanNeedState(
+    body:
+      | ({ weekStart: string } & MealPlanNeedUpdateInput)
+      | { weekStart: string; updates: MealPlanNeedUpdateInput[] },
+  ) {
+    return request<{ ok: boolean; weekStart: string }>('/api/meal-plan/needs', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    })
+  },
+
+  createMealPlanItem(body: {
+    weekStartDate: string
+    mealPlanEntryId?: string | null
+    name: string
+    quantity?: number
+    unit?: string | null
+    category?: string | null
+    productId?: string | null
+    notes?: string | null
+  }) {
+    return request<{ ok: boolean; item: MealPlanItemDTO }>('/api/meal-plan/items', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  },
+
+  deleteMealPlanItem(id: string) {
+    return request<{ ok: boolean; deletedId: string }>(
+      `/api/meal-plan/items?id=${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    )
+  },
+
+  sendMealPlanToGroceryList(body: SendMealPlanToGroceryListInput) {
+    return request<SendMealPlanToGroceryListResponseDTO>('/api/meal-plan/send-to-grocery-list', {
       method: 'POST',
       body: JSON.stringify(body),
     })
@@ -1588,10 +1721,52 @@ export const api = {
     return Array.isArray(res) ? res : asArray<ShoppingListDTO>(res.lists)
   },
 
-  createShoppingList(body: { title: string; weekStartDate?: string }) {
+  createShoppingList(body: {
+    title: string
+    status?: 'draft' | 'active' | 'completed'
+    weekStartDate?: string | null
+    items?: Array<{
+      productId?: string | null
+      assignedStoreId?: string | null
+      name: string
+      quantity?: number
+      unit?: string
+      aisle?: string | null
+      estimatedPriceCents?: number | null
+      storeItemUrl?: string | null
+      storeSku?: string | null
+      notes?: string | null
+    }>
+  }) {
     return request<{ ok: boolean; list: ShoppingListDTO }>('/api/shopping-lists', {
       method: 'POST',
       body: JSON.stringify(body),
+    })
+  },
+
+  updateShoppingList(
+    listId: string,
+    body: {
+      title?: string
+      status?: 'draft' | 'active' | 'completed'
+      weekStartDate?: string | null
+      action?: 'clear_checked' | 'uncheck_all' | 'check_all'
+    },
+  ) {
+    return request<{
+      ok: boolean
+      list: ShoppingListDTO
+      items: ShoppingListItemDTO[]
+      affectedCount: number
+    }>(`/api/shopping-lists/${encodeURIComponent(listId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    })
+  },
+
+  deleteShoppingList(listId: string) {
+    return request<{ ok: boolean; deletedId: string }>(`/api/shopping-lists/${encodeURIComponent(listId)}`, {
+      method: 'DELETE',
     })
   },
 

@@ -1,5 +1,6 @@
 import type { RequestHandler } from './$types'
 import { localStores, shoppingListItems, shoppingLists } from '@meal-plan/db'
+import { classifyGroceryAisle, normalizeCanonicalIngredientKey } from '@meal-plan/domain'
 import { asc, desc, eq, inArray } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireHousehold } from '$lib/server/auth'
@@ -121,10 +122,12 @@ export const POST: RequestHandler = async ({ locals, request }) => {
             listId: created.id,
             productId: item.productId ?? null,
             assignedStoreId: item.assignedStoreId ?? null,
+            canonicalKey:
+              normalizeCanonicalIngredientKey(item.name) || item.name.trim().toLowerCase(),
             name: item.name,
             quantity: item.quantity,
             unit: item.unit,
-            aisle: item.aisle ?? null,
+            aisle: item.aisle?.trim() || classifyGroceryAisle(item.name),
             estimatedPriceCents: item.estimatedPriceCents ?? null,
             storeItemUrl: item.storeItemUrl ?? null,
             storeSku: item.storeSku ?? null,

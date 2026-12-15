@@ -364,7 +364,7 @@ export const POST: RequestHandler = async ({ locals, params, request, url }) => 
           send('activity', { id: `act-${actSeq}`, at: Date.now(), kind, title, detail })
         }
 
-        emitStep('catalog', 'Checking Pantry & Catalog', 'running', `Looking for "${searchQuery}"`)
+        emitStep('catalog', 'Checking Product Catalog', 'running', `Looking for "${searchQuery}"`)
         emitActivity('catalog', 'Starting real product lookup', `Query: "${searchQuery}"`)
 
         // Quick catalog pre-check (in case exact brand+product already exists locally!)
@@ -389,12 +389,12 @@ export const POST: RequestHandler = async ({ locals, params, request, url }) => 
         let warning: string | undefined
 
         if (matchedProduct) {
-          emitStep('catalog', 'Checking Pantry & Catalog', 'done', `Found existing card: ${matchedProduct.brand ? `${matchedProduct.brand} ` : ''}${matchedProduct.name}`)
+          emitStep('catalog', 'Checking Product Catalog', 'done', `Found existing card: ${matchedProduct.brand ? `${matchedProduct.brand} ` : ''}${matchedProduct.name}`)
           emitStep('search', 'Searching Nutrition Labels & Stores', 'done', 'Skipped web search — verified local card matched')
           emitStep('verify', 'Verifying Product Card & Photo', 'done', `${matchedProduct.calories} kcal / ${matchedProduct.servingSizeText}`)
           emitActivity('verify', 'Matched existing verified Product Card', `${matchedProduct.brand ? `${matchedProduct.brand} ` : ''}${matchedProduct.name} (${matchedProduct.calories} kcal / ${matchedProduct.servingSizeText})`)
         } else {
-          emitStep('catalog', 'Checking Pantry & Catalog', 'done', 'Not in local catalog yet — searching live web & nutrition labels')
+          emitStep('catalog', 'Checking Product Catalog', 'done', 'Not in local catalog yet — searching live web & nutrition labels')
           emitStep('search', 'Searching Nutrition Labels & Stores', 'running', `Researching "${searchQuery}"…`)
           emitStep('verify', 'Verifying Product Card & Photo', 'pending', 'Waiting for nutrition panel')
 

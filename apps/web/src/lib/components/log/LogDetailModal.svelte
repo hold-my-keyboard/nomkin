@@ -11,7 +11,6 @@
     Clock,
     Loader2,
     Lock,
-    PackageCheck,
     RefreshCw,
     Search,
     Sparkles,
@@ -38,10 +37,10 @@
     isMealLikeLog,
     patchFoodLog,
     reResearchMealLog,
-    searchCatalogAndPantry,
+    searchCatalogProductsRanked,
+    type CatalogProductMatch,
     type FoodLogWithItemsDTO,
     type HydratedProductPreviewDTO,
-    type PantryCatalogMatch,
   } from '$lib/client/meal-breakdown-api'
   import ProductThumb from '../../../routes/m/_components/ProductThumb.svelte'
   import {
@@ -56,7 +55,6 @@
   interface Props {
     log: FoodLogWithItemsDTO | null
     isPediatric?: boolean
-    pantryPercentByProductId?: Record<string, number>
     onclose: () => void
     onupdated: (log: FoodLogWithItemsDTO) => void
     ondeleted: (id: string) => void
@@ -67,7 +65,6 @@
   let {
     log,
     isPediatric = false,
-    pantryPercentByProductId = {},
     onclose,
     onupdated,
     ondeleted,
@@ -105,7 +102,7 @@
   let standaloneSwapOpen = $state(false)
   let standaloneQuery = $state('')
   let standaloneInputEl = $state<HTMLInputElement | null>(null)
-  let standaloneMatches = $state<PantryCatalogMatch[]>([])
+  let standaloneMatches = $state<CatalogProductMatch[]>([])
   let standaloneSearchLoading = $state(false)
   let standaloneLookingUp = $state(false)
   let standaloneSearchSeq = 0
@@ -121,7 +118,7 @@
     const seq = ++standaloneSearchSeq
     standaloneSearchLoading = true
     try {
-      const list = await searchCatalogAndPantry(term, { limit: 8 })
+      const list = await searchCatalogProductsRanked(term, { limit: 8 })
       if (seq === standaloneSearchSeq) standaloneMatches = list
     } catch {
       if (seq === standaloneSearchSeq) standaloneMatches = []
@@ -467,7 +464,6 @@
             <MealBreakdownStudio
               {log}
               {isPediatric}
-              {pantryPercentByProductId}
               onUpdated={(updated) => onupdated(updated)}
               onSaveToCookbook={(l) => onsavetocookbook?.(l)}
               onClose={onclose}
@@ -586,7 +582,7 @@
 
                 {#if standaloneSearchLoading}
                   <div class="flex items-center gap-1.5 text-[11px] text-muted py-1">
-                    <Loader2 class="h-3 w-3 animate-spin text-primary" /> Checking catalog & pantry…
+                    <Loader2 class="h-3 w-3 animate-spin text-primary" /> Searching product catalog…
                   </div>
                 {:else if standaloneMatches.length > 0}
                   <div class="max-h-48 overflow-y-auto divide-y divide-border/40 rounded-lg bg-surface-raised/65">
@@ -604,11 +600,6 @@
                             <span class="truncate text-xs font-semibold text-fg">
                               {p.brand ? `${p.brand} ` : ''}{p.name}
                             </span>
-                            {#if match.inPantry}
-                              <span class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-success/15 px-1.5 text-[9px] font-semibold text-success">
-                                <PackageCheck class="h-2.5 w-2.5" /> Pantry
-                              </span>
-                            {/if}
                           </div>
                           <p class="truncate text-[10px] text-muted tabular-nums">
                             {p.servingSizeText || '1 serving'}

@@ -54,7 +54,6 @@ export type RecipeMacroSource =
   | 'manual_override'
 export type HouseholdBindingSource =
   | 'user_selected'
-  | 'pantry_auto'
   | 'prior_binding'
   | 'catalog_auto'
   | 'ai_researched'
@@ -1143,33 +1142,8 @@ export const foodLogItems = pgTable(
 )
 
 /* ============================================================================
- * 8. PANTRY, MEAL PLANS, SHOPPING LISTS & CLINICAL NUTRITION KB
+ * 8. MEAL PLANS, MEAL PLAN NEEDS, SHOPPING LISTS & CLINICAL NUTRITION KB
  * ============================================================================ */
-
-export const pantryItems = pgTable(
-  'pantry_items',
-  {
-    id: uuid('id').defaultRandom().primaryKey(),
-    householdId: uuid('household_id')
-      .notNull()
-      .references(() => households.id, { onDelete: 'cascade' }),
-    productId: uuid('product_id').references(() => products.id, { onDelete: 'set null' }),
-    canonicalKey: text('canonical_key'),
-    name: text('name').notNull(),
-    location: text('location').$type<'fridge' | 'freezer' | 'pantry' | 'counter'>().notNull().default('pantry'),
-    stockRole: text('stock_role').$type<'anchor' | 'flavor_multiplier' | 'smart_snack' | 'staple'>().notNull().default('staple'),
-    quantityText: text('quantity_text').notNull().default('1'),
-    percentRemaining: integer('percent_remaining').notNull().default(100),
-    expiresAt: timestamp('expires_at', { withTimezone: true }),
-    autoRestock: boolean('auto_restock').notNull().default(false),
-    preferredStoreId: uuid('preferred_store_id').references(() => localStores.id, { onDelete: 'set null' }),
-    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
-  },
-  (t) => [
-    index('pantry_items_household_idx').on(t.householdId),
-    index('pantry_items_household_canonical_idx').on(t.householdId, t.canonicalKey),
-  ],
-)
 
 export const mealPlanEntries = pgTable(
   'meal_plan_entries',
@@ -1182,11 +1156,64 @@ export const mealPlanEntries = pgTable(
     mealSlot: text('meal_slot').$type<'breakfast' | 'lunch' | 'dinner' | 'snack'>().notNull(),
     recipeId: uuid('recipe_id').references(() => recipes.id, { onDelete: 'set null' }),
     title: text('title').notNull(),
+    servings: doublePrecision('servings'),
     memberPortionsJson: jsonb('member_portions_json').$type<Record<string, number>>().notNull().default({}),
     notes: text('notes'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [index('meal_plan_entries_household_date_idx').on(t.householdId, t.planDate)],
+)
+
+export const mealPlanItems = pgTable(
+  'meal_plan_items',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    householdId: uuid('household_id')
+      .notNull()
+      .references(() => households.id, { onDelete: 'cascade' }),
+    mealPlanEntryId: uuid('meal_plan_entry_id').references(() => mealPlanEntries.id, {
+      onDelete: 'cascade',
+    }),
+    weekStartDate: text('week_start_date').notNull(), // YYYY-MM-DD (Monday)
+    productId: uuid('product_id').references(() => products.id, { onDelete: 'set null' }),
+    name: text('name').notNull(),
+    canonicalKey: text('canonical_key'),
+    quantity: doublePrecision('quantity').notNull().default(1),
+    unit: text('unit'),
+    category: text('category'),
+    notes: text('notes'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('meal_plan_items_hh_week_idx').on(t.householdId, t.weekStartDate),
+    index('meal_plan_items_entry_idx').on(t.mealPlanEntryId),
+  ],
+)
+
+export type MealPlanNeedStatus = 'needed' | 'have_it' | 'skipped'
+
+export const mealPlanNeedStates = pgTable(
+  'meal_plan_need_states',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    householdId: uuid('household_id')
+      .notNull()
+      .references(() => households.id, { onDelete: 'cascade' }),
+    weekStartDate: text('week_start_date').notNull(), // YYYY-MM-DD
+    needKey: text('need_key').notNull(),
+    status: text('status').$type<MealPlanNeedStatus>().notNull().default('needed'),
+    adjustedQuantity: doublePrecision('adjusted_quantity'),
+    adjustedUnit: text('adjusted_unit'),
+    notes: text('notes'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex('meal_plan_need_states_hh_week_key_uniq').on(
+      t.householdId,
+      t.weekStartDate,
+      t.needKey,
+    ),
+  ],
 )
 
 export const shoppingLists = pgTable('shopping_lists', {
@@ -1211,6 +1238,8 @@ export const shoppingListItems = pgTable(
     assignedStoreId: uuid('assigned_store_id').references(() => localStores.id, { onDelete: 'set null' }),
     sourceRecipeId: uuid('source_recipe_id').references(() => recipes.id, { onDelete: 'set null' }),
     sourceMealPlanEntryId: uuid('source_meal_plan_entry_id'),
+    sourceNeedKey: text('source_need_key'),
+    sourceWeekStartDate: text('source_week_start_date'),
     canonicalKey: text('canonical_key'),
     name: text('name').notNull(),
     quantity: doublePrecision('quantity').notNull().default(1),

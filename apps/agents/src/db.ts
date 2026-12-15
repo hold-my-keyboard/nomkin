@@ -6,7 +6,9 @@ import {
   type FamilyMessageSenderKind,
   type FoodLogEntryKind,
   type FoodLogItemMatchConfidence,
+  type HouseholdBindingSource,
   type MealPlanDb,
+  type MealPlanNeedStatus,
   type OfficialLabelNotice,
   type ProductKind,
   type ProductStatus,
@@ -273,9 +275,36 @@ export interface StoredHouseholdRecipeBindingRecord {
   overrideUnit: string | null
   overrideGrams: number | null
   substitutionNote: string | null
-  bindingSource: 'user_selected' | 'pantry_auto' | 'prior_binding' | 'catalog_auto' | 'ai_researched'
+  bindingSource: HouseholdBindingSource
   confidence: number | null
   lockedByUser: boolean
+}
+
+export interface StoredMealPlanItemRecord {
+  id: string
+  householdId: string
+  mealPlanEntryId: string | null
+  weekStartDate: string
+  productId: string | null
+  name: string
+  canonicalKey: string | null
+  quantity: number
+  unit: string | null
+  category: string | null
+  notes: string | null
+  createdAt: Date
+}
+
+export interface StoredMealPlanNeedStateRecord {
+  id: string
+  householdId: string
+  weekStartDate: string
+  needKey: string
+  status: MealPlanNeedStatus
+  adjustedQuantity: number | null
+  adjustedUnit: string | null
+  notes: string | null
+  updatedAt: Date
 }
 
 export interface StoredDishFamilyRecord {
@@ -345,19 +374,6 @@ export interface InMemoryAgentStore {
   conversations: Map<string, { id: string; agentId: string; title: string; sessionOverrides: Record<string, unknown> }>
   messages: Map<string, StoredConversationMessage[]>
   familyMessages: Map<string, StoredFamilyMessageRecord>
-  pantryItems: Array<{
-    id: string
-    householdId: string
-    productId?: string | null
-    canonicalKey?: string | null
-    name: string
-    location: 'fridge' | 'freezer' | 'pantry' | 'counter'
-    stockRole: 'anchor' | 'flavor_multiplier' | 'smart_snack' | 'staple'
-    quantityText: string
-    percentRemaining: number
-    expiresAt: Date | null
-    autoRestock: boolean
-  }>
   recipes: Array<{
     id: string
     householdId: string | null
@@ -398,9 +414,12 @@ export interface InMemoryAgentStore {
     mealSlot: 'breakfast' | 'lunch' | 'dinner' | 'snack'
     recipeId: string | null
     title: string
+    servings?: number | null
     memberPortionsJson: Record<string, number>
     notes: string | null
   }>
+  mealPlanItems: StoredMealPlanItemRecord[]
+  mealPlanNeedStates: StoredMealPlanNeedStateRecord[]
   localStores: Array<{
     id: string
     householdId: string
@@ -443,9 +462,10 @@ export function createInMemoryAgentStore(): InMemoryAgentStore {
     conversations: new Map(),
     messages: new Map(),
     familyMessages: new Map(),
-    pantryItems: [],
     recipes: [],
     mealPlanEntries: [],
+    mealPlanItems: [],
+    mealPlanNeedStates: [],
     localStores: [],
     storeDeals: [],
   }

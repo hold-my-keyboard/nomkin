@@ -16,7 +16,6 @@ import {
   foodLogs,
   householdIngredientDefaults,
   householdRecipeBindings,
-  pantryItems,
   productStoreListings,
   products,
   recipeIngredients,
@@ -158,7 +157,7 @@ export function parseQuickCaptureHint(rawText: string): ParsedCaptureHint {
 
 interface SingleFlightProductResolution {
   product: StoredProductRecord | null
-  source: 'pantry' | 'default' | 'catalog' | 'openfoodfacts' | 'usda' | 'product_researcher' | 'none'
+  source: 'default' | 'catalog' | 'openfoodfacts' | 'usda' | 'product_researcher' | 'none'
   confidence: FoodLogItemMatchConfidence
   candidateIds: string[]
   usedAgent: boolean
@@ -444,7 +443,7 @@ function scoreProductNameMatch(
 }
 
 /* ============================================================================
- * Stage 0 Context (Pre-fetched Recipes, Pantry & Household Defaults)
+ * Stage 0 Context (Pre-fetched Recipes & Household Defaults)
  * ============================================================================ */
 
 interface Stage0RecipeCandidate {
@@ -459,7 +458,6 @@ interface Stage0RecipeCandidate {
 interface Stage0Context {
   userConstraints: UserDeclaredConstraint[]
   recipeCandidates: Stage0RecipeCandidate[]
-  pantryByKey: Map<string, StoredProductRecord>
   defaultsByKey: Map<string, StoredProductRecord>
 }
 
@@ -546,14 +544,13 @@ export function createLogSolidifier(params: {
   }
 
   /* --------------------------------------------------------------------------
-   * Stage 0 (<60ms): Constraints + Top 6 Matching Recipes + Pantry/Defaults
+   * Stage 0 (<60ms): Constraints + Top 6 Matching Recipes + Household Defaults
    * -------------------------------------------------------------------------- */
 
   async function runStage0(log: StoredFoodLogRecord, rawText: string): Promise<Stage0Context> {
     const userConstraints = extractUserStatedConstraints(rawText)
     const tokens = tokenize(rawText).slice(0, 6)
 
-    const pantryByKey = new Map<string, StoredProductRecord>()
     const defaultsByKey = new Map<string, StoredProductRecord>()
     const recipeCandidates: Stage0RecipeCandidate[] = []
 
@@ -561,7 +558,7 @@ export function createLogSolidifier(params: {
       async (db) => {
         const hhId = isUuid(log.householdId) ? log.householdId : null
 
-        const [recipeRows, pantryRows, defaultRows] = await Promise.all([
+        const [recipeRows, defaultRows] = await Promise.all([
           // Top matching Family/Global recipes (cap 20 then score top 6)
           db
             .select({
@@ -586,18 +583,6 @@ export function createLogSolidifier(params: {
           hhId
             ? db
                 .select({
-                  canonicalKey: pantryItems.canonicalKey,
-                  pantryName: pantryItems.name,
-                  percentRemaining: pantryItems.percentRemaining,
-                  product: products,
-                })
-                .from(pantryItems)
-                .innerJoin(products, eq(pantryItems.productId, products.id))
-                .where(and(eq(pantryItems.householdId, hhId), eq(products.status, 'active')))
-            : Promise.resolve([]),
-          hhId
-            ? db
-                .select({
                   canonicalKey: householdIngredientDefaults.canonicalKey,
                   product: products,
                 })
@@ -606,23 +591,6 @@ export function createLogSolidifier(params: {
                 .where(and(eq(householdIngredientDefaults.householdId, hhId), eq(products.status, 'active')))
             : Promise.resolve([]),
         ])
-
-        for (const p of pantryRows) {
-          if (p.percentRemaining <= 0) continue
-          const key = (
-            p.canonicalKey ||
-            p.product.canonicalKey ||
-            normalizeCanonicalIngredientKey(p.pantryName)
-          ).toLowerCase()
-          if (key && !pantryByKey.has(key)) {
-            pantryByKey.set(key, {
-              ...p.product,
-              micronutrients: p.product.micronutrients ?? {},
-              ingredientFlags: p.product.ingredientFlags ?? [],
-              allergens: p.product.allergens ?? [],
-            })
-          }
-        }
 
         for (const d of defaultRows) {
           const key = d.canonicalKey.trim().toLowerCase()
@@ -664,13 +632,6 @@ export function createLogSolidifier(params: {
       },
       () => {
         // Memory fallback
-        for (const p of dbRuntime.memory.pantryItems) {
-          if (p.householdId !== log.householdId || p.percentRemaining <= 0 || !p.productId) continue
-          const prod = dbRuntime.memory.products.get(p.productId)
-          if (!prod || (prod.status ?? 'active') !== 'active') continue
-          const key = (p.canonicalKey || prod.canonicalKey || normalizeCanonicalIngredientKey(p.name)).toLowerCase()
-          if (key && !pantryByKey.has(key)) pantryByKey.set(key, prod)
-        }
         const scored = dbRuntime.memory.recipes
           .filter((r) => r.scope === 'global' || r.householdId === log.householdId)
           .map((r) => {
@@ -704,7 +665,6 @@ export function createLogSolidifier(params: {
     return {
       userConstraints,
       recipeCandidates,
-      pantryByKey,
       defaultsByKey,
     }
   }
@@ -816,12 +776,6 @@ export function createLogSolidifier(params: {
       stage0.recipeCandidates.length
         ? `Matching saved recipes (top ${stage0.recipeCandidates.length}): ${JSON.stringify(stage0.recipeCandidates)}`
         : 'Matching saved recipes: none',
-      stage0.pantryByKey.size > 0
-        ? `Household Pantry staples available: ${[...stage0.pantryByKey.entries()]
-            .slice(0, 12)
-            .map(([k, p]) => `${k}=${p.brand ? `${p.brand} ` : ''}${p.name}`)
-            .join('; ')}`
-        : '',
     ]
       .filter(Boolean)
       .join('\n')
@@ -1038,7 +992,7 @@ export function createLogSolidifier(params: {
             .orderBy(asc(recipeIngredients.sortOrder))
           if (ingRows.length === 0) return null
 
-          const [bindings, pantry, defs] = await Promise.all([
+          const [bindings, defs] = await Promise.all([
             db
               .select()
               .from(householdRecipeBindings)
@@ -1048,7 +1002,6 @@ export function createLogSolidifier(params: {
                   eq(householdRecipeBindings.recipeId, recipeRow.id),
                 ),
               ),
-            db.select().from(pantryItems).where(eq(pantryItems.householdId, householdId)),
             db
               .select()
               .from(householdIngredientDefaults)
@@ -1058,7 +1011,6 @@ export function createLogSolidifier(params: {
           const prodIds = new Set<string>()
           for (const b of bindings) prodIds.add(b.productId)
           for (const i of ingRows) if (i.defaultProductId) prodIds.add(i.defaultProductId)
-          for (const p of pantry) if (p.productId) prodIds.add(p.productId)
           for (const d of defs) prodIds.add(d.productId)
 
           const prodRows = prodIds.size
@@ -1099,7 +1051,6 @@ export function createLogSolidifier(params: {
             ingredients: ingRows,
             productsById,
             bindings,
-            pantryItems: pantry,
             householdDefaults: defs,
           })
 
@@ -1326,18 +1277,7 @@ export function createLogSolidifier(params: {
     const canonicalKey = (comp.canonicalKey || normalizeCanonicalIngredientKey(comp.name)).toLowerCase()
     const upcMatch = comp.rawText?.match(/\b(\d{8,14})\b/)?.[1] ?? null
 
-    // Tier 1: Household Pantry & Staple Defaults (fast, household-scoped, active only)
-    const pantryHit = canonicalKey ? stage0.pantryByKey.get(canonicalKey) : undefined
-    if (pantryHit && scoreProductNameMatch(comp.name, comp.brandHint, pantryHit, canonicalKey) >= 0.45) {
-      return {
-        product: pantryHit,
-        source: 'pantry',
-        confidence: 'exact',
-        candidateIds: [pantryHit.id],
-        usedAgent: false,
-      }
-    }
-
+    // Tier 1: Household Staple Defaults (fast, household-scoped, active only)
     const defaultHit = canonicalKey ? stage0.defaultsByKey.get(canonicalKey) : undefined
     if (defaultHit && scoreProductNameMatch(comp.name, comp.brandHint, defaultHit, canonicalKey) >= 0.45) {
       return {
@@ -1726,7 +1666,6 @@ export function createLogSolidifier(params: {
         !userSpecifiedMatchedBrand &&
         !isWholeOrHomemade &&
         !hasUserCalorieLock &&
-        resolution!.source !== 'pantry' &&
         resolution!.source !== 'default' &&
         resolution!.source !== 'usda' &&
         (Boolean(comp.isAmbiguous) || GENERIC_AMBIGUOUS_KEYS.has(normAmbigKey))
@@ -2007,7 +1946,7 @@ export function createLogSolidifier(params: {
         trace: [],
       }
 
-      // STAGE 0: Fast pre-fetch (constraints + top 6 recipes + pantry/defaults)
+      // STAGE 0: Fast pre-fetch (constraints + top 6 recipes + household defaults)
       const stage0 = await runStage0(log, rawText)
       if (await canceled()) return await canceledResult()
 

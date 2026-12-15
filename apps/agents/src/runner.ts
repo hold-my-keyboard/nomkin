@@ -123,7 +123,6 @@ export const PARALLEL_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'search_catalog',
   'search_web',
   'extract_page',
-  'pantry_lookup',
   'recipe_search',
   'list_cookbooks',
   'search_dish_families',
@@ -134,6 +133,7 @@ export const PARALLEL_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'get_day_food_logs',
   'get_household_overview',
   'get_meal_plan',
+  'get_meal_plan_needs',
   'get_shopping_lists',
   'get_family_messages',
 ])
@@ -407,6 +407,18 @@ function buildDeterministicToolFallback(
 
     if (lastSuccessfulTool.name === 'archive_product_card') {
       return `Archived **${String(r.name ?? 'that product')}** from your catalog.`
+    }
+
+    if (lastSuccessfulTool.name === 'get_meal_plan_needs') {
+      const summary = (r.summary ?? {}) as { neededCount?: number; haveItCount?: number; unsentNeededCount?: number }
+      return `Checked meal plan needs for **${String(r.weekStart ?? 'this week')}**: **${Number(summary.neededCount ?? 0)}** needed (${Number(summary.haveItCount ?? 0)} already marked have it, ${Number(summary.unsentNeededCount ?? 0)} not yet on a grocery list).`
+    }
+
+    if (lastSuccessfulTool.name === 'add_to_shopping_list') {
+      const added = Number(r.addedCount ?? 0)
+      const updated = Number(r.updatedCount ?? 0)
+      const title = String(r.listTitle ?? 'your grocery list')
+      return `Updated **${title}** (+${added} added${updated > 0 ? `, ${updated} updated` : ''}).`
     }
 
     if (typeof r.immediateConfirmation === 'string' && r.immediateConfirmation.trim()) {
@@ -1307,8 +1319,13 @@ export function createAgentRunner(params: {
             summary = `Updated targets for ${String(r.displayName ?? 'member')}`
           } else if (call.name === 'get_meal_plan' && result.ok) {
             summary = `Loaded meal plan (${Number(r.count ?? 0)} planned meals)`
+          } else if (call.name === 'get_meal_plan_needs' && result.ok) {
+            const sum = (r.summary ?? {}) as { neededCount?: number; totalCount?: number }
+            summary = `Loaded meal plan needs (${Number(sum.neededCount ?? 0)} needed of ${Number(sum.totalCount ?? 0)})`
           } else if (call.name === 'get_shopping_lists' && result.ok) {
             summary = `Loaded ${Number(r.count ?? 0)} shopping list(s)`
+          } else if (call.name === 'add_to_shopping_list' && result.ok) {
+            summary = `Updated "${String(r.listTitle ?? 'grocery list')}" (+${Number(r.addedCount ?? 0)}, ${Number(r.updatedCount ?? 0)} updated)`
           } else if (call.name === 'archive_product_card' && result.ok) {
             summary = `Archived "${String(r.name ?? 'product')}"`
           } else if (typeof r.note === 'string') {

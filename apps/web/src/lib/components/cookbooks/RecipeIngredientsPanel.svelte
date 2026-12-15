@@ -2,9 +2,7 @@
   import {
     ArrowLeftRight,
     Check,
-    CheckCircle2,
     Loader2,
-    PackageCheck,
     Search,
     ShoppingCart,
     Sparkles,
@@ -17,7 +15,6 @@
   import {
     api,
     type LocalStoreDTO,
-    type PantryItemDTO,
     type ProductDTO,
     type ShoppingListDTO,
   } from '$lib/client/api'
@@ -54,7 +51,6 @@
   let swapQuery = $state('')
   let searchingProducts = $state(false)
   let productResults = $state<ProductDTO[]>([])
-  let pantryItems = $state<PantryItemDTO[]>([])
   let stores = $state<LocalStoreDTO[]>([])
   let selectedStoreId = $state<string>('')
   let rememberAsDefault = $state(true)
@@ -62,7 +58,7 @@
 
   // Shopping list modal/action state
   let addingToList = $state(false)
-  let includeAllItems = $state(false)
+  let includeStaples = $state(false)
   let queueingMatch = $state(false)
 
   const bindingsByIngId = $derived.by(() => {
@@ -88,20 +84,20 @@
     return groups
   })
 
-  const missingItems = $derived(
+  const coreItems = $derived(
     (recipe.ingredients ?? []).filter(
-      (i) => !i.resolved.isStaple && !i.resolved.isOptional && !i.resolved.inPantry,
+      (i) => !i.resolved.isStaple && !i.resolved.isOptional,
     ),
   )
 
   const actionableCount = $derived(
-    includeAllItems
+    includeStaples
       ? (recipe.ingredients ?? []).filter((i) => !i.resolved.isOptional).length
-      : missingItems.length,
+      : coreItems.length,
   )
 
   const estimatedShopCents = $derived.by(() => {
-    if (includeAllItems) {
+    if (includeStaples) {
       let sum = 0
       let any = false
       for (const ing of recipe.ingredients ?? []) {
@@ -116,20 +112,10 @@
     return recipe.outOfPocketToShopCents ?? null
   })
 
-  const matchedPantryForSwap = $derived.by(() => {
-    const q = swapQuery.trim().toLowerCase()
-    return pantryItems
-      .filter((p) => Boolean(p.productId))
-      .filter((p) => !q || p.name.toLowerCase().includes(q))
-      .slice(0, 8)
-  })
-
   function tierLabel(tier: string): { text: string; tone: 'success' | 'primary' | 'neutral' | 'warning' } {
     switch (tier) {
       case 'explicit_binding':
         return { text: 'Bound SKU', tone: 'primary' }
-      case 'pantry_auto':
-        return { text: 'From Pantry', tone: 'success' }
       case 'household_staple_default':
         return { text: 'Staple Default', tone: 'primary' }
       case 'household_default_product':
@@ -146,15 +132,13 @@
     selectedStoreId = bindingsByIngId.get(ing.id)?.preferredStoreId ?? ''
     productResults = []
 
-    // Load pantry + stores + initial catalog search in parallel
+    // Load stores + initial catalog search in parallel
     searchingProducts = true
     try {
-      const [pantry, storeList, search] = await Promise.all([
-        pantryItems.length > 0 ? Promise.resolve(pantryItems) : api.listPantry().catch(() => []),
+      const [storeList, search] = await Promise.all([
         stores.length > 0 ? Promise.resolve(stores) : api.listStores().catch(() => []),
         api.searchProducts({ q: ing.canonicalName, limit: 20 }),
       ])
-      pantryItems = pantry
       stores = storeList
       productResults = search.products
     } catch (err) {
@@ -259,13 +243,12 @@
       const res = await cookbooksApi.addRecipeToShoppingList(list.id, {
         recipeId: recipe.id,
         scale: scaleFactor,
-        includePantry: includeAllItems,
-        includeStaples: includeAllItems,
+        includeStaples,
         includeOptional: false,
       })
       const count = res.addedItems.length
       if (count === 0) {
-        appState.pushToast('All ingredients are already covered in your Pantry!', 'info')
+        appState.pushToast('No eligible ingredients to add for this recipe.', 'info')
       } else {
         const storeSummary = res.byStore
           .map((s) => `${s.storeName} (${s.itemCount})`)
@@ -285,7 +268,7 @@
 
 <Card
   title="Ingredients & Local Store Products"
-  subtitle={`${recipe.bindingCoverage.boundCount}/${recipe.bindingCoverage.totalNonStapleCount} local SKUs bound · ${recipe.pantryCoverage.inPantryCount}/${recipe.pantryCoverage.totalNonStapleCount} in pantry`}
+  subtitle={`${recipe.bindingCoverage.boundCount}/${recipe.bindingCoverage.totalNonStapleCount} local SKUs bound`}
 >
   {#snippet actions()}
     {#if canEditBindings}
@@ -307,7 +290,7 @@
         <Loader2 class="h-3.5 w-3.5 animate-spin" /> Adding...
       {:else}
         <ShoppingCart class="h-3.5 w-3.5" />
-        {includeAllItems ? 'Add All to List' : 'Add Missing to List'}
+        Add to Grocery List
         ({actionableCount}{#if estimatedShopCents && estimatedShopCents > 0} · {formatCents(estimatedShopCents)}{/if})
       {/if}
     </Button>
@@ -316,9 +299,8 @@
   <div class="space-y-4">
     <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
       <div class="flex flex-wrap items-center gap-1.5">
-        <Badge tone={recipe.pantryCoverage.missingKeys.length === 0 && recipe.pantryCoverage.totalNonStapleCount > 0 ? 'success' : 'neutral'}>
-          <PackageCheck class="h-3 w-3" />
-          {recipe.pantryCoverage.inPantryCount}/{recipe.pantryCoverage.totalNonStapleCount} in pantry
+        <Badge tone={recipe.bindingCoverage.isComplete ? 'success' : 'neutral'}>
+          {recipe.bindingCoverage.boundCount}/{recipe.bindingCoverage.totalNonStapleCount} local SKUs bound
         </Badge>
         {#if recipe.costCoverage.isPartial && recipe.estimatedLocalCostPerServingCents}
           <Badge tone="warning">
@@ -328,8 +310,8 @@
       </div>
 
       <label class="inline-flex items-center gap-1.5 text-[11px] text-muted cursor-pointer">
-        <input type="checkbox" bind:checked={includeAllItems} class="rounded accent-primary" />
-        Include in-pantry &amp; staple items when adding to list
+        <input type="checkbox" bind:checked={includeStaples} class="rounded accent-primary" />
+        Include basic staples when adding to list
       </label>
     </div>
 
@@ -363,13 +345,11 @@
                   <div class="lg:col-span-5 flex items-start gap-2.5 min-w-0">
                     <span
                       class={`mt-1 h-2 w-2 shrink-0 rounded-full ${
-                        res.inPantry
-                          ? 'bg-success'
-                          : res.isStaple
-                            ? 'bg-muted/50'
-                            : res.productId
-                              ? 'bg-primary'
-                              : 'bg-warning'
+                        res.isStaple
+                          ? 'bg-muted/50'
+                          : res.productId
+                            ? 'bg-primary'
+                            : 'bg-warning'
                       }`}
                     ></span>
                     <div class="min-w-0 space-y-0.5">
@@ -392,11 +372,6 @@
                         {/if}
                         {#if ing.isStaple}
                           <Badge tone="neutral">Staple</Badge>
-                        {/if}
-                        {#if res.inPantry}
-                          <Badge tone="success">
-                            <CheckCircle2 class="h-2.5 w-2.5" /> In Pantry
-                          </Badge>
                         {/if}
                       </div>
                     </div>
@@ -476,7 +451,7 @@
   onclose={() => (swapIng = null)}
   size="lg"
   title={swapIng ? `Bind Local Product — ${swapIng.canonicalName}` : 'Bind Product'}
-  description="Search your Pantry or active Product Catalog to compute exact macros & local store pricing for this ingredient."
+  description="Search your active Product Catalog to compute exact macros & local store pricing for this ingredient."
 >
   {#if swapIng}
     {@const activeBinding = bindingsByIngId.get(swapIng.id) ?? null}
@@ -526,31 +501,6 @@
           </select>
         {/if}
       </div>
-
-      <!-- Pantry Matches -->
-      {#if matchedPantryForSwap.length > 0}
-        <div class="space-y-1.5">
-          <p class="font-semibold text-fg flex items-center gap-1.5">
-            <PackageCheck class="h-3.5 w-3.5 text-success" /> In Your Pantry
-          </p>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {#each matchedPantryForSwap as item (item.id)}
-              <button
-                type="button"
-                disabled={savingBinding || !item.productId}
-                onclick={() => item.productId && bindProduct(item.productId)}
-                class="flex items-center justify-between gap-2 rounded-xl border border-success/30 bg-success/8 p-2.5 text-left hover:bg-success/15 transition cursor-pointer"
-              >
-                <div class="min-w-0">
-                  <p class="truncate font-semibold text-fg">{item.name}</p>
-                  <p class="text-[11px] text-muted">{item.quantityText} · {item.percentRemaining}% left</p>
-                </div>
-                <Badge tone="success">Use</Badge>
-              </button>
-            {/each}
-          </div>
-        </div>
-      {/if}
 
       <!-- Catalog Search Results -->
       <div class="space-y-1.5">

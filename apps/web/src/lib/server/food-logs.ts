@@ -4,7 +4,6 @@ import {
   householdIngredientDefaults,
   householdMembers,
   householdRecipeBindings,
-  pantryItems,
   productStoreListings,
   products,
   recipeIngredients,
@@ -196,7 +195,7 @@ export async function hydrateSingleFoodLog(
 
 /**
  * Instantiates scaled `food_log_items` from a saved Recipe (`global` or `household`)
- * using the 5-tier household binding resolver (`resolveRecipeIngredientsForHousehold`),
+ * using the 4-tier household binding resolver (`resolveRecipeIngredientsForHousehold`),
  * storing exact consumed amounts scaled by `servings / recipe.servings`.
  */
 export async function instantiateRecipeFoodLogItems(
@@ -221,7 +220,7 @@ export async function instantiateRecipeFoodLogItems(
     .orderBy(asc(recipeIngredients.sortOrder))
 
   if (ingRows.length > 0) {
-    const [bindings, pantry, defs] = await Promise.all([
+    const [bindings, defs] = await Promise.all([
       db
         .select()
         .from(householdRecipeBindings)
@@ -231,7 +230,6 @@ export async function instantiateRecipeFoodLogItems(
             eq(householdRecipeBindings.recipeId, recipe.id),
           ),
         ),
-      db.select().from(pantryItems).where(eq(pantryItems.householdId, householdId)),
       db
         .select()
         .from(householdIngredientDefaults)
@@ -241,7 +239,6 @@ export async function instantiateRecipeFoodLogItems(
     const prodIds = new Set<string>()
     for (const b of bindings) prodIds.add(b.productId)
     for (const i of ingRows) if (i.defaultProductId) prodIds.add(i.defaultProductId)
-    for (const p of pantry) if (p.productId) prodIds.add(p.productId)
     for (const d of defs) prodIds.add(d.productId)
 
     const prodRows = prodIds.size
@@ -282,7 +279,6 @@ export async function instantiateRecipeFoodLogItems(
       ingredients: ingRows,
       productsById,
       bindings,
-      pantryItems: pantry,
       householdDefaults: defs,
     })
 

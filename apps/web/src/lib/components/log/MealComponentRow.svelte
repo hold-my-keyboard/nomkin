@@ -10,7 +10,6 @@
     Loader2,
     Lock,
     Minus,
-    PackageCheck,
     Pencil,
     Plus,
     Search,
@@ -28,14 +27,14 @@
     fmtMacro1,
     getLowestProductPriceCents,
     itemNeedsBrand,
-    searchCatalogAndPantry,
+    searchCatalogProductsRanked,
     streamResearchLogItem,
     updateLogItem,
+    type CatalogProductMatch,
     type FoodLogWithItemsDTO,
     type HydratedFoodLogItemDTO,
     type HydratedProductPreviewDTO,
     type LockableNutritionField,
-    type PantryCatalogMatch,
     type ResearchLogItemActivity,
     type ResearchLogItemStep,
   } from '$lib/client/meal-breakdown-api'
@@ -47,7 +46,6 @@
     item: HydratedFoodLogItemDTO
     variant?: 'desktop' | 'mobile'
     isPediatric?: boolean
-    pantryPercentByProductId?: Record<string, number>
     onUpdated: (log: FoodLogWithItemsDTO) => void
     onOpenPicker?: (item: HydratedFoodLogItemDTO) => void
     onToast?: (msg: string, tone?: 'info' | 'success' | 'warning' | 'danger') => void
@@ -58,7 +56,6 @@
     item,
     variant = 'desktop',
     isPediatric = false,
-    pantryPercentByProductId = {},
     onUpdated,
     onOpenPicker,
     onToast,
@@ -76,11 +73,6 @@
 
   const needsBrand = $derived(itemNeedsBrand(item))
   const priceMeta = $derived(getLowestProductPriceCents(item.product))
-  const pantryPct = $derived(
-    item.productId && typeof pantryPercentByProductId[item.productId] === 'number'
-      ? pantryPercentByProductId[item.productId]
-      : null,
-  )
   const lockBadges = $derived(extractLockBadges(item.userLocksJson, item.unit))
 
   // Local input states keyed cleanly to this component instance (never clobbered by polling!)
@@ -113,8 +105,8 @@
   let inlineError = $state<string | null>(null)
   let flashTimer: ReturnType<typeof setTimeout> | null = null
 
-  // Live Pantry & Catalog search inside the inline swap/lookup drawer
-  let catalogMatches = $state<PantryCatalogMatch[]>([])
+  // Live Product Catalog search inside the inline swap/lookup drawer
+  let catalogMatches = $state<CatalogProductMatch[]>([])
   let loadingMatches = $state(false)
   let searchSeq = 0
   let searchDebounce: ReturnType<typeof setTimeout> | null = null
@@ -133,7 +125,7 @@
     const mySeq = ++searchSeq
     loadingMatches = true
     try {
-      const list = await searchCatalogAndPantry(term, {
+      const list = await searchCatalogProductsRanked(term, {
         candidateProductIds: item.candidateProductIds,
         limit: 8,
       })
@@ -345,7 +337,7 @@
     researchElapsedSec = 0
     researchFeed = []
     researchSteps = [
-      { id: 'catalog', label: 'Checking Pantry & Catalog', status: 'running', detail: `Looking for "${researchQueryLabel}"` },
+      { id: 'catalog', label: 'Checking Product Catalog', status: 'running', detail: `Looking for "${researchQueryLabel}"` },
       { id: 'search', label: 'Searching Nutrition Labels & Stores', status: 'pending', detail: 'Waiting…' },
       { id: 'verify', label: 'Verifying Product Card & Photo', status: 'pending', detail: 'Waiting…' },
       { id: 'bind', label: 'Updating Meal & Macros', status: 'pending', detail: 'Waiting…' },
@@ -524,11 +516,6 @@
           </span>
         {:else if item.grams}
           <span class="tabular-nums">{Math.round(item.grams)}g</span>
-        {/if}
-        {#if pantryPct !== null}
-          <span class="inline-flex items-center gap-0.5 text-success">
-            <PackageCheck class="h-3 w-3" /> Pantry {pantryPct}%
-          </span>
         {/if}
         {#if priceMeta.priceCents !== null}
           <span class="tabular-nums">
@@ -815,15 +802,15 @@
         </Button>
       </form>
 
-      <!-- Live Pantry & Catalog Matches (1-Click Swap) -->
+      <!-- Live Product Catalog Matches (1-Click Swap) -->
       {#if loadingMatches}
         <div class="flex items-center gap-1.5 text-[11px] text-muted py-1">
-          <Loader2 class="h-3 w-3 animate-spin text-primary" /> Checking your catalog & pantry…
+          <Loader2 class="h-3 w-3 animate-spin text-primary" /> Searching product catalog…
         </div>
       {:else if catalogMatches.length > 0}
         <div class="space-y-1">
           <p class="text-[10px] font-semibold uppercase tracking-wider text-muted">
-            In your catalog & pantry — click to swap
+            In your product catalog — click to swap
           </p>
           <div class="max-h-48 overflow-y-auto divide-y divide-border/40 rounded-lg bg-surface-raised/65">
             {#each catalogMatches as match (match.product.id)}
@@ -840,11 +827,6 @@
                     <span class="truncate text-xs font-semibold text-fg">
                       {p.brand ? `${p.brand} ` : ''}{p.name}
                     </span>
-                    {#if match.inPantry}
-                      <span class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-success/15 px-1.5 py-0.2 text-[9px] font-semibold text-success">
-                        <PackageCheck class="h-2.5 w-2.5" /> Pantry
-                      </span>
-                    {/if}
                   </div>
                   <p class="truncate text-[10px] text-muted tabular-nums">
                     {p.servingSizeText || '1 serving'}

@@ -10,12 +10,10 @@
     Flame,
     ListChecks,
     Loader2,
-    PackageCheck,
     Pause,
     Play,
     Plus,
     RotateCcw,
-    ShoppingCart,
     Sun,
     SunDim,
     Timer,
@@ -23,7 +21,7 @@
     X,
   } from '@lucide/svelte'
   import { Badge, Button } from '@meal-plan/ui'
-  import { api, type MealSlot, type PantryItemDTO } from '$lib/client/api'
+  import { api, type MealSlot } from '$lib/client/api'
   import {
     extractStepTimers,
     formatScaledIngredientAmount,
@@ -52,18 +50,6 @@
     done: boolean
   }
 
-  type PantryStepChoice = 'unchanged' | 'minus_25' | 'set_50' | 'set_25' | 'used_up_shop'
-
-  interface PantryQuickUpdateRow {
-    pantryItemId: string
-    ingredientName: string
-    pantryName: string
-    productId: string | null
-    currentPercent: number
-    choice: PantryStepChoice
-    quantityText: string
-  }
-
   interface WakeLockSentinelLike {
     released?: boolean
     release: () => Promise<void>
@@ -84,17 +70,12 @@
   let wakeLockStatus = $state<'unsupported' | 'active' | 'inactive'>('inactive')
   let wakeSentinel: WakeLockSentinelLike | null = null
 
-  // Completion screen state: 1-tap Log This Meal + explicit Pantry Quick-Steps
+  // Completion screen state: 1-tap Log This Meal
   let logMemberId = $state<string>('')
   let logMealSlot = $state<MealSlot>('dinner')
   let logServings = $state(1)
   let loggingMeal = $state(false)
   let mealLogged = $state(false)
-
-  let pantryRows = $state<PantryQuickUpdateRow[]>([])
-  let loadingPantryRows = $state(false)
-  let applyingPantry = $state(false)
-  let pantryApplied = $state(false)
 
   const steps = $derived(
     recipe.stepsJson && recipe.stepsJson.length > 0
@@ -260,54 +241,12 @@
     if (wakeLockStatus === 'active') wakeLockStatus = 'inactive'
   }
 
-  async function hydrateCompletionPantryRows() {
-    const matchedIds = [
-      ...new Set(
-        (recipe.ingredients ?? [])
-          .filter((i) => i.resolved.inPantry && i.resolved.pantryItemId)
-          .map((i) => i.resolved.pantryItemId!),
-      ),
-    ]
-    if (matchedIds.length === 0) {
-      pantryRows = []
-      return
-    }
-    loadingPantryRows = true
-    try {
-      const allPantry = await api.listPantry()
-      const byId = new Map<string, PantryItemDTO>(allPantry.map((p) => [p.id, p]))
-      const rows: PantryQuickUpdateRow[] = []
-      for (const ing of recipe.ingredients ?? []) {
-        if (!ing.resolved.inPantry || !ing.resolved.pantryItemId) continue
-        if (rows.some((r) => r.pantryItemId === ing.resolved.pantryItemId)) continue
-        const p = byId.get(ing.resolved.pantryItemId)
-        if (!p) continue
-        rows.push({
-          pantryItemId: p.id,
-          ingredientName: ing.canonicalName,
-          pantryName: p.name,
-          productId: p.productId ?? ing.resolved.productId ?? null,
-          currentPercent: p.percentRemaining,
-          choice: 'unchanged',
-          quantityText: p.quantityText,
-        })
-      }
-      pantryRows = rows
-    } catch {
-      pantryRows = []
-    } finally {
-      loadingPantryRows = false
-    }
-  }
-
   function openCompletionScreen() {
     showCompletion = true
     mealLogged = false
-    pantryApplied = false
     logMealSlot = inferMealSlot()
     logMemberId = appState.activeMemberId ?? appState.members[0]?.id ?? ''
     logServings = 1
-    void hydrateCompletionPantryRows()
   }
 
   async function handleLogMeal() {
@@ -330,78 +269,6 @@
       appState.pushToast(err instanceof Error ? err.message : 'Could not log meal', 'danger')
     } finally {
       loggingMeal = false
-    }
-  }
-
-  function targetPercentForRow(row: PantryQuickUpdateRow): number {
-    switch (row.choice) {
-      case 'minus_25':
-        return Math.max(0, row.currentPercent - 25)
-      case 'set_50':
-        return 50
-      case 'set_25':
-        return 25
-      case 'used_up_shop':
-        return 0
-      default:
-        return row.currentPercent
-    }
-  }
-
-  async function handleApplyPantryUpdates() {
-    const dirty = pantryRows.filter(
-      (r) => r.choice !== 'unchanged' || r.quantityText.trim().length > 0,
-    )
-    const toUpdate = dirty.filter((r) => r.choice !== 'unchanged')
-    if (toUpdate.length === 0 || applyingPantry) {
-      appState.pushToast('Select a stock quick-step for any pantry item you want to update', 'info')
-      return
-    }
-    applyingPantry = true
-    try {
-      let updatedCount = 0
-      let addedToListCount = 0
-      const shopQueue: PantryQuickUpdateRow[] = []
-
-      for (const row of toUpdate) {
-        const nextPct = targetPercentForRow(row)
-        await api.updatePantryItem(row.pantryItemId, {
-          percentRemaining: nextPct,
-          quantityText: row.quantityText.trim() || undefined,
-        })
-        updatedCount++
-        if (row.choice === 'used_up_shop') shopQueue.push(row)
-      }
-
-      if (shopQueue.length > 0) {
-        const lists = await api.listShoppingLists()
-        let activeList = lists.find((l) => l.status === 'active') ?? lists.find((l) => l.status === 'draft')
-        if (!activeList) {
-          const created = await api.createShoppingList({ title: 'Family Shopping List' })
-          activeList = created.list
-        }
-        for (const row of shopQueue) {
-          await api.addShoppingListItem(activeList.id, {
-            name: row.pantryName,
-            quantity: 1,
-            productId: row.productId,
-            notes: `Restock after cooking ${recipe.title}`,
-          })
-          addedToListCount++
-        }
-      }
-
-      pantryApplied = true
-      appState.pushToast(
-        `Updated ${updatedCount} pantry item${updatedCount === 1 ? '' : 's'}${
-          addedToListCount > 0 ? ` and added ${addedToListCount} to Shopping List` : ''
-        }`,
-        'success',
-      )
-    } catch (err) {
-      appState.pushToast(err instanceof Error ? err.message : 'Failed to update pantry', 'danger')
-    } finally {
-      applyingPantry = false
     }
   }
 
@@ -685,7 +552,7 @@
             </div>
           </div>
         {:else}
-          <!-- Completion Screen: 1-Tap Log Meal + Explicit User-Confirmed Pantry Quick-Steps -->
+          <!-- Completion Screen: 1-Tap Log Meal -->
           <div class="p-5 sm:p-8 max-w-2xl mx-auto w-full space-y-6">
             <div class="text-center space-y-1.5">
               <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-success/15 text-success">
@@ -693,7 +560,7 @@
               </div>
               <h3 class="text-xl font-bold text-fg">Dinner’s ready!</h3>
               <p class="text-xs text-muted">
-                Log this decomposed recipe to your Food Log and optionally confirm any Pantry stock updates.
+                Log this decomposed recipe to your Food Log with one tap.
               </p>
             </div>
 
@@ -701,7 +568,7 @@
             <div class="rounded-2xl border border-primary/30 bg-surface p-4 space-y-3">
               <div class="flex items-center justify-between gap-2">
                 <div>
-                  <p class="text-sm font-bold text-fg">1. Log This Meal</p>
+                  <p class="text-sm font-bold text-fg">Log This Meal</p>
                   <p class="text-[11px] text-muted">
                     Instantiates a decomposed recipe log using your bound household products.
                   </p>
@@ -764,100 +631,6 @@
                   <Plus class="h-4 w-4" /> Log This Meal ({logServings}×)
                 {/if}
               </Button>
-            </div>
-
-            <!-- Explicit User-Confirmed Pantry Quick-Steps -->
-            <div class="rounded-2xl border border-border bg-surface p-4 space-y-3">
-              <div class="flex items-center justify-between gap-2">
-                <div>
-                  <p class="text-sm font-bold text-fg flex items-center gap-1.5">
-                    <PackageCheck class="h-4 w-4 text-success" />
-                    2. Confirm Pantry Stock Updates (Optional)
-                  </p>
-                  <p class="text-[11px] text-muted">
-                    Nothing is auto-decremented without your tap — choose quick-steps or adjust quantity text below.
-                  </p>
-                </div>
-                {#if pantryApplied}
-                  <Badge tone="success"><Check class="h-3 w-3" /> Updated</Badge>
-                {/if}
-              </div>
-
-              {#if loadingPantryRows}
-                <div class="flex items-center justify-center gap-2 py-6 text-xs text-muted">
-                  <Loader2 class="h-4 w-4 animate-spin" /> Loading matched pantry items...
-                </div>
-              {:else if pantryRows.length === 0}
-                <p class="text-xs text-muted py-2">
-                  No ingredients in this recipe are currently linked to Pantry items.
-                </p>
-              {:else}
-                <div class="space-y-3">
-                  {#each pantryRows as row, idx (row.pantryItemId)}
-                    {@const nextPct = targetPercentForRow(row)}
-                    <div class="rounded-xl border border-border bg-surface-raised p-3 space-y-2 text-xs">
-                      <div class="flex flex-wrap items-center justify-between gap-2">
-                        <div class="min-w-0">
-                          <p class="font-semibold text-fg truncate">{row.pantryName}</p>
-                          <p class="text-[11px] text-muted">
-                            Now {row.currentPercent}% → <strong class="text-fg">{nextPct}%</strong>
-                          </p>
-                        </div>
-                        <input
-                          type="text"
-                          bind:value={pantryRows[idx]!.quantityText}
-                          aria-label={`Quantity text for ${row.pantryName}`}
-                          placeholder="e.g. 2 cans left, half jar"
-                          class="h-7 w-40 rounded-lg border border-input bg-surface px-2 text-[11px] text-fg"
-                        />
-                      </div>
-
-                      <div class="flex flex-wrap gap-1.5">
-                        {#each [
-                          { id: 'unchanged', label: 'Unchanged' },
-                          { id: 'minus_25', label: '-25%' },
-                          { id: 'set_50', label: '50%' },
-                          { id: 'set_25', label: '25%' },
-                          { id: 'used_up_shop', label: 'Used Up (0%) + Add to List' },
-                        ] as opt (opt.id)}
-                          <button
-                            type="button"
-                            onclick={() => (pantryRows[idx]!.choice = opt.id as PantryStepChoice)}
-                            class={`rounded-lg border px-2 py-1 text-[11px] font-medium cursor-pointer transition ${
-                              row.choice === opt.id
-                                ? opt.id === 'used_up_shop'
-                                  ? 'border-warning bg-warning/20 text-warning font-semibold'
-                                  : 'border-primary bg-primary text-primary-fg font-semibold'
-                                : 'border-border bg-surface text-muted hover:text-fg'
-                            }`}
-                          >
-                            {#if opt.id === 'used_up_shop'}
-                              <ShoppingCart class="inline h-3 w-3 mr-0.5" />
-                            {/if}
-                            {opt.label}
-                          </button>
-                        {/each}
-                      </div>
-                    </div>
-                  {/each}
-
-                  <Button
-                    size="md"
-                    variant="secondary"
-                    class="w-full"
-                    disabled={applyingPantry || pantryApplied}
-                    onclick={handleApplyPantryUpdates}
-                  >
-                    {#if applyingPantry}
-                      <Loader2 class="h-4 w-4 animate-spin" /> Saving Pantry Updates...
-                    {:else if pantryApplied}
-                      <CheckCircle2 class="h-4 w-4 text-success" /> Pantry Updated
-                    {:else}
-                      Confirm &amp; Apply Pantry Updates
-                    {/if}
-                  </Button>
-                </div>
-              {/if}
             </div>
 
             <div class="flex items-center justify-between pt-2">

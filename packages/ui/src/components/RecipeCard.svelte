@@ -16,7 +16,6 @@
     Home,
     Layers,
     Leaf,
-    PackageCheck,
     Pin,
     Pizza,
     Plus,
@@ -50,11 +49,6 @@
     carbsPerServingG: number
     fatPerServingG: number
     fiberPerServingG: number
-    pantryCoverage?: {
-      inPantryCount: number
-      totalNonStapleCount: number
-      missingKeys?: string[]
-    } | null
     bindingCoverage?: {
       boundCount: number
       totalNonStapleCount: number
@@ -214,16 +208,6 @@
     if (typeof cents !== 'number' || !Number.isFinite(cents) || cents <= 0) return '—'
     const formatted = `$${(cents / 100).toFixed(2)}`
     return recipe.costCoverage?.isPartial ? `~${formatted}/serv*` : `${formatted}/serv`
-  })
-
-  const pantryBadge = $derived.by(() => {
-    const cov = recipe.pantryCoverage
-    if (!cov || cov.totalNonStapleCount <= 0) return null
-    const allIn = cov.inPantryCount >= cov.totalNonStapleCount
-    return {
-      allIn,
-      text: allIn ? 'Pantry ready' : `${cov.inPantryCount}/${cov.totalNonStapleCount} pantry`,
-    }
   })
 
   const hasFooterActions = $derived(Boolean(actions || onlog || onplan || onfork))
@@ -392,20 +376,9 @@
       </div>
     </div>
 
-    <!-- Single-row Pantry Coverage + honest local cost + variant count strip (fixed height) -->
+    <!-- Single-row fiber + honest local cost + variant count strip (fixed height) -->
     <div class="flex h-[1.75rem] min-h-[1.75rem] flex-nowrap items-center gap-1.5 overflow-hidden">
-      {#if pantryBadge}
-        <span
-          class={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
-            pantryBadge.allIn
-              ? 'border-success/35 bg-success/12 text-success'
-              : 'border-border bg-surface-raised text-fg'
-          }`}
-        >
-          <PackageCheck class="h-3 w-3 shrink-0" />
-          {pantryBadge.text}
-        </span>
-      {:else if recipe.fiberPerServingG > 0 && !isPediatric}
+      {#if recipe.fiberPerServingG > 0 && !isPediatric}
         <span class="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-surface-raised px-2 py-0.5 text-[10px] font-semibold text-macro-fiber">
           <Leaf class="h-2.5 w-2.5" /> {fmt(recipe.fiberPerServingG)}g fiber
         </span>

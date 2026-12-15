@@ -29,8 +29,8 @@ import {
   households,
   localStores,
   mealPlanEntries,
+  mealPlanItems,
   nutritionKnowledgeDocs,
-  pantryItems,
   productStoreListings,
   products,
   recipes,
@@ -43,6 +43,7 @@ import {
   ProductKindSchema,
   analyzeIngredients,
   assertAtomicProductCandidate,
+  classifyGroceryAisle,
   computeSwapSavings,
   computeUnitPricing,
   formatCents,
@@ -2098,69 +2099,6 @@ const medicalRagTool: RegisteredTool = {
   },
 }
 
-const pantryLookupTool: RegisteredTool = {
-  name: 'pantry_lookup',
-  parameters: {
-    type: 'object',
-    properties: {
-      location: { type: 'string', enum: ['fridge', 'freezer', 'pantry', 'counter'] },
-      query: { type: 'string' },
-      expiringWithinDays: { type: 'number' },
-    },
-  },
-  async execute(rawArgs, ctx) {
-    const args = z
-      .object({
-        location: z.enum(['fridge', 'freezer', 'pantry', 'counter']).optional(),
-        query: z.string().optional(),
-        expiringWithinDays: z.number().positive().optional(),
-      })
-      .parse(rawArgs ?? {})
-
-    const rows = await ctx.dbRuntime.runSafe(
-      async (db) => {
-        if (!isUuid(ctx.householdId)) return []
-        const list = await db
-          .select()
-          .from(pantryItems)
-          .where(eq(pantryItems.householdId, ctx.householdId))
-        return list.map((i) => ({
-          id: i.id,
-          name: i.name,
-          location: i.location,
-          stockRole: i.stockRole,
-          quantityText: i.quantityText,
-          percentRemaining: i.percentRemaining,
-          expiresAt: i.expiresAt,
-          autoRestock: i.autoRestock,
-        }))
-      },
-      () =>
-        ctx.dbRuntime.memory.pantryItems.filter(
-          (i) => !ctx.householdId || i.householdId === ctx.householdId,
-        ),
-    )
-
-    const cutoffMs = args.expiringWithinDays ? Date.now() + args.expiringWithinDays * 86_400_000 : null
-    const needle = args.query?.toLowerCase().trim()
-
-    const filtered = rows
-      .filter((item) => {
-        if (args.location && item.location !== args.location) return false
-        if (needle && !item.name.toLowerCase().includes(needle)) return false
-        if (cutoffMs !== null && (!item.expiresAt || item.expiresAt.getTime() > cutoffMs)) return false
-        return true
-      })
-      .sort((a, b) => {
-        const ta = a.expiresAt ? a.expiresAt.getTime() : Number.MAX_SAFE_INTEGER
-        const tb = b.expiresAt ? b.expiresAt.getTime() : Number.MAX_SAFE_INTEGER
-        return ta - tb
-      })
-
-    return { ok: true, count: filtered.length, items: filtered }
-  },
-}
-
 const recipeSearchTool: RegisteredTool = {
   name: 'recipe_search',
   parameters: {
@@ -2346,6 +2284,15 @@ const importRecipeUrlTool: RegisteredTool = {
   },
 }
 
+function deriveMondayIsoDate(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number)
+  const dt = new Date(Date.UTC(y ?? 2026, (m ?? 1) - 1, d ?? 1))
+  const day = dt.getUTCDay()
+  const diff = day === 0 ? -6 : 1 - day
+  dt.setUTCDate(dt.getUTCDate() + diff)
+  return dt.toISOString().slice(0, 10)
+}
+
 const saveMealPlanTool: RegisteredTool = {
   name: 'save_meal_plan',
   parameters: {
@@ -2360,8 +2307,25 @@ const saveMealPlanTool: RegisteredTool = {
             mealSlot: { type: 'string', enum: ['breakfast', 'lunch', 'dinner', 'snack'] },
             title: { type: 'string' },
             recipeId: { type: 'string' },
+            servings: { type: 'number', description: 'Optional servings count for this planned meal' },
             memberPortionsJson: { type: 'object' },
             notes: { type: 'string' },
+            items: {
+              type: 'array',
+              description: 'Optional custom/ad-hoc needed ingredients or items for this meal',
+              items: {
+                type: 'object',
+                properties: {
+                  name: { type: 'string' },
+                  quantity: { type: 'number' },
+                  unit: { type: 'string' },
+                  category: { type: 'string' },
+                  productId: { type: 'string' },
+                  notes: { type: 'string' },
+                },
+                required: ['name'],
+              },
+            },
           },
           required: ['planDate', 'mealSlot', 'title'],
         },
@@ -2378,51 +2342,129 @@ const saveMealPlanTool: RegisteredTool = {
             mealSlot: z.enum(['breakfast', 'lunch', 'dinner', 'snack']),
             title: z.string().min(1),
             recipeId: z.string().nullable().optional(),
+            servings: z.number().positive().max(100).nullable().optional(),
             memberPortionsJson: z.record(z.string(), z.number()).default({}),
             notes: z.string().nullable().optional(),
+            items: z
+              .array(
+                z.object({
+                  name: z.string().trim().min(1).max(200),
+                  quantity: z.number().positive().max(1000).default(1),
+                  unit: z.string().trim().max(40).nullable().optional(),
+                  category: z.string().trim().max(80).nullable().optional(),
+                  productId: z.string().nullable().optional(),
+                  notes: z.string().trim().max(300).nullable().optional(),
+                }),
+              )
+              .max(40)
+              .optional(),
           }),
         ),
       })
       .parse(rawArgs)
 
+    const effectiveHouseholdId = ctx.householdId ?? 'default-household'
+
     const saved = await ctx.dbRuntime.runSafe<Array<Record<string, unknown>>>(
       async (db) => {
-        if (!isUuid(ctx.householdId)) throw new Error('NON_UUID_HOUSEHOLD')
-        const rows = []
+        if (!isUuid(effectiveHouseholdId)) throw new Error('NON_UUID_HOUSEHOLD')
+        const rows: Array<Record<string, unknown>> = []
         for (const entry of args.entries) {
           const [row] = await db
             .insert(mealPlanEntries)
             .values({
-              householdId: ctx.householdId,
+              householdId: effectiveHouseholdId,
               planDate: entry.planDate,
               mealSlot: entry.mealSlot,
               recipeId: isUuid(entry.recipeId) ? entry.recipeId : null,
               title: entry.title,
+              servings: entry.servings ?? null,
               memberPortionsJson: entry.memberPortionsJson,
               notes: entry.notes ?? null,
             })
             .returning()
-          if (row) rows.push(row)
+          if (row) {
+            const weekStartDate = deriveMondayIsoDate(entry.planDate)
+            const insertedItems: Array<typeof mealPlanItems.$inferSelect> = []
+            for (const item of entry.items ?? []) {
+              const canonicalKey = normalizeCanonicalIngredientKey(item.name) || item.name.trim().toLowerCase()
+              const category = item.category?.trim() || classifyGroceryAisle(item.name)
+              const [savedItem] = await db
+                .insert(mealPlanItems)
+                .values({
+                  householdId: effectiveHouseholdId,
+                  mealPlanEntryId: row.id,
+                  weekStartDate,
+                  productId: isUuid(item.productId) ? item.productId : null,
+                  name: item.name.trim(),
+                  canonicalKey,
+                  quantity: item.quantity,
+                  unit: item.unit ?? null,
+                  category,
+                  notes: item.notes ?? null,
+                })
+                .returning()
+              if (savedItem) insertedItems.push(savedItem)
+            }
+            rows.push({ ...row, items: insertedItems })
+          }
         }
         return rows
       },
       () => {
-        const rows = args.entries.map((entry) => ({
-          id: randomUUID() as string,
-          householdId: ctx.householdId ?? 'default-household',
-          planDate: entry.planDate,
-          mealSlot: entry.mealSlot,
-          recipeId: entry.recipeId ?? null,
-          title: entry.title,
-          memberPortionsJson: entry.memberPortionsJson,
-          notes: entry.notes ?? null,
-        }))
-        ctx.dbRuntime.memory.mealPlanEntries.push(...rows)
+        const now = new Date()
+        const rows = args.entries.map((entry) => {
+          const entryId = randomUUID() as string
+          const weekStartDate = deriveMondayIsoDate(entry.planDate)
+          ctx.dbRuntime.memory.mealPlanEntries.push({
+            id: entryId,
+            householdId: effectiveHouseholdId,
+            planDate: entry.planDate,
+            mealSlot: entry.mealSlot,
+            recipeId: entry.recipeId ?? null,
+            title: entry.title,
+            servings: entry.servings ?? null,
+            memberPortionsJson: entry.memberPortionsJson,
+            notes: entry.notes ?? null,
+          })
+          const insertedItems = (entry.items ?? []).map((item) => {
+            const canonicalKey = normalizeCanonicalIngredientKey(item.name) || item.name.trim().toLowerCase()
+            const category = item.category?.trim() || classifyGroceryAisle(item.name)
+            const rec = {
+              id: randomUUID() as string,
+              householdId: effectiveHouseholdId,
+              mealPlanEntryId: entryId,
+              weekStartDate,
+              productId: item.productId ?? null,
+              name: item.name.trim(),
+              canonicalKey,
+              quantity: item.quantity,
+              unit: item.unit ?? null,
+              category,
+              notes: item.notes ?? null,
+              createdAt: now,
+            }
+            ctx.dbRuntime.memory.mealPlanItems.push(rec)
+            return rec
+          })
+          return {
+            id: entryId,
+            householdId: effectiveHouseholdId,
+            planDate: entry.planDate,
+            mealSlot: entry.mealSlot,
+            recipeId: entry.recipeId ?? null,
+            title: entry.title,
+            servings: entry.servings ?? null,
+            memberPortionsJson: entry.memberPortionsJson,
+            notes: entry.notes ?? null,
+            items: insertedItems,
+          }
+        })
         return rows
       },
     )
 
-    return { ok: true, count: saved.length, entries: saved }
+    return { ok: true, count: saved.length, entries: saved, url: '/meals' }
   },
 }
 
@@ -3542,7 +3584,6 @@ export const TOOL_REGISTRY: Record<string, RegisteredTool> = {
   delete_food_log: wrapFoodLogTool('delete_food_log'),
   ...defaultAppWideTools,
   medical_rag: medicalRagTool,
-  pantry_lookup: pantryLookupTool,
   recipe_search: recipeSearchTool,
   list_cookbooks: listCookbooksTool,
   search_dish_families: searchDishFamiliesTool,

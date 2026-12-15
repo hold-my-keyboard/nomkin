@@ -10,7 +10,6 @@
     WifiOff,
   } from '@lucide/svelte'
   import { Badge, Button, Card, MacroRing } from '@meal-plan/ui'
-  import { api as webApi } from '$lib/client/api'
   import { fetchDayLogsWithItems } from '$lib/client/meal-breakdown-api'
   import AddFoodModal, { type AddFoodMode } from '$lib/components/log/AddFoodModal.svelte'
   import DayTimeline, { type TimelineEntry } from '$lib/components/log/DayTimeline.svelte'
@@ -61,7 +60,6 @@
   })
   let loadingLogs = $state(false)
   let loadError = $state<string | null>(null)
-  let pantryPercentByProductId = $state<Record<string, number>>({})
 
   // Full-screen Add Food modal
   let addModalOpen = $state(false)
@@ -165,31 +163,12 @@
     }
   }
 
-  async function loadPantryMap() {
-    try {
-      const items = await webApi.listPantry()
-      const map: Record<string, number> = {}
-      for (const p of items) {
-        if (p.productId && p.percentRemaining > 0) map[p.productId] = p.percentRemaining
-      }
-      pantryPercentByProductId = map
-    } catch {
-      // non-fatal
-    }
-  }
-
   $effect(() => {
     const _date = selectedDate
     const _memberId = shell.activeMember?.id
     const _synced = shell.lastSyncedAt
     if (!shell.authLoaded) return
     void loadDay(false)
-  })
-
-  $effect(() => {
-    if (shell.authLoaded && !shell.unauthorized && shell.household?.id) {
-      void loadPantryMap()
-    }
   })
 
   $effect(() => {
@@ -468,7 +447,6 @@
 <!-- Full-Screen Mobile Edit / Breakdown Sheet -->
 <LogEditSheet
   item={editingItem}
-  {pantryPercentByProductId}
   onclose={() => (editingItemId = null)}
   onupdated={handleLogUpdated}
   ondeleted={handleLogDeleted}

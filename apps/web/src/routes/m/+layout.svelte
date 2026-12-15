@@ -17,6 +17,7 @@
     Sprout,
     User,
     UserCircle,
+    UtensilsCrossed,
     WifiOff,
     X,
   } from '@lucide/svelte'
@@ -83,6 +84,7 @@
 
   const pathname = $derived(page.url.pathname)
   const isToday = $derived(pathname === '/m' || pathname === '/m/')
+  const isPlan = $derived(pathname.startsWith('/m/plan'))
   const isCookbook = $derived(
     pathname.startsWith('/m/cookbook') || pathname.startsWith('/m/recipes'),
   )
@@ -290,55 +292,67 @@
       </div>
     {/if}
 
-    <!-- Fixed Thumb-Zone Bottom Navigation Bar (Spacious 4-column bar fits 360px phones cleanly) -->
+    <!-- Fixed Thumb-Zone Bottom Navigation Bar (Compact 5-column bar fits 360px–390px phones cleanly) -->
     <nav
       aria-label="Mobile navigation"
       class="fixed bottom-0 inset-x-0 z-30 border-t border-border bg-surface/95 backdrop-blur-md pb-safe"
     >
-      <div class="max-w-md mx-auto grid grid-cols-4 gap-1 px-2 pt-1.5 pb-1">
+      <div class="max-w-md mx-auto grid grid-cols-5 gap-0.5 px-1 pt-1.5 pb-1">
         <a
           href="/m"
-          class={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 min-h-[52px] transition ${
+          class={`flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 min-h-[52px] transition ${
             isToday
               ? 'text-primary bg-sidebar-accent/70 font-semibold'
               : 'text-muted hover:text-fg hover:bg-hover'
           }`}
         >
-          <CalendarDays class="h-5 w-5" />
-          <span class="text-[11px] leading-none">Today</span>
+          <CalendarDays class="h-4.5 w-4.5" />
+          <span class="text-[10px] leading-none truncate max-w-full">Today</span>
         </a>
 
         <button
           type="button"
           onclick={handleLogPlusTap}
-          class="flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 min-h-[52px] bg-primary text-primary-fg shadow-xs hover:brightness-110 active:scale-[0.98] transition cursor-pointer"
+          class="flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 min-h-[52px] bg-primary text-primary-fg shadow-xs hover:brightness-110 active:scale-[0.98] transition cursor-pointer"
         >
-          <Plus class="h-5 w-5" />
-          <span class="text-[11px] font-semibold leading-none">Log+</span>
+          <Plus class="h-4.5 w-4.5" />
+          <span class="text-[10px] font-semibold leading-none truncate max-w-full">Log+</span>
         </button>
 
         <a
+          href="/m/plan"
+          class={`flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 min-h-[52px] transition ${
+            isPlan
+              ? 'text-primary bg-sidebar-accent/70 font-semibold'
+              : 'text-muted hover:text-fg hover:bg-hover'
+          }`}
+        >
+          <UtensilsCrossed class="h-4.5 w-4.5" />
+          <span class="text-[10px] leading-none truncate max-w-full">Plan</span>
+        </a>
+
+        <a
           href="/m/cookbook"
-          class={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 min-h-[52px] transition ${
+          class={`flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 min-h-[52px] transition ${
             isCookbook
               ? 'text-primary bg-sidebar-accent/70 font-semibold'
               : 'text-muted hover:text-fg hover:bg-hover'
           }`}
         >
-          <BookOpen class="h-5 w-5" />
-          <span class="text-[11px] leading-none">Cookbook</span>
+          <BookOpen class="h-4.5 w-4.5" />
+          <span class="text-[10px] leading-none truncate max-w-full">Cookbook</span>
         </a>
 
         <a
           href="/m/groceries"
-          class={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 min-h-[52px] transition ${
+          class={`flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 min-h-[52px] transition ${
             isGroceries
               ? 'text-primary bg-sidebar-accent/70 font-semibold'
               : 'text-muted hover:text-fg hover:bg-hover'
           }`}
         >
-          <ShoppingBasket class="h-5 w-5" />
-          <span class="text-[11px] leading-none">Shop</span>
+          <ShoppingBasket class="h-4.5 w-4.5" />
+          <span class="text-[10px] leading-none truncate max-w-full">Shop</span>
         </a>
       </div>
     </nav>

@@ -104,7 +104,6 @@ const RecipeHuntBodySchema = z.object({
   householdId: z.string().nullable().optional(),
   memberId: z.string().nullable().optional(),
   targetCount: z.number().int().min(1).max(12).optional(),
-  usePantry: z.boolean().optional(),
   maxMinutes: z.number().int().min(5).max(300).nullable().optional(),
   maxCalories: z.number().int().min(50).max(3000).nullable().optional(),
   minProteinG: z.number().min(0).max(200).nullable().optional(),

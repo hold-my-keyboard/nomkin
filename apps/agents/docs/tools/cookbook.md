@@ -2,7 +2,7 @@
 
 ## Tool: get_recipe_wiki
 
-Load a full tenant-safe Recipe Wiki view for a single `recipeId` (Global Official, owned Family recipe, or actively shared household recipe). Returns canonical recipe metadata, normalized `recipe_ingredients`, Markdown Wiki + revision number, sibling variants in the same Dish Family, the household's local Product Card bindings (`household_recipe_bindings`), honest amortized local cost per serving (`estimatedLocalCostPerServingCents` + `costCoverage`), `outOfPocketToShopCents`, and live `pantryCoverage`.
+Load a full tenant-safe Recipe Wiki view for a single `recipeId` (Global Official, owned Family recipe, or actively shared household recipe). Returns canonical recipe metadata, normalized `recipe_ingredients`, Markdown Wiki + revision number, sibling variants in the same Dish Family, the household's local Product Card bindings (`household_recipe_bindings`), honest amortized local cost per serving (`estimatedLocalCostPerServingCents` + `costCoverage`), and `outOfPocketToShopCents`.
 
 ## Tool: hunt_recipes
 
@@ -10,7 +10,7 @@ Run Pipeline 3 (AI Recipe Hunter) to search trusted culinary sites, transparentl
 
 ## Tool: match_recipe_to_stores
 
-Run Pipeline 4 (Local Store Auto-Matcher) for a `recipeId` in the current household. Step 1 executes synchronously in <200ms, resolving non-staple ingredients against in-stock Pantry items, `household_ingredient_defaults`, and active catalog products carried at the household's approved `local_stores` (strictly respecting `lockedByUser = true` unless `force: true` and `status = 'active'` products only). If unmatched ingredients remain and `enqueueBackgroundResearch` is true, Step 2 automatically queues a background `product-researcher` job in `ai_jobs` while immediately returning Step 1 matches, honest amortized cost coverage, `pantryCoverage`, and pre-routed `missingShoppingItems[]`.
+Run Pipeline 4 (Local Store Auto-Matcher) for a `recipeId` in the current household. Step 1 executes synchronously in <200ms, resolving non-staple ingredients against `household_ingredient_defaults` and active catalog products carried at the household's approved `local_stores` (strictly respecting `lockedByUser = true` unless `force: true` and `status = 'active'` products only). If unmatched ingredients remain and `enqueueBackgroundResearch` is true, Step 2 automatically queues a background `product-researcher` job in `ai_jobs` while immediately returning Step 1 matches, honest amortized cost coverage, and pre-routed `missingShoppingItems[]`.
 
 ## Tool: propose_recipe_promotion
 

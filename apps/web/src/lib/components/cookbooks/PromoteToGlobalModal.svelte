@@ -730,7 +730,7 @@
   {open}
   size="xl"
   title={recipeTitle ? `Promote "${recipeTitle}" to Global Official Cookbook` : 'Promote to Global Official Cookbook'}
-  description="Publishes a clean, brand-free Global copy while keeping your Family recipe, store bindings, pantry links & member tweaks strictly private."
+  description="Publishes a clean, brand-free Global copy while keeping your Family recipe, store bindings & member tweaks strictly private."
   onclose={handleClose}
 >
   <div class="space-y-4">
@@ -1278,7 +1278,7 @@
             <Badge tone="primary"><ShieldCheck class="h-3 w-3" /> Copy-on-Promote</Badge>
           </div>
           <p class="text-[11px] text-muted">
-            Your original Family copy stays untouched. Local store SKUs, pantry stock, and member tweaks are NEVER published — and your local store bindings automatically clone privately onto the Global entry for your household.
+            Your original Family copy stays untouched. Local store SKUs and member tweaks are NEVER published — and your local store bindings automatically clone privately onto the Global entry for your household.
           </p>
           <div class="space-y-1.5 max-h-44 overflow-y-auto pr-1">
             {#if analysis.globalPreview.strippedPrivateItems.length > 0}

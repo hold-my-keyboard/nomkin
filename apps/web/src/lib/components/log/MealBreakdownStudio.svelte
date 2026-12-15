@@ -11,7 +11,6 @@
     ExternalLink,
     Loader2,
     Lock,
-    PackageCheck,
     Plus,
     RefreshCw,
     Scale,
@@ -30,10 +29,10 @@
     getLogOverrideBanner,
     patchFoodLog,
     reResearchMealLog,
-    searchCatalogAndPantry,
+    searchCatalogProductsRanked,
+    type CatalogProductMatch,
     type FoodLogWithItemsDTO,
     type HydratedProductPreviewDTO,
-    type PantryCatalogMatch,
   } from '$lib/client/meal-breakdown-api'
   import {
     buildLoggedAtIso,
@@ -47,7 +46,6 @@
     log: FoodLogWithItemsDTO
     isPediatric?: boolean
     canSaveToCookbook?: boolean
-    pantryPercentByProductId?: Record<string, number>
     recipeHrefBase?: string
     onUpdated: (log: FoodLogWithItemsDTO) => void
     onSaveToCookbook?: (log: FoodLogWithItemsDTO) => void
@@ -59,7 +57,6 @@
     log,
     isPediatric = false,
     canSaveToCookbook = true,
-    pantryPercentByProductId = {},
     recipeHrefBase = '/meals/recipes',
     onUpdated,
     onSaveToCookbook,
@@ -98,7 +95,7 @@
   let addCatalogOpen = $state(false)
   let addSearchQuery = $state('')
   let addSearchInputEl = $state<HTMLInputElement | null>(null)
-  let addSearchResults = $state<PantryCatalogMatch[]>([])
+  let addSearchResults = $state<CatalogProductMatch[]>([])
   let addSearchLoading = $state(false)
   let addResearching = $state(false)
   let addSearchSeq = 0
@@ -119,7 +116,7 @@
     const seq = ++addSearchSeq
     addSearchLoading = true
     try {
-      const list = await searchCatalogAndPantry(term, { limit: 10 })
+      const list = await searchCatalogProductsRanked(term, { limit: 10 })
       if (seq === addSearchSeq) addSearchResults = list
     } catch {
       if (seq === addSearchSeq) addSearchResults = []
@@ -463,7 +460,6 @@
           {item}
           variant="desktop"
           {isPediatric}
-          {pantryPercentByProductId}
           {onUpdated}
           {onToast}
         />
@@ -562,7 +558,7 @@
 
         {#if addSearchLoading}
           <div class="flex items-center gap-1.5 text-[11px] text-muted py-1">
-            <Loader2 class="h-3 w-3 animate-spin text-primary" /> Checking catalog & pantry…
+            <Loader2 class="h-3 w-3 animate-spin text-primary" /> Searching product catalog…
           </div>
         {:else if addSearchResults.length > 0}
           <div class="max-h-48 overflow-y-auto divide-y divide-border/40 rounded-lg bg-surface-raised/65">
@@ -580,11 +576,6 @@
                     <span class="truncate text-xs font-semibold text-fg">
                       {p.brand ? `${p.brand} ` : ''}{p.name}
                     </span>
-                    {#if match.inPantry}
-                      <span class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-success/15 px-1.5 text-[9px] font-semibold text-success">
-                        <PackageCheck class="h-2.5 w-2.5" /> Pantry
-                      </span>
-                    {/if}
                   </div>
                   <p class="truncate text-[10px] text-muted tabular-nums">
                     {p.servingSizeText || '1 serving'}

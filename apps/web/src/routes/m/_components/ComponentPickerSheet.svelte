@@ -4,7 +4,6 @@
   import {
     CheckCircle2,
     Loader2,
-    PackageCheck,
     Plus,
     Search,
     Sparkles,
@@ -13,12 +12,12 @@
     addLogItem,
     fmtMacro1,
     researchLogItem,
-    searchCatalogAndPantry,
+    searchCatalogProductsRanked,
     updateLogItem,
+    type CatalogProductMatch,
     type FoodLogWithItemsDTO,
     type HydratedFoodLogItemDTO,
     type HydratedProductPreviewDTO,
-    type PantryCatalogMatch,
   } from '$lib/client/meal-breakdown-api'
   import { researchMobileProduct } from './product-api'
   import ProductThumb from './ProductThumb.svelte'
@@ -44,7 +43,7 @@
   }: Props = $props()
 
   let query = $state('')
-  let results = $state<PantryCatalogMatch[]>([])
+  let results = $state<CatalogProductMatch[]>([])
   let loading = $state(false)
   let applyingId = $state<string | null>(null)
   let researching = $state(false)
@@ -65,7 +64,7 @@
     loading = true
     errorMsg = null
     try {
-      const list = await searchCatalogAndPantry(term, {
+      const list = await searchCatalogProductsRanked(term, {
         candidateProductIds: mode === 'swap' ? (targetItem?.candidateProductIds ?? []) : [],
         limit: 16,
       })
@@ -221,7 +220,7 @@
 <Sheet
   bind:open
   title={mode === 'swap' ? `Match Product` : 'Add Ingredient'}
-  description={mode === 'swap' && targetItem ? `Pick a real product for “${targetItem.name}”` : 'Pick from Pantry, Catalog, or AI Research'}
+  description={mode === 'swap' && targetItem ? `Pick a real product for “${targetItem.name}”` : 'Pick from Catalog or AI Research'}
   onclose={onclose}
   bodyClass="space-y-3"
 >
@@ -325,20 +324,20 @@
     <p class="rounded-xl border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning break-words">{statusNote}</p>
   {/if}
 
-  <!-- Ranked Pantry + Catalog Results -->
+  <!-- Ranked Catalog Results -->
   <div class="space-y-2">
     <div class="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-muted">
-      <span>Pantry & Catalog Matches</span>
+      <span>Catalog Matches</span>
       {#if loading}<Loader2 class="h-3.5 w-3.5 animate-spin text-primary" />{/if}
     </div>
 
     {#if loading && results.length === 0}
       <div class="flex items-center justify-center gap-2 py-8 text-xs text-muted">
-        <Loader2 class="h-4 w-4 animate-spin text-primary" /> Searching Pantry & Catalog…
+        <Loader2 class="h-4 w-4 animate-spin text-primary" /> Searching Catalog…
       </div>
     {:else if results.length === 0}
       <div class="rounded-xl border border-dashed border-border px-4 py-6 text-center text-xs text-muted">
-        No matching products in Pantry or Catalog yet. Tap <strong>Research Real Product</strong> above to look it up with AI.
+        No matching products in Catalog yet. Tap <strong>Research Real Product</strong> above to look it up with AI.
       </div>
     {:else}
       <div class="divide-y divide-border rounded-2xl border border-border bg-surface-raised overflow-hidden">
@@ -359,11 +358,7 @@
                     {prod.brand}
                   </span>
                 {/if}
-                {#if match.inPantry}
-                  <Badge tone="success" class="px-1.5 py-0 text-[10px]">
-                    <PackageCheck class="h-2.5 w-2.5" /> In Pantry{match.pantryPercentRemaining != null ? ` · ${match.pantryPercentRemaining}%` : ''}
-                  </Badge>
-                {:else if match.isCandidate}
+                {#if match.isCandidate}
                   <Badge tone="primary" class="px-1.5 py-0 text-[10px]">Suggested</Badge>
                 {/if}
               </div>

@@ -1,6 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import { page } from '$app/state'
+  import { classifyGroceryAisle, GROCERY_AISLES, type GroceryAisle } from '@meal-plan/domain'
   import {
+    CalendarDays,
     Check,
     ExternalLink,
     Loader2,
@@ -12,6 +15,8 @@
   } from '@lucide/svelte'
   import { Badge, Button, Card, Select, Tabs, VoiceInput, type SelectOption, type TabItem } from '@meal-plan/ui'
   import { buildStoreSearchDeepLink } from '@meal-plan/stores'
+  import { api as webApi } from '$lib/client/api'
+  import { startOfWeekIso, todayIso } from '$lib/client/state.svelte'
   import {
     addShoppingListItem,
     createShoppingList,
@@ -25,6 +30,7 @@
   import type { MobileShoppingItem, MobileShoppingList, MobileStore } from '../_lib/types'
 
   const shell = useMobileShell()
+  const aisleOrder = new Map<GroceryAisle, number>(GROCERY_AISLES.map((a, idx) => [a, idx]))
 
   let stores = $state<MobileStore[]>([])
   let lists = $state<MobileShoppingList[]>([])
@@ -35,9 +41,14 @@
   let addingItem = $state(false)
   let creatingList = $state(false)
   let optimizing = $state(false)
+  let pullingPlan = $state(false)
+  let clearingChecked = $state(false)
   let loading = $state(true)
   let errorMsg = $state<string | null>(null)
   let feedbackMsg = $state<string | null>(null)
+
+  const urlListParam = $derived(page.url.searchParams.get('list'))
+  let lastHandledListParam = ''
 
   const activeList = $derived<MobileShoppingList | null>(
     lists.find((l) => l.id === activeListId) ?? lists[0] ?? null,
@@ -51,31 +62,8 @@
     return map
   })
 
-  function inferAisle(item: MobileShoppingItem): string {
-    if (item.aisle && item.aisle.trim()) return item.aisle.trim()
-    const n = item.name.toLowerCase()
-    if (/apple|banana|berr|spinach|broccoli|lettuce|avocado|onion|tomato|pepper|potato|carrot|salad|produce|lemon|lime|fruit|veggie/.test(n)) {
-      return 'Produce'
-    }
-    if (/chicken|beef|pork|salmon|shrimp|turkey|steak|meat|fish|bacon|sausage/.test(n)) {
-      return 'Meat & Seafood'
-    }
-    if (/milk|yogurt|cheese|egg|butter|creamer|fairlife|chobani|cottage|kefir/.test(n)) {
-      return 'Dairy & Eggs'
-    }
-    if (/frozen|ice cream|edamame|pizza/.test(n)) {
-      return 'Frozen'
-    }
-    if (/bread|bagel|tortilla|bun|bakery|roll/.test(n)) {
-      return 'Bakery & Bread'
-    }
-    if (/coffee|tea|water|soda|sparkling|juice|seltzer/.test(n)) {
-      return 'Beverages'
-    }
-    if (/rice|pasta|oat|bean|oil|sauce|spice|cereal|peanut|almond|flour|broth|can|soup|protein/.test(n)) {
-      return 'Pantry & Dry Goods'
-    }
-    return 'General / Other'
+  function inferAisle(item: MobileShoppingItem): GroceryAisle {
+    return classifyGroceryAisle(item.name, item.aisle)
   }
 
   function resolveStoreInfo(item: MobileShoppingItem): { id: string | null; name: string; chainSlug: string } {
@@ -93,7 +81,7 @@
     return { id: null, name: 'Unassigned', chainSlug: 'walmart' }
   }
 
-  // Filter tabs strictly show All + Approved Stores (+ Unassigned if any unassigned items exist)
+  // Filter tabs show All + Approved Stores (+ Unassigned if assigned items exist)
   const storeTabs = $derived.by(() => {
     const items = activeList?.items ?? []
     const tabs: Array<{ id: string; label: string; count: number; chainSlug?: string }> = [
@@ -105,7 +93,6 @@
       const count = items.filter((i) => i.assignedStoreId === store.id || i.assignedChainSlug === store.chainSlug).length
       tabs.push({ id: store.id, label: store.name, count, chainSlug: store.chainSlug })
     }
-    // Also surface any assigned store on items not yet in approvedStores list
     for (const item of items) {
       if (item.assignedStoreId && !seen.has(item.assignedStoreId)) {
         seen.add(item.assignedStoreId)
@@ -144,7 +131,7 @@
   })
 
   const aisleGroups = $derived.by(() => {
-    const map = new Map<string, MobileShoppingItem[]>()
+    const map = new Map<GroceryAisle, MobileShoppingItem[]>()
     for (const item of filteredItems) {
       const aisle = inferAisle(item)
       const arr = map.get(aisle) ?? []
@@ -153,16 +140,14 @@
     }
     return [...map.entries()]
       .map(([aisle, items]) => {
-        // Put unchecked items first inside each aisle for fast scanning
         const sorted = [...items].sort((a, b) => Number(a.checked) - Number(b.checked))
         const remaining = sorted.filter((i) => !i.checked).length
         return { aisle, items: sorted, remaining }
       })
       .sort((a, b) => {
-        // Completed aisles sink to bottom
         if (a.remaining === 0 && b.remaining > 0) return 1
         if (b.remaining === 0 && a.remaining > 0) return -1
-        return a.aisle.localeCompare(b.aisle)
+        return (aisleOrder.get(a.aisle) ?? 999) - (aisleOrder.get(b.aisle) ?? 999)
       })
   })
 
@@ -202,16 +187,21 @@
     return buildStoreSearchDeepLink(storeInfo.chainSlug, item.name, item.storeSku)
   }
 
-  async function loadAll() {
+  async function loadAll(preferredListId?: string) {
     loading = true
     errorMsg = null
     const [storesRes, listsRes] = await Promise.all([fetchStores(), fetchShoppingLists()])
     loading = false
     stores = storesRes.stores
     lists = listsRes.lists
-    if (!activeListId && listsRes.lists.length > 0) {
-      activeListId = (listsRes.lists.find((l) => l.status === 'active') ?? listsRes.lists[0]!).id
-    }
+    const targetId =
+      preferredListId ||
+      (urlListParam && listsRes.lists.some((l) => l.id === urlListParam) ? urlListParam : '') ||
+      (activeListId && listsRes.lists.some((l) => l.id === activeListId) ? activeListId : '') ||
+      listsRes.lists.find((l) => l.status === 'active')?.id ||
+      listsRes.lists[0]?.id ||
+      ''
+    if (targetId) activeListId = targetId
     if (listsRes.error && listsRes.lists.length === 0) {
       errorMsg = listsRes.error
     }
@@ -221,10 +211,18 @@
     void loadAll()
   })
 
+  $effect(() => {
+    const param = urlListParam
+    if (!param || param === lastHandledListParam) return
+    lastHandledListParam = param
+    if (lists.some((l) => l.id === param)) {
+      activeListId = param
+    }
+  })
+
   async function handleToggleCheck(item: MobileShoppingItem) {
     if (!activeList) return
     const nextChecked = !item.checked
-    // Optimistic update for snappy in-store tap response
     lists = lists.map((l) =>
       l.id !== activeList.id
         ? l
@@ -235,7 +233,6 @@
     )
     const res = await updateShoppingListItem(activeList.id, item.id, { checked: nextChecked })
     if (!res.item) {
-      // Revert if server failed
       lists = lists.map((l) =>
         l.id !== activeList.id
           ? l
@@ -256,7 +253,7 @@
 
     let targetList = activeList
     if (!targetList) {
-      const created = await createShoppingList('Weekly Grocery Run')
+      const created = await createShoppingList(`Groceries · Week of ${startOfWeekIso(todayIso())}`)
       if (created.list) {
         lists = [created.list, ...lists]
         activeListId = created.list.id
@@ -266,7 +263,7 @@
 
     if (!targetList) {
       addingItem = false
-      errorMsg = 'Sign in to create a shopping list.'
+      errorMsg = 'Sign in to create a grocery list.'
       return
     }
 
@@ -306,13 +303,60 @@
   async function handleCreateList() {
     creatingList = true
     errorMsg = null
-    const res = await createShoppingList(`Groceries · ${new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`)
+    const res = await createShoppingList(
+      `Groceries · ${new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`,
+    )
     creatingList = false
     if (res.list) {
       lists = [res.list, ...lists]
       activeListId = res.list.id
     } else {
-      errorMsg = res.error ?? 'Could not create shopping list'
+      errorMsg = res.error ?? 'Could not create grocery list'
+    }
+  }
+
+  async function handlePullFromMealPlan() {
+    if (pullingPlan) return
+    pullingPlan = true
+    errorMsg = null
+    feedbackMsg = null
+    try {
+      const weekStart = startOfWeekIso(todayIso())
+      const res = await webApi.sendMealPlanToGroceryList({
+        weekStart,
+        listId: activeList?.id ?? '__new__',
+        includeStaples: true,
+        includeOptional: false,
+      })
+      const parts: string[] = []
+      if (res.addedCount > 0) parts.push(`added ${res.addedCount}`)
+      if (res.updatedCount > 0) parts.push(`updated ${res.updatedCount}`)
+      feedbackMsg =
+        parts.length > 0
+          ? `Pulled meal plan (${parts.join(', ')})`
+          : 'Already up to date with your meal plan'
+      await loadAll(res.listId)
+      setTimeout(() => (feedbackMsg = null), 3500)
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : 'Could not pull from meal plan'
+    } finally {
+      pullingPlan = false
+    }
+  }
+
+  async function handleClearChecked() {
+    if (!activeList || stats.checkedCount === 0 || clearingChecked) return
+    clearingChecked = true
+    errorMsg = null
+    try {
+      const res = await webApi.updateShoppingList(activeList.id, { action: 'clear_checked' })
+      feedbackMsg = `Cleared ${res.affectedCount} checked item${res.affectedCount === 1 ? '' : 's'}`
+      await loadAll(activeList.id)
+      setTimeout(() => (feedbackMsg = null), 3000)
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : 'Could not clear checked items'
+    } finally {
+      clearingChecked = false
     }
   }
 
@@ -325,10 +369,10 @@
     optimizing = false
     if (res.ok) {
       feedbackMsg = 'Split shopping list across your approved stores!'
-      await loadAll()
+      await loadAll(activeList.id)
       setTimeout(() => (feedbackMsg = null), 3500)
     } else {
-      errorMsg = res.error ?? 'Could not split list — approve at least one store under Stores & Groceries.'
+      errorMsg = res.error ?? 'Could not split list — approve at least one store first.'
     }
   }
 </script>
@@ -346,22 +390,82 @@
             <Select
               bind:value={activeListId}
               items={listOptions}
-              ariaLabel="Active shopping list"
+              ariaLabel="Active grocery list"
               class="h-10 text-xs font-semibold"
             />
           {:else}
-            <h1 class="text-sm font-bold text-fg truncate">{activeList?.title ?? 'In-Store Checklist'}</h1>
+            <h1 class="text-sm font-bold text-fg truncate">{activeList?.title ?? 'Grocery Checklist'}</h1>
           {/if}
           <p class="text-[11px] text-muted tabular-nums">
-            {stats.checkedCount} of {stats.totalCount} in cart ({stats.progressPct}%)
+            {stats.checkedCount} of {stats.totalCount} checked ({stats.progressPct}%)
           </p>
         </div>
       </div>
     {/snippet}
 
     {#snippet actions()}
-      {#if activeList}
-        <Button size="sm" variant="secondary" onclick={handleOptimizeHaul} disabled={optimizing}>
+      <Button
+        size="sm"
+        variant="secondary"
+        onclick={handleCreateList}
+        disabled={creatingList}
+        aria-label="New grocery list"
+        class="px-2"
+      >
+        <Plus class="h-3.5 w-3.5" />
+      </Button>
+      <Button
+        size="sm"
+        variant="secondary"
+        onclick={() => void loadAll()}
+        aria-label="Refresh grocery list"
+        class="px-2"
+      >
+        <RefreshCw class={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+      </Button>
+    {/snippet}
+
+    <!-- Action Bar: Pull from Meal Plan + Clear Checked / Split -->
+    <div class="flex flex-wrap items-center gap-2">
+      <Button
+        size="sm"
+        variant="primary"
+        class="flex-1 min-w-36 h-9 text-xs"
+        disabled={pullingPlan}
+        onclick={() => void handlePullFromMealPlan()}
+      >
+        {#if pullingPlan}
+          <Loader2 class="h-3.5 w-3.5 animate-spin" /> Pulling...
+        {:else}
+          <CalendarDays class="h-3.5 w-3.5" /> Pull from Meal Plan
+        {/if}
+      </Button>
+
+      {#if activeList && stats.checkedCount > 0}
+        <Button
+          size="sm"
+          variant="outline"
+          class="h-9 text-xs"
+          disabled={clearingChecked}
+          onclick={() => void handleClearChecked()}
+        >
+          {#if clearingChecked}
+            <Loader2 class="h-3.5 w-3.5 animate-spin" />
+          {:else}
+            <Trash2 class="h-3.5 w-3.5" />
+          {/if}
+          Clear Checked ({stats.checkedCount})
+        </Button>
+      {/if}
+
+      {#if activeList && approvedStores.length > 0}
+        <Button
+          size="sm"
+          variant="secondary"
+          class="h-9 text-xs"
+          onclick={handleOptimizeHaul}
+          disabled={optimizing}
+        >
           {#if optimizing}
             <Loader2 class="h-3.5 w-3.5 animate-spin" />
           {:else}
@@ -370,32 +474,25 @@
           Split
         </Button>
       {/if}
-      <Button
-        size="sm"
-        variant="secondary"
-        onclick={loadAll}
-        aria-label="Refresh shopping list"
-        class="px-2"
-      >
-        <RefreshCw class={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-      </Button>
-    {/snippet}
+    </div>
 
     <!-- Running Total Strip -->
-    <div class="grid grid-cols-3 gap-2 rounded-xl border border-border bg-surface-raised p-2.5 text-center">
-      <div>
-        <p class="text-[10px] text-muted">Est. Total</p>
-        <p class="text-sm font-bold text-fg tabular-nums">{formatMoney(stats.totalCents)}</p>
+    {#if stats.totalCents > 0}
+      <div class="grid grid-cols-3 gap-2 rounded-xl border border-border bg-surface-raised p-2.5 text-center">
+        <div>
+          <p class="text-[10px] text-muted">Est. Total</p>
+          <p class="text-sm font-bold text-fg tabular-nums">{formatMoney(stats.totalCents)}</p>
+        </div>
+        <div>
+          <p class="text-[10px] text-muted">In Cart</p>
+          <p class="text-sm font-bold text-success tabular-nums">{formatMoney(stats.checkedCents)}</p>
+        </div>
+        <div>
+          <p class="text-[10px] text-muted">Remaining</p>
+          <p class="text-sm font-bold text-primary tabular-nums">{formatMoney(stats.remainingCents)}</p>
+        </div>
       </div>
-      <div>
-        <p class="text-[10px] text-muted">In Cart</p>
-        <p class="text-sm font-bold text-success tabular-nums">{formatMoney(stats.checkedCents)}</p>
-      </div>
-      <div>
-        <p class="text-[10px] text-muted">Remaining</p>
-        <p class="text-sm font-bold text-primary tabular-nums">{formatMoney(stats.remainingCents)}</p>
-      </div>
-    </div>
+    {/if}
 
     <!-- Progress Bar -->
     <div class="h-2 w-full rounded-full bg-hover overflow-hidden">
@@ -406,13 +503,15 @@
     </div>
   </Card>
 
-  <!-- Approved Store Filter Tabs -->
-  <Tabs
-    bind:value={selectedStoreFilter}
-    items={storeTabItems}
-    class="w-full"
-    listClass="w-full"
-  />
+  <!-- Store Filter Tabs (only when approved/assigned stores exist) -->
+  {#if storeTabItems.length > 1}
+    <Tabs
+      bind:value={selectedStoreFilter}
+      items={storeTabItems}
+      class="w-full"
+      listClass="w-full"
+    />
+  {/if}
 
   <!-- Quick Add Item Bar -->
   <div class="flex items-center gap-2">
@@ -430,7 +529,7 @@
       class="h-12 w-12 px-0 shrink-0 rounded-xl"
       disabled={addingItem || !newItemText.trim()}
       onclick={() => handleAddItem()}
-      aria-label="Add item to shopping list"
+      aria-label="Add item to grocery list"
     >
       {#if addingItem}
         <Loader2 class="h-5 w-5 animate-spin" />
@@ -462,21 +561,28 @@
     <Card padded={true} bodyClass="p-6 text-center space-y-3">
       <ShoppingBasket class="h-8 w-8 mx-auto text-primary" />
       <div>
-        <p class="text-sm font-bold text-fg">No active shopping list yet</p>
-        <p class="mt-1 text-xs text-muted">Create one now or build a multi-store list from your weekly meal plan.</p>
+        <p class="text-sm font-bold text-fg">No active grocery list yet</p>
+        <p class="mt-1 text-xs text-muted">Pull needed items from your weekly meal plan or start a fresh list.</p>
       </div>
-      <Button variant="primary" onclick={handleCreateList} disabled={creatingList}>
-        {#if creatingList}
-          <Loader2 class="h-4 w-4 animate-spin" /> Creating...
-        {:else}
-          <Plus class="h-4 w-4" /> Start Grocery List
-        {/if}
-      </Button>
+      <div class="flex flex-wrap justify-center gap-2">
+        <Button variant="primary" onclick={() => void handlePullFromMealPlan()} disabled={pullingPlan}>
+          <CalendarDays class="h-4 w-4" /> Pull from Meal Plan
+        </Button>
+        <Button variant="secondary" onclick={handleCreateList} disabled={creatingList}>
+          <Plus class="h-4 w-4" /> Start Empty List
+        </Button>
+      </div>
     </Card>
   {:else if aisleGroups.length === 0}
     <Card padded={true} bodyClass="p-6 text-center space-y-2">
-      <p class="text-sm font-semibold text-fg">No items for this store filter</p>
-      <p class="text-xs text-muted">Add an item above or tap "All" to see items assigned to other Approved Stores.</p>
+      <p class="text-sm font-semibold text-fg">
+        {selectedStoreFilter === 'all' ? 'This grocery list is empty' : 'No items for this store filter'}
+      </p>
+      <p class="text-xs text-muted">
+        {selectedStoreFilter === 'all'
+          ? 'Add an item above or tap Pull from Meal Plan to import what you need this week.'
+          : 'Add an item above or tap "All" to see items assigned to other stores.'}
+      </p>
     </Card>
   {:else}
     <div class="space-y-3">
@@ -493,57 +599,56 @@
           {/snippet}
 
           {#each group.items as item (item.id)}
-              {@const storeInfo = resolveStoreInfo(item)}
-              {@const linePrice = item.estimatedPriceCents != null ? item.estimatedPriceCents * Math.max(1, item.quantity) : null}
-              <div class={`flex items-center gap-2 pr-2 transition ${item.checked ? 'bg-bg/70' : ''}`}>
-                <!-- Huge Thumb Tap-to-Check Target -->
-                <button
-                  type="button"
-                  onclick={() => handleToggleCheck(item)}
-                  class="flex-1 min-w-0 min-h-[60px] px-3.5 py-2.5 flex items-center gap-3 text-left active:bg-hover transition cursor-pointer"
-                  aria-pressed={item.checked}
+            {@const storeInfo = resolveStoreInfo(item)}
+            {@const linePrice = item.estimatedPriceCents != null ? item.estimatedPriceCents * Math.max(1, item.quantity) : null}
+            <div class={`flex items-center gap-2 pr-2 transition ${item.checked ? 'bg-bg/70' : ''}`}>
+              <button
+                type="button"
+                onclick={() => handleToggleCheck(item)}
+                class="flex-1 min-w-0 min-h-[60px] px-3.5 py-2.5 flex items-center gap-3 text-left active:bg-hover transition cursor-pointer"
+                aria-pressed={item.checked}
+              >
+                <span
+                  class={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border-2 transition ${
+                    item.checked
+                      ? 'border-success bg-success text-primary-fg'
+                      : 'border-input bg-surface-raised'
+                  }`}
                 >
-                  <span
-                    class={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border-2 transition ${
-                      item.checked
-                        ? 'border-success bg-success text-primary-fg'
-                        : 'border-input bg-surface-raised'
+                  {#if item.checked}
+                    <Check class="h-4 w-4 stroke-[3]" />
+                  {/if}
+                </span>
+
+                <div class="min-w-0 flex-1">
+                  <p
+                    class={`text-sm font-semibold leading-snug ${
+                      item.checked ? 'line-through text-muted' : 'text-fg'
                     }`}
                   >
-                    {#if item.checked}
-                      <Check class="h-4 w-4 stroke-[3]" />
+                    {item.name}
+                  </p>
+                  <div class="mt-0.5 flex items-center gap-1.5 flex-wrap text-[11px] text-muted">
+                    <span class="tabular-nums font-medium">
+                      {item.quantity} {item.unit ?? 'ea'}
+                    </span>
+                    {#if selectedStoreFilter === 'all' && storeInfo.id}
+                      <span>·</span>
+                      <span class="text-primary font-medium">{storeInfo.name}</span>
                     {/if}
-                  </span>
-
-                  <div class="min-w-0 flex-1">
-                    <p
-                      class={`text-sm font-semibold leading-snug ${
-                        item.checked ? 'line-through text-muted' : 'text-fg'
-                      }`}
-                    >
-                      {item.name}
-                    </p>
-                    <div class="mt-0.5 flex items-center gap-1.5 flex-wrap text-[11px] text-muted">
-                      <span class="tabular-nums font-medium">
-                        {item.quantity} {item.unit ?? 'ea'}
-                      </span>
-                      {#if selectedStoreFilter === 'all' && storeInfo.id}
-                        <span>·</span>
-                        <span class="text-primary font-medium">{storeInfo.name}</span>
-                      {/if}
-                      {#if linePrice != null}
-                        <span>·</span>
-                        <span class="font-semibold text-fg tabular-nums">{formatMoney(linePrice)}</span>
-                      {/if}
-                    </div>
-                    {#if item.notes}
-                      <p class="mt-0.5 text-[11px] text-muted truncate">{item.notes}</p>
+                    {#if linePrice != null && linePrice > 0}
+                      <span>·</span>
+                      <span class="font-semibold text-fg tabular-nums">{formatMoney(linePrice)}</span>
                     {/if}
                   </div>
-                </button>
+                  {#if item.notes}
+                    <p class="mt-0.5 text-[11px] text-muted truncate">{item.notes}</p>
+                  {/if}
+                </div>
+              </button>
 
-                <!-- Store Deep-Link Icon & Delete -->
-                <div class="flex items-center gap-1 shrink-0">
+              <div class="flex items-center gap-1 shrink-0">
+                {#if approvedStores.length > 0 || item.storeItemUrl}
                   <a
                     href={deepLinkForItem(item)}
                     target="_blank"
@@ -554,18 +659,19 @@
                   >
                     <ExternalLink class="h-4 w-4" />
                   </a>
-                  <button
-                    type="button"
-                    onclick={() => handleDeleteItem(item)}
-                    class="inline-flex h-10 w-9 items-center justify-center rounded-xl text-muted hover:text-danger hover:bg-hover transition cursor-pointer"
-                    title="Remove item"
-                    aria-label={`Remove ${item.name}`}
-                  >
-                    <Trash2 class="h-4 w-4" />
-                  </button>
-                </div>
+                {/if}
+                <button
+                  type="button"
+                  onclick={() => handleDeleteItem(item)}
+                  class="inline-flex h-10 w-9 items-center justify-center rounded-xl text-muted hover:text-danger hover:bg-hover transition cursor-pointer"
+                  title="Remove item"
+                  aria-label={`Remove ${item.name}`}
+                >
+                  <Trash2 class="h-4 w-4" />
+                </button>
               </div>
-            {/each}
+            </div>
+          {/each}
         </Card>
       {/each}
     </div>

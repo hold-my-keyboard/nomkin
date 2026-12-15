@@ -1,19 +1,35 @@
 import { randomUUID } from 'node:crypto'
-import { and, asc, desc, eq, gte, inArray, isNull, lte, or, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, inArray, isNull, lte, ne, or, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import {
   MEILI_INDEXES,
   familyMessages,
+  householdIngredientDefaults,
   householdMembers,
+  householdRecipeBindings,
   households,
   localStores,
   mealPlanEntries,
+  mealPlanItems,
+  mealPlanNeedStates,
+  productStoreListings,
   products,
+  recipeIngredients,
   recipes,
   shoppingListItems,
   shoppingLists,
   type FamilyMessageCategory,
+  type MealPlanNeedStatus,
 } from '@meal-plan/db'
+import {
+  aggregateMealPlanNeeds,
+  classifyGroceryAisle,
+  isCookingMeasurementUnit,
+  normalizeCanonicalIngredientKey,
+  parseTypedIngredientLine,
+  type AggregatedMealPlanNeed,
+  type MealPlanNeedInput,
+} from '@meal-plan/domain'
 import {
   isUuid,
   type InMemoryAgentStore,
@@ -78,6 +94,9 @@ export interface StoredShoppingListItemRecord {
   productId: string | null
   assignedStoreId: string | null
   sourceRecipeId: string | null
+  sourceNeedKey?: string | null
+  sourceWeekStartDate?: string | null
+  canonicalKey?: string | null
   name: string
   quantity: number
   unit: string | null
@@ -146,6 +165,15 @@ function addDaysIso(isoDate: string, deltaDays: number): string {
   const [y, m, d] = isoDate.split('-').map(Number)
   const dt = new Date(Date.UTC(y ?? 2026, (m ?? 1) - 1, d ?? 1))
   dt.setUTCDate(dt.getUTCDate() + deltaDays)
+  return dt.toISOString().slice(0, 10)
+}
+
+function toUtcMondayIso(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number)
+  const dt = new Date(Date.UTC(y ?? 2026, (m ?? 1) - 1, d ?? 1))
+  const day = dt.getUTCDay()
+  const diff = day === 0 ? -6 : 1 - day
+  dt.setUTCDate(dt.getUTCDate() + diff)
   return dt.toISOString().slice(0, 10)
 }
 
@@ -541,6 +569,19 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
 
       const memFallback = () => {
         const recipeById = new Map(ctx.dbRuntime.memory.recipes.map((r) => [r.id, r]))
+        const itemsByEntryId = new Map<string, Array<{ id: string; name: string; quantity: number; unit: string | null; category: string | null }>>()
+        for (const item of ctx.dbRuntime.memory.mealPlanItems) {
+          if (!item.mealPlanEntryId || item.householdId !== effectiveHouseholdId) continue
+          const arr = itemsByEntryId.get(item.mealPlanEntryId) ?? []
+          arr.push({
+            id: item.id,
+            name: item.name,
+            quantity: item.quantity,
+            unit: item.unit,
+            category: item.category,
+          })
+          itemsByEntryId.set(item.mealPlanEntryId, arr)
+        }
         return ctx.dbRuntime.memory.mealPlanEntries
           .filter(
             (e) =>
@@ -559,9 +600,11 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
               planDate: e.planDate,
               mealSlot: e.mealSlot,
               title: e.title,
+              servings: e.servings ?? rec?.servings ?? 1,
               recipeId: e.recipeId,
               notes: e.notes,
               memberPortions: e.memberPortionsJson,
+              items: itemsByEntryId.get(e.id) ?? [],
               recipe: rec
                 ? {
                     id: rec.id,
@@ -574,7 +617,7 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
                     carbsPerServingG: Math.round(rec.carbsPerServingG * 10) / 10,
                     fatPerServingG: Math.round(rec.fatPerServingG * 10) / 10,
                     fiberPerServingG: Math.round(rec.fiberPerServingG * 10) / 10,
-                    url: `/meals?recipe=${encodeURIComponent(rec.id)}`,
+                    url: `/meals/recipes/${encodeURIComponent(rec.id)}`,
                   }
                 : null,
             }
@@ -611,6 +654,33 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
             )
             .orderBy(asc(mealPlanEntries.planDate))
 
+          const entryIds = rows.map((r) => r.entry.id)
+          const itemRows =
+            entryIds.length > 0
+              ? await db
+                  .select()
+                  .from(mealPlanItems)
+                  .where(
+                    and(
+                      eq(mealPlanItems.householdId, effectiveHouseholdId),
+                      inArray(mealPlanItems.mealPlanEntryId, entryIds),
+                    ),
+                  )
+              : []
+          const itemsByEntryId = new Map<string, Array<{ id: string; name: string; quantity: number; unit: string | null; category: string | null }>>()
+          for (const it of itemRows) {
+            if (!it.mealPlanEntryId) continue
+            const arr = itemsByEntryId.get(it.mealPlanEntryId) ?? []
+            arr.push({
+              id: it.id,
+              name: it.name,
+              quantity: it.quantity,
+              unit: it.unit ?? null,
+              category: it.category ?? null,
+            })
+            itemsByEntryId.set(it.mealPlanEntryId, arr)
+          }
+
           return rows
             .sort((a, b) => {
               if (a.entry.planDate !== b.entry.planDate) {
@@ -623,9 +693,11 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
               planDate: entry.planDate,
               mealSlot: entry.mealSlot,
               title: entry.title,
+              servings: entry.servings ?? recipe?.servings ?? 1,
               recipeId: entry.recipeId ?? null,
               notes: entry.notes ?? null,
               memberPortions: entry.memberPortionsJson ?? {},
+              items: itemsByEntryId.get(entry.id) ?? [],
               recipe: recipe?.id
                 ? {
                     id: recipe.id,
@@ -638,7 +710,7 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
                     carbsPerServingG: Math.round(recipe.carbsPerServingG * 10) / 10,
                     fatPerServingG: Math.round(recipe.fatPerServingG * 10) / 10,
                     fiberPerServingG: Math.round(recipe.fiberPerServingG * 10) / 10,
-                    url: `/meals?recipe=${encodeURIComponent(recipe.id)}`,
+                    url: `/meals/recipes/${encodeURIComponent(recipe.id)}`,
                   }
                 : null,
             }))
@@ -802,8 +874,1045 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
         ok: true,
         count: lists.length,
         lists,
-        url: '/stores',
+        url: '/groceries',
       }
+    },
+  }
+
+  interface ComputedMealPlanNeed extends AggregatedMealPlanNeed {
+    status: MealPlanNeedStatus
+    adjustedQuantity: number | null
+    adjustedUnit: string | null
+    effectiveQuantity: number
+    effectiveUnit: string | null
+    notes: string | null
+    onShoppingList: boolean
+    shoppingListIds: string[]
+  }
+
+  async function computeWeeklyMealPlanNeeds(
+    ctx: ToolExecutionContext,
+    householdId: string,
+    weekStart: string,
+    weekEnd: string,
+  ): Promise<{
+    needs: ComputedMealPlanNeed[]
+    summary: {
+      totalCount: number
+      neededCount: number
+      haveItCount: number
+      onListCount: number
+      unsentNeededCount: number
+      estimatedTotalCents: number | null
+    }
+  }> {
+    const mondayStart = toUtcMondayIso(weekStart)
+    const mondayEnd = toUtcMondayIso(weekEnd)
+    const stateKeys = [...new Set([weekStart, mondayStart])]
+
+    const computeFromMemory = () => {
+      const memStore = getAppWideMemoryStore(ctx.dbRuntime.memory)
+      const entries = ctx.dbRuntime.memory.mealPlanEntries.filter(
+        (e) => e.householdId === householdId && e.planDate >= weekStart && e.planDate <= weekEnd,
+      )
+      const entryById = new Map(entries.map((e) => [e.id, e]))
+      const recipeById = new Map(ctx.dbRuntime.memory.recipes.map((r) => [r.id, r]))
+      const approvedStores = ctx.dbRuntime.memory.localStores.filter(
+        (s) => s.householdId === householdId && s.approved,
+      )
+      const approvedStoreIds = new Set(approvedStores.map((s) => s.id))
+      const approvedChains = new Set(approvedStores.map((s) => s.chainSlug.toLowerCase()))
+
+      const inputs: MealPlanNeedInput[] = []
+      for (const entry of entries) {
+        if (!entry.recipeId) continue
+        const rec = recipeById.get(entry.recipeId)
+        if (!rec) continue
+        const baseServings = rec.servings > 0 ? rec.servings : 1
+        const effectiveServings = entry.servings && entry.servings > 0 ? entry.servings : baseServings
+        const scale = effectiveServings / baseServings
+
+        const bindings = (ctx.dbRuntime.memory.householdRecipeBindings.get(rec.id) ?? []).filter(
+          (b) => b.householdId === householdId,
+        )
+        const bindingByIng = new Map(bindings.map((b) => [b.recipeIngredientId, b]))
+
+        const ingRows = ctx.dbRuntime.memory.recipeIngredients.get(rec.id) ?? []
+        if (ingRows.length > 0) {
+          for (const ing of ingRows) {
+            const b = bindingByIng.get(ing.id)
+            const prodId = b?.productId ?? (rec.scope !== 'global' ? ing.defaultProductId : null) ?? null
+            const prod = prodId ? ctx.dbRuntime.memory.products.get(prodId) : undefined
+            const bestPrice = prod?.listings?.reduce<number | null>((best, l) => {
+              const sid = l.storeId ?? null
+              const matchesStore =
+                sid === null
+                  ? approvedChains.size === 0 || approvedChains.has(l.chainSlug.toLowerCase())
+                  : approvedStoreIds.has(sid)
+              if (!matchesStore) return best
+              const p = l.salePriceCents ?? l.priceCents ?? null
+              if (typeof p === 'number' && p > 0 && (best === null || p < best)) return p
+              return best
+            }, null) ?? null
+            const baseQty =
+              typeof b?.overrideQuantity === 'number' && b.overrideQuantity > 0
+                ? b.overrideQuantity
+                : typeof ing.quantity === 'number' && ing.quantity > 0
+                  ? ing.quantity
+                  : 1
+            inputs.push({
+              name: ing.canonicalName,
+              canonicalKey: ing.canonicalKey,
+              quantity: Math.round(baseQty * scale * 100) / 100,
+              unit: b?.overrideUnit ?? ing.unit ?? null,
+              productCategory: prod?.category ?? null,
+              isStaple: ing.isStaple,
+              isOptional: ing.isOptional,
+              productId: prodId,
+              preferredStoreId: b?.preferredStoreId ?? null,
+              estimatedPriceCents: bestPrice,
+              entryId: entry.id,
+              mealTitle: entry.title,
+              planDate: entry.planDate,
+              mealSlot: entry.mealSlot,
+            })
+          }
+        } else {
+          for (const ingJson of rec.ingredientsJson ?? []) {
+            const parsed = parseTypedIngredientLine(`${ingJson.amount ?? ''} ${ingJson.name}`.trim())
+            const prod = ingJson.productId ? ctx.dbRuntime.memory.products.get(ingJson.productId) : undefined
+            inputs.push({
+              name: parsed.canonicalName || ingJson.name,
+              canonicalKey: parsed.canonicalKey,
+              quantity: Math.round((parsed.quantity ?? 1) * scale * 100) / 100,
+              unit: parsed.unit ?? null,
+              productCategory: prod?.category ?? null,
+              isStaple: parsed.isStaple,
+              isOptional: parsed.isOptional,
+              productId: ingJson.productId ?? null,
+              entryId: entry.id,
+              mealTitle: entry.title,
+              planDate: entry.planDate,
+              mealSlot: entry.mealSlot,
+            })
+          }
+        }
+      }
+
+      for (const item of ctx.dbRuntime.memory.mealPlanItems) {
+        if (item.householdId !== householdId) continue
+        if (item.mealPlanEntryId) {
+          const parent = entryById.get(item.mealPlanEntryId)
+          if (!parent) continue
+          const prod = item.productId ? ctx.dbRuntime.memory.products.get(item.productId) : undefined
+          inputs.push({
+            name: item.name,
+            canonicalKey: item.canonicalKey,
+            quantity: item.quantity,
+            unit: item.unit,
+            category: item.category,
+            productCategory: prod?.category ?? null,
+            productId: item.productId,
+            entryId: parent.id,
+            mealTitle: parent.title,
+            planDate: parent.planDate,
+            mealSlot: parent.mealSlot,
+            customItemId: item.id,
+          })
+        } else if (item.weekStartDate >= mondayStart && item.weekStartDate <= mondayEnd) {
+          const prod = item.productId ? ctx.dbRuntime.memory.products.get(item.productId) : undefined
+          inputs.push({
+            name: item.name,
+            canonicalKey: item.canonicalKey,
+            quantity: item.quantity,
+            unit: item.unit,
+            category: item.category,
+            productCategory: prod?.category ?? null,
+            productId: item.productId,
+            entryId: null,
+            mealTitle: 'Week Extras',
+            planDate: null,
+            mealSlot: null,
+            customItemId: item.id,
+          })
+        }
+      }
+
+      const stateByKey = new Map<string, (typeof ctx.dbRuntime.memory.mealPlanNeedStates)[number]>()
+      for (const s of ctx.dbRuntime.memory.mealPlanNeedStates) {
+        if (s.householdId !== householdId || !stateKeys.includes(s.weekStartDate)) continue
+        const existing = stateByKey.get(s.needKey)
+        if (!existing || s.weekStartDate === weekStart) {
+          stateByKey.set(s.needKey, s)
+        }
+      }
+
+      const activeLists = [...memStore.shoppingLists.values()].filter(
+        (l) => l.householdId === householdId && l.status !== 'completed',
+      )
+      const listIdsByNeedKey = new Map<string, Set<string>>()
+      const listIdsByProductId = new Map<string, Set<string>>()
+      const listIdsByCanonicalKey = new Map<string, Set<string>>()
+      for (const list of activeLists) {
+        for (const it of memStore.shoppingListItems.get(list.id) ?? []) {
+          if (it.checked) continue
+          if (
+            it.sourceNeedKey &&
+            (!it.sourceWeekStartDate || it.sourceWeekStartDate === weekStart || it.sourceWeekStartDate === mondayStart)
+          ) {
+            const s = listIdsByNeedKey.get(it.sourceNeedKey) ?? new Set<string>()
+            s.add(list.id)
+            listIdsByNeedKey.set(it.sourceNeedKey, s)
+          }
+          if (it.productId) {
+            const s = listIdsByProductId.get(it.productId) ?? new Set<string>()
+            s.add(list.id)
+            listIdsByProductId.set(it.productId, s)
+          }
+          const ck = it.canonicalKey?.trim().toLowerCase() || normalizeCanonicalIngredientKey(it.name)
+          if (ck) {
+            const s = listIdsByCanonicalKey.get(ck) ?? new Set<string>()
+            s.add(list.id)
+            listIdsByCanonicalKey.set(ck, s)
+          }
+        }
+      }
+
+      return { inputs, stateByKey, listIdsByNeedKey, listIdsByProductId, listIdsByCanonicalKey }
+    }
+
+    const raw = await ctx.dbRuntime.runSafe(
+      async (db) => {
+        if (!isUuid(householdId)) return computeFromMemory()
+
+        const entries = await db
+          .select()
+          .from(mealPlanEntries)
+          .where(
+            and(
+              eq(mealPlanEntries.householdId, householdId),
+              gte(mealPlanEntries.planDate, weekStart),
+              lte(mealPlanEntries.planDate, weekEnd),
+            ),
+          )
+
+        const entryIds = entries.map((e) => e.id)
+        const recipeIds = [...new Set(entries.map((e) => e.recipeId).filter((id): id is string => Boolean(id)))]
+
+        const [
+          recipeRows,
+          ingRows,
+          bindingRows,
+          defaultRows,
+          entryItemRows,
+          standaloneItemRows,
+          stateRows,
+          activeLists,
+          approvedStores,
+        ] =
+          await Promise.all([
+            recipeIds.length > 0
+              ? db.select().from(recipes).where(inArray(recipes.id, recipeIds))
+              : Promise.resolve([]),
+            recipeIds.length > 0
+              ? db
+                  .select()
+                  .from(recipeIngredients)
+                  .where(inArray(recipeIngredients.recipeId, recipeIds))
+                  .orderBy(asc(recipeIngredients.sortOrder))
+              : Promise.resolve([]),
+            recipeIds.length > 0
+              ? db
+                  .select()
+                  .from(householdRecipeBindings)
+                  .where(
+                    and(
+                      eq(householdRecipeBindings.householdId, householdId),
+                      inArray(householdRecipeBindings.recipeId, recipeIds),
+                    ),
+                  )
+              : Promise.resolve([]),
+            db
+              .select()
+              .from(householdIngredientDefaults)
+              .where(eq(householdIngredientDefaults.householdId, householdId)),
+            entryIds.length > 0
+              ? db
+                  .select()
+                  .from(mealPlanItems)
+                  .where(
+                    and(
+                      eq(mealPlanItems.householdId, householdId),
+                      inArray(mealPlanItems.mealPlanEntryId, entryIds),
+                    ),
+                  )
+              : Promise.resolve([]),
+            db
+              .select()
+              .from(mealPlanItems)
+              .where(
+                and(
+                  eq(mealPlanItems.householdId, householdId),
+                  isNull(mealPlanItems.mealPlanEntryId),
+                  gte(mealPlanItems.weekStartDate, mondayStart),
+                  lte(mealPlanItems.weekStartDate, mondayEnd),
+                ),
+              ),
+            db
+              .select()
+              .from(mealPlanNeedStates)
+              .where(
+                and(
+                  eq(mealPlanNeedStates.householdId, householdId),
+                  inArray(mealPlanNeedStates.weekStartDate, stateKeys),
+                ),
+              ),
+            db
+              .select()
+              .from(shoppingLists)
+              .where(and(eq(shoppingLists.householdId, householdId), ne(shoppingLists.status, 'completed'))),
+            db
+              .select({ id: localStores.id, chainSlug: localStores.chainSlug })
+              .from(localStores)
+              .where(and(eq(localStores.householdId, householdId), eq(localStores.approved, true))),
+          ])
+
+        const prodIds = new Set<string>()
+        for (const b of bindingRows) prodIds.add(b.productId)
+        for (const d of defaultRows) prodIds.add(d.productId)
+        for (const i of ingRows) if (i.defaultProductId) prodIds.add(i.defaultProductId)
+        for (const it of [...entryItemRows, ...standaloneItemRows]) if (it.productId) prodIds.add(it.productId)
+
+        const validProdIds = [...prodIds].filter(isUuid)
+        const [prodRows, listingRows] =
+          validProdIds.length > 0
+            ? await Promise.all([
+                db
+                  .select()
+                  .from(products)
+                  .where(
+                    and(
+                      inArray(products.id, validProdIds),
+                      eq(products.status, 'active'),
+                      or(isNull(products.householdId), eq(products.householdId, householdId))!,
+                    ),
+                  ),
+                db.select().from(productStoreListings).where(inArray(productStoreListings.productId, validProdIds)),
+              ])
+            : [[], []]
+
+        const approvedStoreIds = new Set(approvedStores.map((s) => s.id))
+        const approvedChains = new Set(approvedStores.map((s) => s.chainSlug.toLowerCase()))
+
+        const prodById = new Map(prodRows.map((p) => [p.id, p]))
+        const bestPriceByProd = new Map<string, number>()
+        for (const l of listingRows) {
+          const matchesStore =
+            l.storeId === null
+              ? approvedChains.size === 0 || approvedChains.has(l.chainSlug.toLowerCase())
+              : approvedStoreIds.has(l.storeId)
+          if (!matchesStore) continue
+          const p = l.salePriceCents ?? l.priceCents ?? null
+          if (typeof p === 'number' && p > 0) {
+            const cur = bestPriceByProd.get(l.productId)
+            if (cur === undefined || p < cur) bestPriceByProd.set(l.productId, p)
+          }
+        }
+
+        const recipeById = new Map(recipeRows.map((r) => [r.id, r]))
+        const ingsByRecipe = new Map<string, Array<typeof recipeIngredients.$inferSelect>>()
+        for (const ing of ingRows) {
+          const arr = ingsByRecipe.get(ing.recipeId) ?? []
+          arr.push(ing)
+          ingsByRecipe.set(ing.recipeId, arr)
+        }
+        const bindingByIng = new Map(bindingRows.map((b) => [b.recipeIngredientId, b]))
+        const defaultByKey = new Map(defaultRows.map((d) => [d.canonicalKey.trim().toLowerCase(), d]))
+
+        const inputs: MealPlanNeedInput[] = []
+        const entryById = new Map(entries.map((e) => [e.id, e]))
+
+        for (const entry of entries) {
+          if (!entry.recipeId) continue
+          const rec = recipeById.get(entry.recipeId)
+          if (!rec) continue
+          const baseServings = rec.servings > 0 ? rec.servings : 1
+          const effectiveServings = entry.servings && entry.servings > 0 ? entry.servings : baseServings
+          const scale = effectiveServings / baseServings
+          const rIngs = ingsByRecipe.get(rec.id) ?? []
+
+          if (rIngs.length > 0) {
+            for (const ing of rIngs) {
+              const b = bindingByIng.get(ing.id)
+              const ck = ing.canonicalKey?.trim().toLowerCase() || normalizeCanonicalIngredientKey(ing.canonicalName)
+              const def = ck ? defaultByKey.get(ck) : undefined
+              const prodId =
+                b?.productId ??
+                (rec.scope !== 'global' ? ing.defaultProductId : null) ??
+                def?.productId ??
+                null
+              const prod = prodId ? prodById.get(prodId) : undefined
+              const baseQty =
+                typeof b?.overrideQuantity === 'number' && b.overrideQuantity > 0
+                  ? b.overrideQuantity
+                  : typeof ing.quantity === 'number' && ing.quantity > 0
+                    ? ing.quantity
+                    : 1
+              inputs.push({
+                name: ing.canonicalName,
+                canonicalKey: ck,
+                quantity: Math.round(baseQty * scale * 100) / 100,
+                unit: b?.overrideUnit ?? ing.unit ?? null,
+                productCategory: prod?.category ?? null,
+                isStaple: ing.isStaple,
+                isOptional: ing.isOptional,
+                productId: prodId,
+                preferredStoreId: b?.preferredStoreId ?? def?.preferredStoreId ?? null,
+                estimatedPriceCents: prodId ? (bestPriceByProd.get(prodId) ?? null) : null,
+                entryId: entry.id,
+                mealTitle: entry.title,
+                planDate: entry.planDate,
+                mealSlot: entry.mealSlot,
+              })
+            }
+          } else {
+            for (const ingJson of rec.ingredientsJson ?? []) {
+              const parsed = parseTypedIngredientLine(`${ingJson.amount ?? ''} ${ingJson.name}`.trim())
+              inputs.push({
+                name: parsed.canonicalName || ingJson.name,
+                canonicalKey: parsed.canonicalKey,
+                quantity: Math.round((parsed.quantity ?? 1) * scale * 100) / 100,
+                unit: parsed.unit ?? null,
+                isStaple: parsed.isStaple,
+                isOptional: parsed.isOptional,
+                productId: ingJson.productId ?? null,
+                entryId: entry.id,
+                mealTitle: entry.title,
+                planDate: entry.planDate,
+                mealSlot: entry.mealSlot,
+              })
+            }
+          }
+        }
+
+        for (const item of entryItemRows) {
+          const parent = item.mealPlanEntryId ? entryById.get(item.mealPlanEntryId) : undefined
+          if (!parent) continue
+          const prod = item.productId ? prodById.get(item.productId) : undefined
+          inputs.push({
+            name: item.name,
+            canonicalKey: item.canonicalKey,
+            quantity: item.quantity,
+            unit: item.unit,
+            category: item.category,
+            productCategory: prod?.category ?? null,
+            productId: item.productId,
+            estimatedPriceCents: item.productId ? (bestPriceByProd.get(item.productId) ?? null) : null,
+            entryId: parent.id,
+            mealTitle: parent.title,
+            planDate: parent.planDate,
+            mealSlot: parent.mealSlot,
+            customItemId: item.id,
+          })
+        }
+
+        for (const item of standaloneItemRows) {
+          const prod = item.productId ? prodById.get(item.productId) : undefined
+          inputs.push({
+            name: item.name,
+            canonicalKey: item.canonicalKey,
+            quantity: item.quantity,
+            unit: item.unit,
+            category: item.category,
+            productCategory: prod?.category ?? null,
+            productId: item.productId,
+            estimatedPriceCents: item.productId ? (bestPriceByProd.get(item.productId) ?? null) : null,
+            entryId: null,
+            mealTitle: 'Week Extras',
+            planDate: null,
+            mealSlot: null,
+            customItemId: item.id,
+          })
+        }
+
+        const stateByKey = new Map<string, (typeof stateRows)[number]>()
+        for (const row of stateRows) {
+          const existing = stateByKey.get(row.needKey)
+          if (!existing || row.weekStartDate === weekStart) {
+            stateByKey.set(row.needKey, row)
+          }
+        }
+
+        const activeListIds = activeLists.map((l) => l.id)
+        const listItems =
+          activeListIds.length > 0
+            ? await db.select().from(shoppingListItems).where(inArray(shoppingListItems.listId, activeListIds))
+            : []
+
+        const listIdsByNeedKey = new Map<string, Set<string>>()
+        const listIdsByProductId = new Map<string, Set<string>>()
+        const listIdsByCanonicalKey = new Map<string, Set<string>>()
+        for (const it of listItems) {
+          if (it.checked) continue
+          if (
+            it.sourceNeedKey &&
+            (!it.sourceWeekStartDate || it.sourceWeekStartDate === weekStart || it.sourceWeekStartDate === mondayStart)
+          ) {
+            const s = listIdsByNeedKey.get(it.sourceNeedKey) ?? new Set<string>()
+            s.add(it.listId)
+            listIdsByNeedKey.set(it.sourceNeedKey, s)
+          }
+          if (it.productId) {
+            const s = listIdsByProductId.get(it.productId) ?? new Set<string>()
+            s.add(it.listId)
+            listIdsByProductId.set(it.productId, s)
+          }
+          const ck = it.canonicalKey?.trim().toLowerCase() || normalizeCanonicalIngredientKey(it.name)
+          if (ck) {
+            const s = listIdsByCanonicalKey.get(ck) ?? new Set<string>()
+            s.add(it.listId)
+            listIdsByCanonicalKey.set(ck, s)
+          }
+        }
+
+        return { inputs, stateByKey, listIdsByNeedKey, listIdsByProductId, listIdsByCanonicalKey }
+      },
+      computeFromMemory,
+    )
+
+    const aggregated = aggregateMealPlanNeeds(raw.inputs)
+    let neededCount = 0
+    let haveItCount = 0
+    let onListCount = 0
+    let unsentNeededCount = 0
+    let estimatedSum = 0
+    let hasPricedNeed = false
+    const countedPriceKeys = new Set<string>()
+
+    const needs: ComputedMealPlanNeed[] = aggregated.map((need) => {
+      const state = raw.stateByKey.get(need.needKey)
+      const status: MealPlanNeedStatus = state?.status ?? 'needed'
+      const adjustedQuantity = state?.adjustedQuantity ?? null
+      const adjustedUnit = state?.adjustedUnit ?? null
+      const effectiveQuantity = adjustedQuantity ?? need.quantity
+      const effectiveUnit = adjustedUnit ?? need.unit
+
+      const matchedListIds = new Set<string>()
+      for (const id of raw.listIdsByNeedKey.get(need.needKey) ?? []) matchedListIds.add(id)
+      if (need.productId) {
+        for (const id of raw.listIdsByProductId.get(need.productId) ?? []) matchedListIds.add(id)
+      }
+      if (need.canonicalKey) {
+        for (const id of raw.listIdsByCanonicalKey.get(need.canonicalKey.toLowerCase()) ?? []) matchedListIds.add(id)
+      }
+      const shoppingListIds = [...matchedListIds]
+      const onShoppingList = shoppingListIds.length > 0
+
+      if (status === 'needed') {
+        neededCount++
+        if (!onShoppingList) unsentNeededCount++
+        if (typeof need.estimatedPriceCents === 'number' && need.estimatedPriceCents > 0) {
+          const dedupeKey = need.productId ? `product:${need.productId}` : need.needKey
+          if (!countedPriceKeys.has(dedupeKey)) {
+            countedPriceKeys.add(dedupeKey)
+            estimatedSum += need.estimatedPriceCents
+            hasPricedNeed = true
+          }
+        }
+      } else if (status === 'have_it') {
+        haveItCount++
+      }
+      if (onShoppingList) onListCount++
+
+      return {
+        ...need,
+        status,
+        adjustedQuantity,
+        adjustedUnit,
+        effectiveQuantity,
+        effectiveUnit,
+        notes: state?.notes ?? null,
+        onShoppingList,
+        shoppingListIds,
+      }
+    })
+
+    return {
+      needs,
+      summary: {
+        totalCount: needs.length,
+        neededCount,
+        haveItCount,
+        onListCount,
+        unsentNeededCount,
+        estimatedTotalCents: hasPricedNeed ? Math.round(estimatedSum) : null,
+      },
+    }
+  }
+
+  const getMealPlanNeedsTool: RegisteredTool = {
+    name: 'get_meal_plan_needs',
+    description:
+      'Compute the aggregated ingredients and items needed for a meal plan week (Monday–Sunday), including quantities, units, grocery aisles, meal provenance, whether the user marked any as already owned for this plan ("have_it"), and whether items are already on an active grocery list.',
+    parameters: {
+      type: 'object',
+      properties: {
+        weekStart: {
+          type: 'string',
+          description: 'Monday start date YYYY-MM-DD (defaults to current Monday)',
+        },
+        days: {
+          type: 'number',
+          description: 'Number of days in range (default 7, max 14)',
+        },
+        includeHaveIt: {
+          type: 'boolean',
+          description: 'Include items marked as "have_it" for this plan (default true)',
+        },
+        includeStaples: {
+          type: 'boolean',
+          description: 'Include kitchen basics & staples like salt or oil (default true)',
+        },
+      },
+    },
+    async execute(rawArgs, ctx) {
+      const args = z
+        .object({
+          weekStart: z
+            .string()
+            .regex(/^\d{4}-\d{2}-\d{2}$/)
+            .default(() => getCurrentMondayIsoDate(new Date(), ctx.timeZone)),
+          days: z.number().int().min(1).max(14).default(7),
+          includeHaveIt: z.boolean().default(true),
+          includeStaples: z.boolean().default(true),
+        })
+        .parse(rawArgs ?? {})
+
+      const effectiveHouseholdId = ctx.householdId ?? 'default-household'
+      const weekEnd = addDaysIso(args.weekStart, args.days - 1)
+      const { needs, summary } = await computeWeeklyMealPlanNeeds(
+        ctx,
+        effectiveHouseholdId,
+        args.weekStart,
+        weekEnd,
+      )
+
+      const filtered = needs.filter((n) => {
+        if (!args.includeHaveIt && n.status === 'have_it') return false
+        if (!args.includeStaples && n.isStaple) return false
+        return true
+      })
+
+      return {
+        ok: true,
+        weekStart: args.weekStart,
+        weekEnd,
+        needs: filtered,
+        summary,
+        url: '/meals',
+      }
+    },
+  }
+
+  const addToShoppingListTool: RegisteredTool = {
+    name: 'add_to_shopping_list',
+    description:
+      'Add explicit grocery items OR sync remaining needed items from a meal plan week into an active or new grocery list (idempotent for meal-plan needs, with automatic aisle classification).',
+    parameters: {
+      type: 'object',
+      properties: {
+        listId: {
+          type: 'string',
+          description: 'Target shopping list UUID, "__new__" to create a new list, or omitted to use the active list',
+        },
+        listTitle: {
+          type: 'string',
+          description: 'Optional title when creating a new list',
+        },
+        weekStart: {
+          type: 'string',
+          description: 'Monday weekStart YYYY-MM-DD when syncing from the meal plan (defaults to current Monday)',
+        },
+        days: {
+          type: 'number',
+          description: 'Days in meal plan range (default 7, max 14)',
+        },
+        fromMealPlan: {
+          type: 'boolean',
+          description: 'Pull remaining needed items from the meal plan week (defaults true if items[] is omitted)',
+        },
+        needKeys: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional subset of needKeys to sync from the meal plan',
+        },
+        includeStaples: {
+          type: 'boolean',
+          description: 'Include staple basics when syncing from meal plan (default true)',
+        },
+        includeOptional: {
+          type: 'boolean',
+          description: 'Include optional recipe ingredients when syncing from meal plan (default false)',
+        },
+        onlyUnsent: {
+          type: 'boolean',
+          description: 'Skip needs already on an active grocery list (default false)',
+        },
+        items: {
+          type: 'array',
+          description: 'Explicit manual grocery items to add',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string' },
+              quantity: { type: 'number' },
+              unit: { type: 'string' },
+              aisle: { type: 'string' },
+              notes: { type: 'string' },
+              productId: { type: 'string' },
+              assignedStoreId: { type: 'string' },
+            },
+            required: ['name'],
+          },
+        },
+      },
+    },
+    async execute(rawArgs, ctx) {
+      const args = z
+        .object({
+          listId: z.string().trim().min(1).optional(),
+          listTitle: z.string().trim().min(1).max(160).optional(),
+          weekStart: z
+            .string()
+            .regex(/^\d{4}-\d{2}-\d{2}$/)
+            .default(() => getCurrentMondayIsoDate(new Date(), ctx.timeZone)),
+          days: z.number().int().min(1).max(14).default(7),
+          fromMealPlan: z.boolean().optional(),
+          needKeys: z.array(z.string().min(1)).optional(),
+          includeStaples: z.boolean().default(true),
+          includeOptional: z.boolean().default(false),
+          onlyUnsent: z.boolean().default(false),
+          items: z
+            .array(
+              z.object({
+                name: z.string().trim().min(1).max(200),
+                quantity: z.number().positive().max(1000).default(1),
+                unit: z.string().trim().max(40).nullable().optional(),
+                aisle: z.string().trim().max(80).nullable().optional(),
+                notes: z.string().trim().max(400).nullable().optional(),
+                productId: z.string().nullable().optional(),
+                assignedStoreId: z.string().nullable().optional(),
+              }),
+            )
+            .max(100)
+            .optional(),
+        })
+        .parse(rawArgs ?? {})
+
+      const effectiveHouseholdId = ctx.householdId ?? 'default-household'
+      const explicitItems = args.items ?? []
+      const shouldSyncMealPlan = args.fromMealPlan ?? explicitItems.length === 0
+      const weekEnd = addDaysIso(args.weekStart, args.days - 1)
+
+      let needsToSync: ComputedMealPlanNeed[] = []
+      if (shouldSyncMealPlan) {
+        const { needs } = await computeWeeklyMealPlanNeeds(ctx, effectiveHouseholdId, args.weekStart, weekEnd)
+        const keyFilter = args.needKeys?.length ? new Set(args.needKeys) : null
+        needsToSync = needs.filter((n) => {
+          if (n.status !== 'needed') return false
+          if (keyFilter && !keyFilter.has(n.needKey)) return false
+          if (!args.includeStaples && n.isStaple) return false
+          if (!args.includeOptional && n.isOptional) return false
+          if (args.onlyUnsent && n.onShoppingList) return false
+          return true
+        })
+      }
+
+      if (explicitItems.length === 0 && needsToSync.length === 0) {
+        return {
+          ok: true,
+          listId: null,
+          listTitle: args.listTitle ?? `Groceries · Week of ${args.weekStart}`,
+          addedCount: 0,
+          updatedCount: 0,
+          items: [],
+          note: 'No needed items to add to the grocery list.',
+          url: '/groceries',
+        }
+      }
+
+      const normalizePurchaseQty = (need: ComputedMealPlanNeed) => {
+        const mealNames = [...new Set(need.sources.map((s) => s.mealTitle).filter(Boolean))]
+        const forNote = mealNames.length > 0 ? `For: ${mealNames.slice(0, 4).join(', ')}` : ''
+        const isCooking = isCookingMeasurementUnit(need.effectiveUnit, need.effectiveQuantity)
+        if (isCooking) {
+          const needStr = `Need: ${need.effectiveQuantity}${need.effectiveUnit ? ` ${need.effectiveUnit}` : ''}`
+          const notes = [needStr, forNote, need.notes].filter(Boolean).join(' · ') || null
+          return {
+            quantity: 1,
+            unit: 'item',
+            estimatedPriceCents: null as number | null,
+            notes,
+          }
+        }
+        const notes = [forNote, need.notes].filter(Boolean).join(' · ') || null
+        const canPrice = !need.effectiveUnit || need.effectiveUnit === 'each' || need.effectiveUnit === 'item'
+        return {
+          quantity: need.effectiveQuantity,
+          unit: need.effectiveUnit ?? 'each',
+          estimatedPriceCents: canPrice ? need.estimatedPriceCents : null,
+          notes,
+        }
+      }
+
+      const memExec = () => {
+        const memStore = getAppWideMemoryStore(ctx.dbRuntime.memory)
+        let targetList: StoredShoppingListRecord | undefined
+        if (args.listId && args.listId !== '__new__') {
+          const existing = memStore.shoppingLists.get(args.listId)
+          if (existing && existing.householdId === effectiveHouseholdId) {
+            targetList = existing
+          }
+        } else if (args.listId !== '__new__') {
+          const hhLists = [...memStore.shoppingLists.values()]
+            .filter((l) => l.householdId === effectiveHouseholdId && l.status !== 'completed')
+            .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+          targetList = hhLists.find((l) => l.weekStartDate === args.weekStart) ?? hhLists[0]
+        }
+
+        if (!targetList) {
+          targetList = {
+            id: randomUUID(),
+            householdId: effectiveHouseholdId,
+            title: args.listTitle ?? `Groceries · Week of ${args.weekStart}`,
+            status: 'active',
+            weekStartDate: args.weekStart,
+            createdAt: new Date(),
+          }
+          memStore.shoppingLists.set(targetList.id, targetList)
+        }
+
+        const existingItems = [...(memStore.shoppingListItems.get(targetList.id) ?? [])]
+        let addedCount = 0
+        let updatedCount = 0
+        const touchedItems: StoredShoppingListItemRecord[] = []
+
+        for (const item of explicitItems) {
+          const created: StoredShoppingListItemRecord = {
+            id: randomUUID(),
+            listId: targetList.id,
+            productId: item.productId ?? null,
+            assignedStoreId: item.assignedStoreId ?? null,
+            sourceRecipeId: null,
+            sourceNeedKey: null,
+            sourceWeekStartDate: null,
+            canonicalKey: normalizeCanonicalIngredientKey(item.name) || item.name.trim().toLowerCase(),
+            name: item.name.trim(),
+            quantity: item.quantity,
+            unit: item.unit ?? 'each',
+            aisle: item.aisle?.trim() || classifyGroceryAisle(item.name),
+            estimatedPriceCents: null,
+            checked: false,
+            notes: item.notes ?? null,
+          }
+          existingItems.push(created)
+          touchedItems.push(created)
+          addedCount++
+        }
+
+        for (const need of needsToSync) {
+          const purchase = normalizePurchaseQty(need)
+          const matchIdx = existingItems.findIndex(
+            (it) =>
+              !it.checked &&
+              it.sourceWeekStartDate === args.weekStart &&
+              it.sourceNeedKey === need.needKey,
+          )
+          if (matchIdx !== -1) {
+            const updated: StoredShoppingListItemRecord = {
+              ...existingItems[matchIdx]!,
+              name: need.name,
+              quantity: purchase.quantity,
+              unit: purchase.unit,
+              aisle: need.aisle,
+              productId: need.productId,
+              assignedStoreId: need.preferredStoreId,
+              estimatedPriceCents: purchase.estimatedPriceCents,
+              notes: purchase.notes,
+            }
+            existingItems[matchIdx] = updated
+            touchedItems.push(updated)
+            updatedCount++
+          } else {
+            const created: StoredShoppingListItemRecord = {
+              id: randomUUID(),
+              listId: targetList.id,
+              productId: need.productId,
+              assignedStoreId: need.preferredStoreId,
+              sourceRecipeId: null,
+              sourceNeedKey: need.needKey,
+              sourceWeekStartDate: args.weekStart,
+              canonicalKey: need.canonicalKey,
+              name: need.name,
+              quantity: purchase.quantity,
+              unit: purchase.unit,
+              aisle: need.aisle,
+              estimatedPriceCents: purchase.estimatedPriceCents,
+              checked: false,
+              notes: purchase.notes,
+            }
+            existingItems.push(created)
+            touchedItems.push(created)
+            addedCount++
+          }
+        }
+
+        memStore.shoppingListItems.set(targetList.id, existingItems)
+        return {
+          ok: true,
+          listId: targetList.id,
+          listTitle: targetList.title,
+          addedCount,
+          updatedCount,
+          items: touchedItems,
+          url: '/groceries',
+        }
+      }
+
+      return await ctx.dbRuntime.runSafe(
+        async (db) => {
+          if (!isUuid(effectiveHouseholdId)) return memExec()
+
+          let targetList: typeof shoppingLists.$inferSelect | undefined
+          if (args.listId && args.listId !== '__new__' && isUuid(args.listId)) {
+            const [found] = await db
+              .select()
+              .from(shoppingLists)
+              .where(and(eq(shoppingLists.id, args.listId), eq(shoppingLists.householdId, effectiveHouseholdId)))
+              .limit(1)
+            if (!found) {
+              return { ok: false, error: `Shopping list ${args.listId} not found.` }
+            }
+            targetList = found
+          } else if (args.listId !== '__new__') {
+            const activeLists = await db
+              .select()
+              .from(shoppingLists)
+              .where(and(eq(shoppingLists.householdId, effectiveHouseholdId), ne(shoppingLists.status, 'completed')))
+              .orderBy(desc(shoppingLists.createdAt))
+            targetList = activeLists.find((l) => l.weekStartDate === args.weekStart) ?? activeLists[0]
+          }
+
+          if (!targetList) {
+            const [created] = await db
+              .insert(shoppingLists)
+              .values({
+                householdId: effectiveHouseholdId,
+                title: args.listTitle ?? `Groceries · Week of ${args.weekStart}`,
+                status: 'active',
+                weekStartDate: args.weekStart,
+              })
+              .returning()
+            if (!created) throw new Error('Failed to create shopping list')
+            targetList = created
+          }
+
+          const existingRows = await db
+            .select()
+            .from(shoppingListItems)
+            .where(eq(shoppingListItems.listId, targetList.id))
+
+          let addedCount = 0
+          let updatedCount = 0
+          const touchedItems: Array<typeof shoppingListItems.$inferSelect> = []
+
+          for (const item of explicitItems) {
+            const [created] = await db
+              .insert(shoppingListItems)
+              .values({
+                listId: targetList.id,
+                productId: isUuid(item.productId) ? item.productId : null,
+                assignedStoreId: isUuid(item.assignedStoreId) ? item.assignedStoreId : null,
+                canonicalKey: normalizeCanonicalIngredientKey(item.name) || item.name.trim().toLowerCase(),
+                name: item.name.trim(),
+                quantity: item.quantity,
+                unit: item.unit ?? 'each',
+                aisle: item.aisle?.trim() || classifyGroceryAisle(item.name),
+                checked: false,
+                notes: item.notes ?? null,
+              })
+              .returning()
+            if (created) {
+              touchedItems.push(created)
+              addedCount++
+            }
+          }
+
+          for (const need of needsToSync) {
+            const purchase = normalizePurchaseQty(need)
+            const existing = existingRows.find(
+              (r) =>
+                !r.checked &&
+                r.sourceWeekStartDate === args.weekStart &&
+                r.sourceNeedKey === need.needKey,
+            )
+            if (existing) {
+              const [updated] = await db
+                .update(shoppingListItems)
+                .set({
+                  name: need.name,
+                  quantity: purchase.quantity,
+                  unit: purchase.unit,
+                  aisle: need.aisle,
+                  productId: isUuid(need.productId) ? need.productId : null,
+                  assignedStoreId: isUuid(need.preferredStoreId) ? need.preferredStoreId : null,
+                  estimatedPriceCents: purchase.estimatedPriceCents,
+                  notes: purchase.notes,
+                })
+                .where(eq(shoppingListItems.id, existing.id))
+                .returning()
+              if (updated) {
+                touchedItems.push(updated)
+                updatedCount++
+              }
+            } else {
+              const [created] = await db
+                .insert(shoppingListItems)
+                .values({
+                  listId: targetList.id,
+                  productId: isUuid(need.productId) ? need.productId : null,
+                  assignedStoreId: isUuid(need.preferredStoreId) ? need.preferredStoreId : null,
+                  sourceNeedKey: need.needKey,
+                  sourceWeekStartDate: args.weekStart,
+                  canonicalKey: need.canonicalKey,
+                  name: need.name,
+                  quantity: purchase.quantity,
+                  unit: purchase.unit,
+                  aisle: need.aisle,
+                  estimatedPriceCents: purchase.estimatedPriceCents,
+                  checked: false,
+                  notes: purchase.notes,
+                })
+                .returning()
+              if (created) {
+                touchedItems.push(created)
+                addedCount++
+              }
+            }
+          }
+
+          return {
+            ok: true,
+            listId: targetList.id,
+            listTitle: targetList.title,
+            addedCount,
+            updatedCount,
+            items: touchedItems,
+            url: '/groceries',
+          }
+        },
+        memExec,
+      )
     },
   }
 
@@ -953,7 +2062,7 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
         },
         linkedHref: {
           type: 'string',
-          description: 'Optional internal Nomkin app route starting with "/" (e.g. "/meals", "/stores", "/log?date=...")',
+          description: 'Optional internal Nomkin app route starting with "/" (e.g. "/meals", "/groceries", "/stores", "/log?date=...")',
         },
       },
       required: ['body'],
@@ -1392,7 +2501,9 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
     get_household_overview: getHouseholdOverviewTool,
     update_member_targets: updateMemberTargetsTool,
     get_meal_plan: getMealPlanTool,
+    get_meal_plan_needs: getMealPlanNeedsTool,
     get_shopping_lists: getShoppingListsTool,
+    add_to_shopping_list: addToShoppingListTool,
     archive_product_card: archiveProductCardTool,
     send_family_message: sendFamilyMessageTool,
     get_family_messages: getFamilyMessagesTool,

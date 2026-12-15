@@ -234,7 +234,7 @@
           <strong class="text-fg">Markdown Wiki notes</strong>.
         </p>
         <p class="text-muted leading-relaxed">
-          <strong class="text-fg">Always stays private to your household:</strong> Local store bindings, store prices, pantry stock levels, food logs, and
+          <strong class="text-fg">Always stays private to your household:</strong> Local store bindings, store prices, food logs, and
           <strong class="text-fg">Family Member Tweaks</strong>.
         </p>
       </div>

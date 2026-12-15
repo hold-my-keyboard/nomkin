@@ -629,21 +629,6 @@ describe('Pipeline 4 — Local Store Auto-Matcher', () => {
       },
     ])
 
-    // Pantry has Duke's Mayo in stock (100%)
-    env.dbRuntime.memory.pantryItems.push({
-      id: '99999999-9999-4999-8999-999999999992',
-      householdId: HH_A,
-      productId: PROD_MAYO,
-      canonicalKey: 'mayonnaise',
-      name: "Duke's Light Mayonnaise",
-      location: 'fridge',
-      stockRole: 'flavor_multiplier',
-      quantityText: '1 jar',
-      percentRemaining: 80,
-      expiresAt: null,
-      autoRestock: false,
-    })
-
     let researchCalls = 0
     const matcher = createLocalStoreMatcher({
       dbRuntime: env.dbRuntime,
@@ -727,7 +712,7 @@ describe('Pipeline 4 — Local Store Auto-Matcher', () => {
     expect(tunaItem?.status).toBe('locked')
     expect(tunaItem?.lockedByUser).toBe(true)
     expect(mayoItem?.status).toBe('matched')
-    expect(mayoItem?.bindingSource).toBe('pantry_auto')
+    expect(mayoItem?.bindingSource).toBe('catalog_auto')
     expect(eggItem?.status).toBe('matched')
     expect(eggItem?.productId).toBe(PROD_EGGS)
     expect(eggItem?.productId).not.toBe(PROD_QUARANTINED) // quarantined product NEVER bound!
@@ -736,8 +721,7 @@ describe('Pipeline 4 — Local Store Auto-Matcher', () => {
     // Honest amortized cost: Tuna ($1.28) + 1 tbsp Mayo ($4.50 * 15/450 = $0.15) + 2 eggs ($3.60 * 2/12 = $0.60) = 203 cents
     expect(resA.economics.estimatedLocalCostPerServingCents).toBe(203)
     expect(resA.economics.costCoverage.isPartial).toBe(false)
-    expect(resA.economics.pantryCoverage.inPantryCount).toBe(1) // mayo in pantry
-    expect(resA.missingShoppingItems.length).toBe(2) // tuna + eggs routed to Walmart
+    expect(resA.missingShoppingItems.length).toBe(3) // tuna + mayo + eggs routed to Walmart
     expect(resA.missingShoppingItems[0]?.storeId).toBe(STORE_WALMART)
   })
 
@@ -826,7 +810,7 @@ describe('Cookbook Agent Tools, Runner Parallelism & Markdown Docs', () => {
 
     const calls = [
       { id: '1', name: 'search_catalog' },
-      { id: '2', name: 'pantry_lookup' },
+      { id: '2', name: 'get_meal_plan_needs' },
       { id: '3', name: 'recipe_search' },
       { id: '4', name: 'save_product_card' },
       { id: '5', name: 'browser_session' },
@@ -858,7 +842,7 @@ describe('Cookbook Agent Tools, Runner Parallelism & Markdown Docs', () => {
     faux.setResponses([
       fauxAssistantMessage(
         [
-          fauxToolCall('pantry_lookup', {}, { id: 'call-a' }),
+          fauxToolCall('get_meal_plan_needs', {}, { id: 'call-a' }),
           fauxToolCall('recipe_search', { query: 'tuna' }, { id: 'call-b' }),
           fauxToolCall('medical_rag', { query: 'protein' }, { id: 'call-c' }),
         ],
@@ -871,8 +855,8 @@ describe('Cookbook Agent Tools, Runner Parallelism & Markdown Docs', () => {
     const turn = await env.runner.runTurn({
       agentId: 'kitchen-chat',
       scope: 'site',
-      message: 'Check pantry, recipes, and protein science.',
-      allowedTools: ['pantry_lookup', 'recipe_search', 'medical_rag'],
+      message: 'Check meal plan needs, recipes, and protein science.',
+      allowedTools: ['get_meal_plan_needs', 'recipe_search', 'medical_rag'],
     })
 
     expect(turn.ok).toBe(true)

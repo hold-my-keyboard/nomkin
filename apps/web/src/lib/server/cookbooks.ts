@@ -313,7 +313,7 @@ export async function ensureDefaultGlobalCookbook(db: MealPlanDb): Promise<Cookb
   if (existing) return existing
 
   const wikiMarkdown =
-    '# Global Official Cookbook\n\nCanonical recipes stay brand-free so every household can bind them to their own local stores and pantry.'
+    '# Global Official Cookbook\n\nCanonical recipes stay brand-free so every household can bind them to their own local stores and favorite products.'
   const [inserted] = await db
     .insert(cookbooks)
     .values({
@@ -906,7 +906,7 @@ export interface SanitizedSharedPayload {
  * - `householdId`, `sourceHouseholdId`, `targetHouseholdId`
  * - `createdByUserId`, `updatedByUserId`, `ownerUserId`, `ownerMemberId`
  * - `sourceFoodLogId`, `forkedViaShareId`, `memberTweaksJson`
- * - `defaultProductId`, `ingredientsJson[].productId`, `bindings`, `pantryItems`, or emails.
+ * - `defaultProductId`, `ingredientsJson[].productId`, `bindings`, or emails.
  */
 export function sanitizeSharedCookbookPayload(input: {
   token: string

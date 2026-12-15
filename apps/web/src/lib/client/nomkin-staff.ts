@@ -171,6 +171,7 @@ export function staffForToolName(toolName: string | null | undefined): NomkinSta
   }
   if (
     name === 'match_recipe_to_stores' ||
+    name === 'add_to_shopping_list' ||
     name.includes('store') ||
     name.includes('deal') ||
     name.includes('shopping') ||
@@ -200,7 +201,6 @@ export function staffForToolName(toolName: string | null | undefined): NomkinSta
     name.includes('get_meal_plan') ||
     name.includes('save_meal_plan') ||
     name.includes('meal_plan') ||
-    name.includes('pantry') ||
     name.includes('decompose_meal') ||
     name.includes('save_meal_items')
   ) {
@@ -256,10 +256,16 @@ export function routeIdleTips(pathname: string): readonly string[] {
       'Drag me around the page or chat with me anytime!',
     ]
   }
+  if (pathname.startsWith('/groceries')) {
+    return [
+      'Pull needed ingredients straight from your weekly meal plan with one tap!',
+      'Group items by aisle for fast supermarket runs, or switch to Store view.',
+    ]
+  }
   if (pathname.startsWith('/meals')) {
     return [
-      'Quill can hunt new recipes or import any recipe URL straight into your cookbook!',
-      'Click any recipe to edit ingredients or match them to your local stores.',
+      'Schedule recipes or quick meals and track everything needed for the week!',
+      'Mark anything you already have for this week as "Have it" before building your grocery list.',
     ]
   }
   if (pathname.startsWith('/catalog')) {
@@ -309,13 +315,16 @@ export function friendlyToolSpeech(toolName: string | null | undefined, detail?:
   if (name === 'get_meal_plan') {
     return 'Checking this week’s meal plan…'
   }
+  if (name === 'get_meal_plan_needs') {
+    return 'Checking what ingredients are needed this week…'
+  }
   if (name === 'save_meal_plan') {
     return 'Adding meals to your weekly plan…'
   }
   if (name === 'get_shopping_lists') {
     return 'Checking your grocery lists…'
   }
-  if (name === 'add_shopping_list_item' || name === 'manage_shopping_list') {
+  if (name === 'add_to_shopping_list' || name === 'add_shopping_list_item' || name === 'manage_shopping_list') {
     return 'Updating your grocery list…'
   }
   if (name === 'get_store_deals') {
@@ -347,9 +356,6 @@ export function friendlyToolSpeech(toolName: string | null | undefined, detail?:
   }
   if (name === 'medical_rag') {
     return 'Checking evidence-based nutrition science…'
-  }
-  if (name === 'pantry_lookup') {
-    return 'Checking your saved kitchen staples…'
   }
   if (name === 'recipe_search' || name === 'get_recipe_wiki' || name === 'list_cookbooks' || name === 'search_dish_families') {
     return 'Flipping through your cookbooks…'

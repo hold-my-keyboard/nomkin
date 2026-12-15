@@ -12,7 +12,6 @@
     DollarSign,
     Loader2,
     Lock,
-    Package,
     RefreshCw,
     ShoppingBag,
     Sparkles,
@@ -26,7 +25,6 @@
 
   type BindingSource =
     | 'user_selected'
-    | 'pantry_auto'
     | 'prior_binding'
     | 'catalog_auto'
     | 'ai_researched'
@@ -63,7 +61,6 @@
     priceCents: number | null
     confidence: number | null
     lockedByUser: boolean
-    inPantry: boolean
   }
 
   interface RecipeEconomics {
@@ -76,11 +73,6 @@
       isPartial: boolean
     }
     outOfPocketToShopCents: number | null
-    pantryCoverage: {
-      inPantryCount: number
-      totalNonStapleCount: number
-      missingKeys: string[]
-    }
     perServingMacros?: {
       calories: number
       proteinG: number
@@ -112,7 +104,7 @@
       id: 'local_match',
       step: 1,
       stage: 'local_match',
-      label: 'Matching against Pantry, staples & local store catalog',
+      label: 'Matching against staples & local store catalog',
       status: 'pending',
     },
     {
@@ -126,7 +118,7 @@
       id: 'rollup',
       step: 3,
       stage: 'rollup',
-      label: 'Computing honest amortized cost & pantry coverage',
+      label: 'Computing honest amortized cost & store coverage',
       status: 'pending',
     },
   ]
@@ -150,7 +142,6 @@
   const activeStep = $derived(steps.find((s) => s.status === 'running') ?? null)
   const matchedCount = $derived(items.filter((i) => i.status === 'matched' || i.status === 'locked').length)
   const unmatchedCount = $derived(items.filter((i) => i.status === 'unmatched').length)
-  const pantryHitCount = $derived(items.filter((i) => i.inPantry && i.status !== 'skipped_staple').length)
 
   function formatRelSec(at: number): string {
     if (!startedAt) return '0.0s'
@@ -236,8 +227,6 @@
       return { label: 'Locked Selection', tone: 'primary' }
     }
     switch (item.bindingSource) {
-      case 'pantry_auto':
-        return { label: 'Pantry', tone: 'success' }
       case 'prior_binding':
       case 'user_selected':
         return { label: 'Household Staple', tone: 'primary' }
@@ -472,7 +461,7 @@
   {open}
   size="xl"
   title={recipeTitle ? `Match Local Store Products — ${recipeTitle}` : 'Match Local Store Products'}
-  description="Binds each recipe ingredient to your Pantry, Household Staples, and approved local grocery stores for accurate macros and honest amortized pricing."
+  description="Binds each recipe ingredient to Household Staples and approved local grocery stores for accurate macros and honest amortized pricing."
   onclose={handleClose}
 >
   <div class="space-y-4">
@@ -617,9 +606,9 @@
       </div>
     {/if}
 
-    <!-- Honest Amortized Economics & Pantry Coverage Strip -->
+    <!-- Honest Amortized Economics & Store Coverage Strip -->
     {#if economics}
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
         <div class="rounded-xl border border-border bg-surface-raised p-3 space-y-1">
           <p class="text-[11px] text-muted flex items-center gap-1">
             <DollarSign class="h-3.5 w-3.5 text-primary" /> Honest Amortized Cost / Serving
@@ -639,22 +628,7 @@
 
         <div class="rounded-xl border border-border bg-surface-raised p-3 space-y-1">
           <p class="text-[11px] text-muted flex items-center gap-1">
-            <Package class="h-3.5 w-3.5 text-success" /> Pantry Coverage
-          </p>
-          <p class="text-base font-bold text-fg tabular-nums">
-            {economics.pantryCoverage.inPantryCount} / {economics.pantryCoverage.totalNonStapleCount}
-            <span class="text-xs font-normal text-muted">in Pantry</span>
-          </p>
-          <p class="text-[10px] text-muted">
-            {economics.pantryCoverage.missingKeys.length === 0
-              ? 'Everything non-staple is on hand!'
-              : `${economics.pantryCoverage.missingKeys.length} item${economics.pantryCoverage.missingKeys.length === 1 ? '' : 's'} needed to shop`}
-          </p>
-        </div>
-
-        <div class="rounded-xl border border-border bg-surface-raised p-3 space-y-1">
-          <p class="text-[11px] text-muted flex items-center gap-1">
-            <ShoppingBag class="h-3.5 w-3.5 text-primary" /> Out-of-Pocket to Shop
+            <ShoppingBag class="h-3.5 w-3.5 text-primary" /> Estimated Shopping Basket
           </p>
           <p class="text-base font-bold text-fg tabular-nums">
             {safeFormatCents(economics.outOfPocketToShopCents)}
@@ -663,7 +637,7 @@
             {#if approvedStoresCount !== null}
               Across {approvedStoresCount} approved local store{approvedStoresCount === 1 ? '' : 's'}
             {:else}
-              Excludes items already in your Pantry
+              Non-staple ingredients at local store prices
             {/if}
           </p>
         </div>
@@ -677,15 +651,12 @@
           <Store class="h-3.5 w-3.5 text-primary" />
           Ingredient Bindings ({items.length})
         </span>
-        {#if pantryHitCount > 0}
-          <Badge tone="success"><Package class="h-3 w-3" /> {pantryHitCount} In Pantry</Badge>
-        {/if}
       </div>
 
       {#if items.length === 0 && running}
         <div class="rounded-xl border border-border bg-surface-raised py-10 text-center space-y-2 text-xs text-muted">
           <Store class="h-7 w-7 mx-auto text-primary animate-pulse" />
-          <p class="font-medium text-fg">Scanning Pantry, staples, and approved store catalog...</p>
+          <p class="font-medium text-fg">Scanning staples and approved store catalog...</p>
         </div>
       {:else if items.length === 0}
         <div class="rounded-xl border border-border bg-surface-raised py-8 text-center text-xs text-muted">
@@ -713,14 +684,9 @@
                       <Sparkles class="h-3 w-3" />
                     {:else if item.lockedByUser || item.status === 'locked'}
                       <Lock class="h-3 w-3" />
-                    {:else if item.bindingSource === 'pantry_auto'}
-                      <Package class="h-3 w-3" />
                     {/if}
                     {badge.label}
                   </Badge>
-                  {#if item.inPantry && item.bindingSource !== 'pantry_auto' && item.status !== 'skipped_staple'}
-                    <Badge tone="success">In Pantry</Badge>
-                  {/if}
                 </div>
 
                 {#if item.productName}

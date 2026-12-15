@@ -673,7 +673,7 @@ export async function ensureGlobalMasterCookbookTx(tx: DbOrTx): Promise<string> 
   if (existing) return existing.id
 
   const wikiMarkdown =
-    '# Global Official Cookbook\n\nCanonical recipes stay brand-free so every household can bind them to their own local stores and pantry.'
+    '# Global Official Cookbook\n\nCanonical recipes stay brand-free so every household can bind them to their own local stores and favorite products.'
 
   const inserted = await tx
     .insert(cookbooks)

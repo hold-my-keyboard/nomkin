@@ -1,34 +1,42 @@
 import type { RequestHandler } from './$types'
-import { cookbookRecipes, cookbookShares, mealPlanEntries, recipes } from '@meal-plan/db'
-import { and, asc, eq, gt, gte, inArray, isNull, lte, or } from 'drizzle-orm'
+import { mealPlanEntries, mealPlanItems, recipes } from '@meal-plan/db'
+import { classifyGroceryAisle, normalizeCanonicalIngredientKey } from '@meal-plan/domain'
+import { and, asc, eq, gte, inArray, lte } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireHousehold } from '$lib/server/auth'
-import { assertAdultOrAdmin, assertRecipeReadable } from '$lib/server/auth-guards'
+import {
+  assertActiveProduct,
+  assertAdultOrAdmin,
+  assertRecipeReadable,
+} from '$lib/server/auth-guards'
 import { getDb } from '$lib/server/db'
 import { ApiError, apiOk, handleApiError, parseJsonBody } from '$lib/server/http'
+import {
+  ISO_DATE_RE,
+  addDaysIso,
+  getCurrentMondayIso,
+  loadAccessibleRecipesByIds,
+  toUtcMondayIso,
+} from '$lib/server/meal-plan-needs'
 
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
-
-function getCurrentMondayIso(): string {
-  const now = new Date()
-  const day = now.getUTCDay()
-  const diff = day === 0 ? -6 : 1 - day
-  const monday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + diff))
-  return monday.toISOString().slice(0, 10)
-}
-
-function addDays(isoDate: string, days: number): string {
-  const [y, m, d] = isoDate.split('-').map(Number) as [number, number, number]
-  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10)
-}
+const InlineMealPlanItemSchema = z.object({
+  name: z.string().trim().min(1, 'Item name is required').max(200),
+  quantity: z.number().positive().max(10_000).default(1),
+  unit: z.string().trim().max(40).nullable().optional(),
+  category: z.string().trim().max(100).nullable().optional(),
+  productId: z.string().uuid().nullable().optional(),
+  notes: z.string().max(500).nullable().optional(),
+})
 
 const CreateMealPlanEntrySchema = z.object({
   planDate: z.string().regex(ISO_DATE_RE, 'planDate must be YYYY-MM-DD'),
   mealSlot: z.enum(['breakfast', 'lunch', 'dinner', 'snack']),
   recipeId: z.string().uuid().nullable().optional(),
   title: z.string().trim().min(1, 'Meal title is required').max(250),
+  servings: z.number().positive().max(200).nullable().optional(),
   memberPortionsJson: z.record(z.string(), z.number().min(0).max(20)).default({}),
   notes: z.string().max(2000).nullable().optional(),
+  items: z.array(InlineMealPlanItemSchema).max(60).optional(),
 })
 
 export const GET: RequestHandler = async ({ locals, url }) => {
@@ -39,8 +47,10 @@ export const GET: RequestHandler = async ({ locals, url }) => {
       throw new ApiError(400, 'weekStart must be formatted as YYYY-MM-DD')
     }
     const endDateParam = url.searchParams.get('endDate')?.trim()
-    const weekEnd =
-      endDateParam && ISO_DATE_RE.test(endDateParam) ? endDateParam : addDays(weekStart, 6)
+    if (endDateParam && !ISO_DATE_RE.test(endDateParam)) {
+      throw new ApiError(400, 'endDate must be formatted as YYYY-MM-DD')
+    }
+    const weekEnd = endDateParam || addDaysIso(weekStart, 6)
 
     const db = getDb()
     const entries = await db
@@ -55,72 +65,37 @@ export const GET: RequestHandler = async ({ locals, url }) => {
       )
       .orderBy(asc(mealPlanEntries.planDate), asc(mealPlanEntries.createdAt))
 
+    const entryIds = entries.map((e) => e.id)
     const recipeIds = [...new Set(entries.map((e) => e.recipeId).filter((id): id is string => Boolean(id)))]
-    const recipeMap = new Map<string, typeof recipes.$inferSelect>()
-    if (recipeIds.length > 0) {
-      // Strictly tenant-filter linked recipes (Global, own household, or active household share)
-      const now = new Date()
-      const activeTimeCond = or(isNull(cookbookShares.expiresAt), gt(cookbookShares.expiresAt, now))!
 
-      const [directAccessible, directShared, cookbookShared] = await Promise.all([
-        db
-          .select()
-          .from(recipes)
-          .where(
-            and(
-              inArray(recipes.id, recipeIds),
-              isNull(recipes.archivedAt),
-              or(eq(recipes.scope, 'global'), eq(recipes.householdId, householdId))!,
-            ),
-          ),
-        db
-          .select({ recipeId: cookbookShares.recipeId })
-          .from(cookbookShares)
-          .where(
-            and(
-              eq(cookbookShares.shareKind, 'household'),
-              eq(cookbookShares.targetHouseholdId, householdId),
-              inArray(cookbookShares.recipeId, recipeIds),
-              isNull(cookbookShares.revokedAt),
-              activeTimeCond,
-            ),
-          ),
-        db
-          .select({ recipeId: cookbookRecipes.recipeId })
-          .from(cookbookShares)
-          .innerJoin(cookbookRecipes, eq(cookbookRecipes.cookbookId, cookbookShares.cookbookId))
-          .where(
-            and(
-              eq(cookbookShares.shareKind, 'household'),
-              eq(cookbookShares.targetHouseholdId, householdId),
-              inArray(cookbookRecipes.recipeId, recipeIds),
-              isNull(cookbookShares.revokedAt),
-              activeTimeCond,
-            ),
-          ),
-      ])
+    const [recipeMap, entryItems] = await Promise.all([
+      loadAccessibleRecipesByIds(db, householdId, recipeIds),
+      entryIds.length > 0
+        ? db
+            .select()
+            .from(mealPlanItems)
+            .where(
+              and(
+                eq(mealPlanItems.householdId, householdId),
+                inArray(mealPlanItems.mealPlanEntryId, entryIds),
+              ),
+            )
+            .orderBy(asc(mealPlanItems.createdAt))
+        : Promise.resolve([]),
+    ])
 
-      for (const r of directAccessible) recipeMap.set(r.id, r)
-
-      const sharedOnlyIds = [
-        ...new Set([
-          ...directShared.map((s) => s.recipeId).filter((id): id is string => Boolean(id)),
-          ...cookbookShared.map((s) => s.recipeId),
-        ]),
-      ].filter((id) => !recipeMap.has(id))
-
-      if (sharedOnlyIds.length > 0) {
-        const sharedRows = await db
-          .select()
-          .from(recipes)
-          .where(and(inArray(recipes.id, sharedOnlyIds), isNull(recipes.archivedAt)))
-        for (const r of sharedRows) recipeMap.set(r.id, r)
-      }
+    const itemsByEntryId = new Map<string, Array<typeof mealPlanItems.$inferSelect>>()
+    for (const item of entryItems) {
+      if (!item.mealPlanEntryId) continue
+      const arr = itemsByEntryId.get(item.mealPlanEntryId) ?? []
+      arr.push(item)
+      itemsByEntryId.set(item.mealPlanEntryId, arr)
     }
 
     const enriched = entries.map((e) => ({
       ...e,
       recipe: e.recipeId ? (recipeMap.get(e.recipeId) ?? null) : null,
+      items: itemsByEntryId.get(e.id) ?? [],
     }))
 
     return apiOk({
@@ -139,25 +114,80 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     const body = await parseJsonBody(request, CreateMealPlanEntrySchema)
     const db = getDb()
 
-    // Plug cross-household IDOR: verify recipe is readable by caller's household before linking
+    let linkedRecipe: typeof recipes.$inferSelect | null = null
     if (body.recipeId) {
-      await assertRecipeReadable(db, body.recipeId, householdId)
+      linkedRecipe = await assertRecipeReadable(db, body.recipeId, householdId)
     }
 
-    const [created] = await db
-      .insert(mealPlanEntries)
-      .values({
-        householdId,
-        planDate: body.planDate,
-        mealSlot: body.mealSlot,
-        recipeId: body.recipeId ?? null,
-        title: body.title,
-        memberPortionsJson: body.memberPortionsJson,
-        notes: body.notes ?? null,
-      })
-      .returning()
+    const productCategoryById = new Map<string, string | null>()
+    const inlineItems = body.items ?? []
+    for (const item of inlineItems) {
+      if (item.productId && !productCategoryById.has(item.productId)) {
+        const prod = await assertActiveProduct(db, item.productId, householdId)
+        productCategoryById.set(prod.id, prod.category ?? null)
+      }
+    }
 
-    return apiOk({ entry: created }, 201)
+    const weekStartDate = toUtcMondayIso(body.planDate)
+
+    const outcome = await db.transaction(async (tx) => {
+      const [created] = await tx
+        .insert(mealPlanEntries)
+        .values({
+          householdId,
+          planDate: body.planDate,
+          mealSlot: body.mealSlot,
+          recipeId: body.recipeId ?? null,
+          title: body.title,
+          servings: body.servings ?? null,
+          memberPortionsJson: body.memberPortionsJson,
+          notes: body.notes ?? null,
+        })
+        .returning()
+
+      if (!created) throw new ApiError(500, 'Failed to create meal plan entry')
+
+      let insertedItems: Array<typeof mealPlanItems.$inferSelect> = []
+      if (inlineItems.length > 0) {
+        insertedItems = await tx
+          .insert(mealPlanItems)
+          .values(
+            inlineItems.map((item) => {
+              const prodCat = item.productId ? (productCategoryById.get(item.productId) ?? null) : null
+              const canonicalKey =
+                normalizeCanonicalIngredientKey(item.name) || item.name.trim().toLowerCase()
+              const category =
+                item.category?.trim() || classifyGroceryAisle(item.name, prodCat)
+              return {
+                householdId,
+                mealPlanEntryId: created.id,
+                weekStartDate,
+                productId: item.productId ?? null,
+                name: item.name,
+                canonicalKey,
+                quantity: item.quantity,
+                unit: item.unit?.trim() || null,
+                category,
+                notes: item.notes ?? null,
+              }
+            }),
+          )
+          .returning()
+      }
+
+      return { created, insertedItems }
+    })
+
+    return apiOk(
+      {
+        entry: {
+          ...outcome.created,
+          recipe: linkedRecipe,
+          items: outcome.insertedItems,
+        },
+      },
+      201,
+    )
   } catch (err) {
     return handleApiError(err, 'POST /api/meal-plan')
   }

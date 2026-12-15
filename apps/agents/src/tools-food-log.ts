@@ -8,7 +8,6 @@ import {
   foodLogs,
   householdIngredientDefaults,
   householdMembers,
-  pantryItems,
   productStoreListings,
   products,
   type FoodLogEntryKind,
@@ -1403,30 +1402,8 @@ async function findFastLocalActiveProduct(params: {
 
   return await dbRuntime.runSafe<StoredProductRecord | null>(
     async (db) => {
-      // 1. Check household pantry + ingredient defaults if householdId is valid UUID
+      // 1. Check household ingredient defaults if householdId is valid UUID
       if (isUuid(householdId) && key) {
-        const [pantryHit] = await db
-          .select({ product: products })
-          .from(pantryItems)
-          .innerJoin(products, eq(pantryItems.productId, products.id))
-          .where(
-            and(
-              eq(pantryItems.householdId, householdId),
-              eq(pantryItems.canonicalKey, key),
-              eq(products.status, 'active'),
-            ),
-          )
-          .limit(3)
-        if (pantryHit?.product) {
-          const rec: StoredProductRecord = {
-            ...pantryHit.product,
-            micronutrients: pantryHit.product.micronutrients ?? {},
-            ingredientFlags: pantryHit.product.ingredientFlags ?? [],
-            allergens: pantryHit.product.allergens ?? [],
-          }
-          if (matchesBrand(rec)) return rec
-        }
-
         const [defaultHit] = await db
           .select({ product: products })
           .from(householdIngredientDefaults)

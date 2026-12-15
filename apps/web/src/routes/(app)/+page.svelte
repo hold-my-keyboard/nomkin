@@ -11,6 +11,7 @@
     Loader2,
     PackageSearch,
     RefreshCw,
+    ShoppingBasket,
     SlidersHorizontal,
     Sprout,
     Store,
@@ -24,6 +25,7 @@
     type LocalStoreDTO,
     type LogsDayResponse,
     type MealPlanEntryDTO,
+    type MealPlanNeedsSummaryDTO,
     type RollingDaySummary,
   } from '$lib/client/api'
   import { appState, startOfWeekIso, todayIso } from '$lib/client/state.svelte'
@@ -46,6 +48,7 @@
   let loading = $state(true)
   let dayData = $state<DayResponse | null>(null)
   let mealPlan = $state<MealPlanEntryDTO[]>([])
+  let weekNeedsSummary = $state<MealPlanNeedsSummaryDTO | null>(null)
   let stores = $state<LocalStoreDTO[]>([])
   let pollTimer: ReturnType<typeof setInterval> | null = null
   let starterBannerDismissed = $state(false)
@@ -200,9 +203,10 @@
   async function loadDashboard(silent = false) {
     if (!silent) loading = true
     try {
-      const [logsRes, planRes, storesRes] = await Promise.allSettled([
+      const [logsRes, planRes, needsRes, storesRes] = await Promise.allSettled([
         api.getLogs(today, appState.activeMemberId),
         api.getMealPlan(weekStart),
+        api.getMealPlanNeeds(weekStart),
         api.listStores(),
       ])
       if (logsRes.status === 'fulfilled') {
@@ -210,6 +214,7 @@
         appState.pendingSolidifyCount = logsRes.value.pendingQueueCount
       }
       if (planRes.status === 'fulfilled') mealPlan = planRes.value
+      if (needsRes.status === 'fulfilled') weekNeedsSummary = needsRes.value.summary
       if (storesRes.status === 'fulfilled') stores = storesRes.value
     } finally {
       if (!silent) loading = false
@@ -251,7 +256,7 @@
 
   function planEntryHref(entry: MealPlanEntryDTO): string {
     if (entry.recipeId) return `/meals/recipes/${encodeURIComponent(entry.recipeId)}`
-    return '/meals?tab=calendar'
+    return '/meals'
   }
 
   function dayShort(iso: string): string {
@@ -348,9 +353,26 @@
         <ChefHat class="h-4 w-4" />
       </span>
       <span class="min-w-0">
-        <span class="block text-xs font-bold text-fg group-hover:text-primary transition">Meals &amp; Cookbooks</span>
+        <span class="block text-xs font-bold text-fg group-hover:text-primary transition">Meal Planner</span>
         <span class="block text-[11px] text-muted truncate tabular-nums">
-          {mealPlan.length > 0 ? `${mealPlan.length} planned this week` : 'Recipes & weekly meal plan'}
+          {mealPlan.length > 0 ? `${mealPlan.length} planned this week` : 'Plan meals & what’s needed'}
+        </span>
+      </span>
+    </a>
+
+    <a
+      href="/groceries"
+      class="group flex items-center gap-2.5 rounded-xl border border-border bg-surface px-3 py-2.5 transition hover:border-primary/45 hover:bg-surface-raised nk-card"
+    >
+      <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-sidebar-accent text-primary">
+        <ShoppingBasket class="h-4 w-4" />
+      </span>
+      <span class="min-w-0">
+        <span class="block text-xs font-bold text-fg group-hover:text-primary transition">Grocery Lists</span>
+        <span class="block text-[11px] text-muted truncate tabular-nums">
+          {weekNeedsSummary && weekNeedsSummary.neededCount > 0
+            ? `${weekNeedsSummary.neededCount} needed · ${weekNeedsSummary.onListCount} on list`
+            : 'Build & shop by aisle'}
         </span>
       </span>
     </a>
@@ -365,23 +387,6 @@
       <span class="min-w-0">
         <span class="block text-xs font-bold text-fg group-hover:text-primary transition">Product Catalog</span>
         <span class="block text-[11px] text-muted truncate">Verified product cards &amp; nutrition</span>
-      </span>
-    </a>
-
-    <a
-      href="/stores"
-      class="group flex items-center gap-2.5 rounded-xl border border-border bg-surface px-3 py-2.5 transition hover:border-primary/45 hover:bg-surface-raised nk-card"
-    >
-      <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-sidebar-accent text-primary">
-        <Store class="h-4 w-4" />
-      </span>
-      <span class="min-w-0">
-        <span class="block text-xs font-bold text-fg group-hover:text-primary transition">Stores &amp; Groceries</span>
-        <span class="block text-[11px] text-muted truncate tabular-nums">
-          {approvedStores.length > 0
-            ? `${approvedStores.length} approved ${approvedStores.length === 1 ? 'store' : 'stores'}`
-            : 'Local stores, deals & hauls'}
-        </span>
       </span>
     </a>
   </div>
@@ -661,16 +666,36 @@
 
     <Card
       class="xl:col-span-5"
-      title="Weekly Plan &amp; Stores"
+      title="This Week’s Meals &amp; Grocery Needs"
       subtitle={mealPlan.length > 0
-        ? `${mealPlan.length} planned ${mealPlan.length === 1 ? 'meal' : 'meals'} this week`
-        : 'Schedule recipes and track approved stores'}
+        ? `${mealPlan.length} planned ${mealPlan.length === 1 ? 'meal' : 'meals'} · ${weekNeedsSummary?.neededCount ?? 0} needed items`
+        : 'Schedule meals and build your grocery list'}
     >
       {#snippet actions()}
-        <a href="/meals?tab=calendar" class="text-xs font-medium text-primary hover:underline">Meal Plan →</a>
+        <a href="/meals" class="text-xs font-medium text-primary hover:underline">Meal Planner →</a>
       {/snippet}
 
       <div class="space-y-4">
+        {#if weekNeedsSummary && (weekNeedsSummary.totalCount > 0 || weekNeedsSummary.neededCount > 0)}
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/25 bg-sidebar-accent/35 px-3 py-2.5">
+            <div class="flex flex-wrap items-center gap-1.5 text-xs">
+              <Badge tone="primary">{weekNeedsSummary.neededCount} needed</Badge>
+              {#if weekNeedsSummary.onListCount > 0}
+                <Badge tone="success">{weekNeedsSummary.onListCount} on list</Badge>
+              {/if}
+              {#if weekNeedsSummary.haveItCount > 0}
+                <Badge tone="neutral">{weekNeedsSummary.haveItCount} have it</Badge>
+              {/if}
+            </div>
+            <a
+              href="/groceries"
+              class="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline"
+            >
+              Grocery List <ArrowRight class="h-3 w-3" />
+            </a>
+          </div>
+        {/if}
+
         {#if weekPlanEntries.length > 0}
           <div class="space-y-1.5">
             {#each weekPlanEntries as entry (entry.id)}
@@ -696,6 +721,10 @@
                       <p class="text-[10px] text-muted tabular-nums">
                         {Math.round(entry.recipe.caloriesPerServing)} kcal · {fmt1(entry.recipe.proteinPerServingG)}g P / serving
                       </p>
+                    {:else if entry.items && entry.items.length > 0}
+                      <p class="text-[10px] text-muted tabular-nums">
+                        {entry.items.length} needed {entry.items.length === 1 ? 'item' : 'items'}
+                      </p>
                     {/if}
                   </div>
                 </div>
@@ -709,13 +738,13 @@
             <p class="text-xs text-muted">No meals scheduled for this week yet.</p>
             <div class="flex flex-wrap items-center justify-center gap-2 pt-0.5">
               <a
-                href="/meals?tab=calendar"
+                href="/meals"
                 class="inline-flex h-7 items-center gap-1 rounded-lg bg-primary px-2.5 text-[11px] font-semibold text-primary-fg hover:brightness-110"
               >
                 Open Meal Planner <ArrowRight class="h-3 w-3" />
               </a>
               <a
-                href="/meals"
+                href="/meals?tab=cookbooks"
                 class="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-surface px-2.5 text-[11px] font-semibold text-fg hover:bg-hover"
               >
                 Cookbooks
@@ -724,15 +753,20 @@
           </div>
         {/if}
 
-        <!-- Approved Stores Snapshot -->
+        <!-- Quick Grocery & Approved Stores Snapshot -->
         <div class="border-t border-border pt-3 space-y-2">
           <div class="flex items-center justify-between gap-2">
             <span class="flex items-center gap-1.5 text-xs font-semibold text-fg">
-              <Store class="h-3.5 w-3.5 text-primary" /> Approved Stores
+              <Store class="h-3.5 w-3.5 text-primary" /> Local Stores
             </span>
-            <a href="/stores" class="text-[11px] font-medium text-primary hover:underline">
-              Stores &amp; Lists →
-            </a>
+            <div class="flex items-center gap-3">
+              <a href="/groceries" class="text-[11px] font-medium text-primary hover:underline">
+                Grocery Lists →
+              </a>
+              <a href="/stores" class="text-[11px] font-medium text-muted hover:text-primary hover:underline">
+                Manage Stores →
+              </a>
+            </div>
           </div>
           {#if approvedStores.length > 0}
             <div class="flex flex-wrap gap-1.5">

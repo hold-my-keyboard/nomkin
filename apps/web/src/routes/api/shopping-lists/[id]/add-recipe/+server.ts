@@ -12,6 +12,7 @@ import {
   type ApprovedStore,
   type ShoppingCandidateItem,
 } from '@meal-plan/stores'
+import { classifyGroceryAisle } from '@meal-plan/domain'
 import { and, eq, inArray } from 'drizzle-orm'
 import { z } from 'zod'
 import { assertAdultOrAdmin, assertRecipeReadable } from '$lib/server/auth-guards'
@@ -23,7 +24,6 @@ const AddRecipeToShoppingListSchema = z.object({
   recipeId: z.string().uuid('Valid recipeId is required'),
   servings: z.number().positive().max(200).optional(),
   scale: z.number().positive().max(50).optional(),
-  includePantry: z.boolean().default(false),
   includeStaples: z.boolean().default(false),
   includeOptional: z.boolean().default(false),
   ingredientIds: z.array(z.string().uuid()).optional(),
@@ -65,7 +65,6 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
       body.scale ?? (body.servings ? body.servings / baseServings : 1)
 
     const selectedIdSet = body.ingredientIds ? new Set(body.ingredientIds) : null
-    const skippedInPantry: Array<{ ingredientId: string; canonicalName: string; canonicalKey: string }> = []
     const skippedStaples: Array<{ ingredientId: string; canonicalName: string; canonicalKey: string }> = []
 
     const eligible = hydrated.ingredients.filter((ing) => {
@@ -79,14 +78,6 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
         return false
       }
       if (ing.resolved.isOptional && !body.includeOptional) return false
-      if (ing.resolved.inPantry && !body.includePantry) {
-        skippedInPantry.push({
-          ingredientId: ing.id,
-          canonicalName: ing.canonicalName,
-          canonicalKey: ing.resolved.canonicalKey,
-        })
-        return false
-      }
       return true
     })
 
@@ -96,7 +87,6 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
         recipeId: hydrated.id,
         scaleFactor,
         addedItems: [],
-        skippedInPantry,
         skippedStaples,
         byStore: [],
         totalEstimatedCents: 0,
@@ -239,12 +229,15 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
           ? existingByCanonicalKey.get(ing.resolved.canonicalKey.toLowerCase())
           : undefined)
 
+      const aisle = classifyGroceryAisle(displayName, ing.groupName ?? null)
+
       if (existing) {
         const nextQty = Math.round((existing.quantity + scaledQty) * 100) / 100
         const [updated] = await db
           .update(shoppingListItems)
           .set({
             quantity: nextQty,
+            aisle: existing.aisle || aisle,
             assignedStoreId: existing.assignedStoreId ?? assignedStoreId,
             estimatedPriceCents: existing.estimatedPriceCents ?? unitPriceCents,
             sourceRecipeId: existing.sourceRecipeId ?? hydrated.id,
@@ -272,7 +265,7 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
             name: displayName,
             quantity: scaledQty,
             unit: ing.resolved.usedUnit ?? 'each',
-            aisle: null,
+            aisle,
             estimatedPriceCents: unitPriceCents,
             storeItemUrl: assignment?.deepLinkUrl ?? null,
             storeSku: assignment?.storeProductId ?? null,
@@ -327,7 +320,6 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
             chainSlug: s?.chainSlug ?? null,
           }
         }),
-        skippedInPantry,
         skippedStaples,
         byStore,
         totalEstimatedCents,
