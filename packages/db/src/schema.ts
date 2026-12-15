@@ -213,6 +213,34 @@ export const householdInvites = pgTable(
   (t) => [uniqueIndex('household_invites_token_idx').on(t.token)],
 )
 
+export type FamilyMessageSenderKind = 'member' | 'pip'
+export type FamilyMessageCategory = 'note' | 'meal_idea' | 'grocery' | 'nudge'
+
+export const familyMessages = pgTable(
+  'family_messages',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    householdId: uuid('household_id')
+      .notNull()
+      .references(() => households.id, { onDelete: 'cascade' }),
+    fromMemberId: uuid('from_member_id').references(() => householdMembers.id, { onDelete: 'set null' }),
+    /** NULL = broadcast to whole family. */
+    toMemberId: uuid('to_member_id').references(() => householdMembers.id, { onDelete: 'cascade' }),
+    fromUserId: uuid('from_user_id').references(() => users.id, { onDelete: 'set null' }),
+    senderKind: text('sender_kind').$type<FamilyMessageSenderKind>().notNull().default('member'),
+    category: text('category').$type<FamilyMessageCategory>().notNull().default('note'),
+    body: text('body').notNull(),
+    /** Optional internal route like `/meals/recipes/...` or `/log?date=...`. */
+    linkedHref: text('linked_href'),
+    readAt: timestamp('read_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('family_messages_household_to_idx').on(t.householdId, t.toMemberId, t.createdAt),
+    index('family_messages_household_created_idx').on(t.householdId, t.createdAt),
+  ],
+)
+
 /* ============================================================================
  * 3. 4-LANE AI PROVIDER HARNESS, AGENT DEFAULTS & MARKDOWN DOC OVERRIDES
  * ============================================================================ */
@@ -330,6 +358,7 @@ export const agentConversations = pgTable(
   (t) => [
     index('agent_conversations_household_idx').on(t.householdId),
     index('agent_conversations_household_kind_idx').on(t.householdId, t.kind, t.updatedAt),
+    index('agent_conversations_household_user_idx').on(t.householdId, t.userId, t.kind, t.updatedAt),
   ],
 )
 

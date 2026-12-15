@@ -85,6 +85,37 @@ async function ensureUnconditionalPgObjects(sql: postgres.Sql): Promise<void> {
     ON recipes USING gin (ingredient_core_keys)
   `.catch(() => {})
 
+  await sql`
+    CREATE TABLE IF NOT EXISTS family_messages (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+      household_id uuid NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+      from_member_id uuid REFERENCES household_members(id) ON DELETE SET NULL,
+      to_member_id uuid REFERENCES household_members(id) ON DELETE CASCADE,
+      from_user_id uuid REFERENCES users(id) ON DELETE SET NULL,
+      sender_kind text NOT NULL DEFAULT 'member',
+      category text NOT NULL DEFAULT 'note',
+      body text NOT NULL,
+      linked_href text,
+      read_at timestamp with time zone,
+      created_at timestamp with time zone NOT NULL DEFAULT now()
+    )
+  `
+
+  await sql`
+    CREATE INDEX IF NOT EXISTS family_messages_household_to_idx
+    ON family_messages (household_id, to_member_id, created_at)
+  `.catch(() => {})
+
+  await sql`
+    CREATE INDEX IF NOT EXISTS family_messages_household_created_idx
+    ON family_messages (household_id, created_at)
+  `.catch(() => {})
+
+  await sql`
+    CREATE INDEX IF NOT EXISTS agent_conversations_household_user_idx
+    ON agent_conversations (household_id, user_id, kind, updated_at)
+  `.catch(() => {})
+
   // Trigger enforcing Global recipes NEVER store a household/brand default_product_id
   await sql`
     CREATE OR REPLACE FUNCTION enforce_global_recipe_ingredient_no_product()

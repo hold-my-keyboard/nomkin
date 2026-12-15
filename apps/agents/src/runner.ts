@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { asc, eq } from 'drizzle-orm'
+import { and, asc, eq, isNull, or, type SQL } from 'drizzle-orm'
 import type {
   Context as PiContext,
   ImageContent,
@@ -12,6 +12,7 @@ import type {
   UserMessage,
 } from '@earendil-works/pi-ai'
 import {
+  AGENT_ROSTER,
   BACKGROUND_AGENT_IDS as SHARED_BACKGROUND_AGENT_IDS,
   BUILTIN_CHAT_PROVIDERS,
   clampEffort,
@@ -28,6 +29,7 @@ import { BrowserServiceClient } from '@meal-plan/crawler'
 import {
   agentConversations,
   agentMessages,
+  familyMessages,
   householdMembers,
   households,
   localStores,
@@ -50,11 +52,13 @@ import {
   type ScoutRejectedStore,
   type ToolExecutionContext,
 } from './tools'
+import { getAppWideMemoryStore, isPediatricMember } from './tools-app-wide'
 import type { SolidifyEnqueuer } from './tools-food-log'
 
 export type AgentProgressEvent =
   | { type: 'model_start'; step: number; provider: string; model: string }
   | { type: 'thinking'; step: number; text: string }
+  | { type: 'text_delta'; step: number; delta: string }
   | { type: 'tool_start'; step: number; id: string; name: string; args: Record<string, unknown> }
   | {
       type: 'tool_end'
@@ -69,6 +73,8 @@ export type AgentProgressEvent =
   | { type: 'store_found'; store: ScoutDiscoveredStore }
   | { type: 'stores_rejected'; entries: ScoutRejectedStore[] }
 
+export type AgentStreamEvent = AgentProgressEvent
+
 export interface AgentTurnAttachment {
   type?: 'image' | 'file'
   mimeType: string
@@ -81,6 +87,7 @@ export interface AgentTurnRequest {
   agentId: string
   conversationId?: string
   householdId?: string
+  userId?: string | null
   scope?: SecretScope
   memberId?: string
   message: string
@@ -116,6 +123,11 @@ export const PARALLEL_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'research_product',
   'medical_rag',
   'get_store_deals',
+  'get_day_food_logs',
+  'get_household_overview',
+  'get_meal_plan',
+  'get_shopping_lists',
+  'get_family_messages',
 ])
 
 export const MAX_PARALLEL_READ_TOOLS = 4
@@ -178,6 +190,7 @@ export interface AgentTurnResponse {
   trace: AgentTraceEntry[]
   productCards: ProductCardSummary[]
   loggedItems: LoggedItemSummary[]
+  familyMessages?: Array<Record<string, unknown>>
   huntedRecipes?: unknown[]
   recipeMatches?: unknown[]
   discoveredStores?: ScoutDiscoveredStore[]
@@ -200,6 +213,7 @@ export interface AgentRunner {
   buildHouseholdTemplateValues(params: {
     householdId?: string
     memberId?: string
+    userId?: string | null
     voiceMode?: boolean
   }): Promise<Record<string, TemplateValue>>
   setRuntimeToolDeps?(deps: AgentRunnerToolDeps): void
@@ -292,6 +306,118 @@ function normalizeUserAttachments(attachments?: AgentTurnAttachment[]): ImageCon
   return images
 }
 
+function buildDeterministicToolFallback(
+  lastSuccessfulTool: { name: string; raw: unknown } | null,
+  collectedLoggedItems: readonly LoggedItemSummary[],
+  collectedFamilyMessages: readonly Record<string, unknown>[],
+): string {
+  if (lastSuccessfulTool && lastSuccessfulTool.raw && typeof lastSuccessfulTool.raw === 'object') {
+    const r = lastSuccessfulTool.raw as Record<string, unknown>
+    if (lastSuccessfulTool.name === 'get_day_food_logs') {
+      const logDate = String(r.logDate ?? 'today')
+      const totals = (r.totals ?? {}) as {
+        calories?: number
+        proteinG?: number
+        carbsG?: number
+        fatG?: number
+        fiberG?: number
+      }
+      const targets = (r.targets ?? null) as {
+        dailyCalorieTarget?: number
+        dailyProteinTargetG?: number
+      } | null
+      const remaining = (r.remaining ?? null) as {
+        calories?: number
+        proteinG?: number
+      } | null
+      const entries = Array.isArray(r.entries)
+        ? (r.entries as Array<{ title?: string; calories?: number; clockTime?: string; url?: string }>)
+        : []
+
+      if (entries.length === 0) {
+        const targetBit =
+          targets && typeof targets.dailyCalorieTarget === 'number'
+            ? ` Your daily target is **${targets.dailyCalorieTarget} kcal** and **${targets.dailyProteinTargetG ?? '-'}g protein**.`
+            : ''
+        return `Nothing is logged yet for **${logDate}**.${targetBit} Tell me what you had whenever you're ready to log it!`
+      }
+
+      const cal = Math.round(Number(totals.calories ?? 0))
+      const pro = Number(totals.proteinG ?? 0)
+      const carbs = Number(totals.carbsG ?? 0)
+      const fat = Number(totals.fatG ?? 0)
+      const remPart =
+        remaining && typeof remaining.calories === 'number'
+          ? remaining.calories >= 0
+            ? ` You have **${remaining.calories} kcal** and **${remaining.proteinG ?? 0}g protein** remaining today.`
+            : ` You're **${Math.abs(remaining.calories)} kcal** over your daily calorie target.`
+          : ''
+      const listLines = entries.slice(0, 6).map((e) => {
+        const title = e.title || 'Meal'
+        const time = e.clockTime ? ` (${e.clockTime})` : ''
+        const link = e.url ? `[${title}](${e.url})` : `**${title}**`
+        return `- ${link}${time} — ${Math.round(Number(e.calories ?? 0))} kcal`
+      })
+      return `Here's your summary for **${logDate}**: **${cal} kcal** (${pro}g protein, ${carbs}g carbs, ${fat}g fat) across ${entries.length} ${entries.length === 1 ? 'entry' : 'entries'}.${remPart}\n\n${listLines.join('\n')}`
+    }
+
+    if (lastSuccessfulTool.name === 'send_family_message') {
+      const toName = String(r.toMemberName ?? 'Whole Family')
+      const body = String(r.body ?? '')
+      return `Sent your message to **${toName}**: "${body}"`
+    }
+
+    if (lastSuccessfulTool.name === 'get_family_messages') {
+      const msgs = Array.isArray(r.messages)
+        ? (r.messages as Array<{ senderName?: string; body?: string; isUnread?: boolean }>)
+        : []
+      const unread = Number(r.unreadCount ?? 0)
+      if (msgs.length === 0) return 'No family messages yet!'
+      const preview = msgs
+        .slice(0, 4)
+        .map((m) => `- **${m.senderName ?? 'Family'}**${m.isUnread ? ' (unread)' : ''}: ${m.body ?? ''}`)
+        .join('\n')
+      return `You have **${unread}** unread family ${unread === 1 ? 'message' : 'messages'}:\n\n${preview}`
+    }
+
+    if (lastSuccessfulTool.name === 'mark_family_message_read') {
+      const count = Number(r.markedCount ?? 0)
+      return count > 0
+        ? `Marked **${count}** family ${count === 1 ? 'message' : 'messages'} as read.`
+        : 'All caught up — no unread messages to mark.'
+    }
+
+    if (lastSuccessfulTool.name === 'delete_food_log') {
+      return `Removed **${String(r.title ?? 'that entry')}** from your food log.`
+    }
+
+    if (lastSuccessfulTool.name === 'update_member_targets') {
+      const t = (r.targets ?? {}) as { dailyCalorieTarget?: number; dailyProteinTargetG?: number }
+      return `Updated daily targets for **${String(r.displayName ?? 'your profile')}**${t.dailyCalorieTarget ? ` (${t.dailyCalorieTarget} kcal, ${t.dailyProteinTargetG ?? '-'}g protein)` : ''}.`
+    }
+
+    if (lastSuccessfulTool.name === 'archive_product_card') {
+      return `Archived **${String(r.name ?? 'that product')}** from your catalog.`
+    }
+
+    if (typeof r.immediateConfirmation === 'string' && r.immediateConfirmation.trim()) {
+      return r.immediateConfirmation.trim()
+    }
+  }
+
+  if (collectedFamilyMessages.length > 0) {
+    const last = collectedFamilyMessages[collectedFamilyMessages.length - 1]!
+    return `Sent your message to **${String(last.toMemberName ?? 'Whole Family')}**: "${String(last.body ?? '')}"`
+  }
+
+  if (collectedLoggedItems.length > 0) {
+    const last = collectedLoggedItems[collectedLoggedItems.length - 1]!
+    return `Updated [${last.title}](/log?date=${encodeURIComponent(last.logDate)}&focus=${encodeURIComponent(last.id)}) (${Math.round(last.calories)} kcal, ${last.proteinG}g protein).`
+  }
+
+  return "Done — let me know what you'd like to do next!"
+}
+
 export function createAgentRunner(params: {
   dbRuntime: AgentDbRuntime
   docsManager: AgentDocsManager
@@ -313,6 +439,7 @@ export function createAgentRunner(params: {
   async function buildHouseholdTemplateValues(opts: {
     householdId?: string
     memberId?: string
+    userId?: string | null
     voiceMode?: boolean
   }): Promise<Record<string, TemplateValue>> {
     const todayDate = new Date().toISOString().slice(0, 10)
@@ -321,6 +448,8 @@ export function createAgentRunner(params: {
     const defaults: Record<string, TemplateValue> = {
       familyName: 'Your Family',
       activeMember: 'Primary Household Member',
+      familyMembers: 'No other family members recorded yet.',
+      unreadMessagesNote: 'None',
       todayDate,
       approvedStores: 'Not yet configured',
       kitchenEquipment: 'oven, stovetop, microwave',
@@ -331,13 +460,68 @@ export function createAgentRunner(params: {
       voiceMode: opts.voiceMode ? 'ACTIVE (keep responses short, natural, spoken-friendly)' : 'inactive (text chat)',
     }
 
+    const buildFromMemory = (): Record<string, TemplateValue> => {
+      const out = { ...defaults }
+      const hhId = opts.householdId
+      if (!hhId && !opts.memberId) return out
+      const memStore = getAppWideMemoryStore(dbRuntime.memory)
+      if (hhId) {
+        const hh = memStore.households.get(hhId)
+        if (hh) {
+          out.familyName = hh.name
+          out.travelRadiusMiles = hh.maxTravelMiles ?? 15
+          if (hh.kitchenEquipment?.length) out.kitchenEquipment = hh.kitchenEquipment.join(', ')
+        }
+        const approved = dbRuntime.memory.localStores.filter((s) => s.householdId === hhId && s.approved)
+        if (approved.length) {
+          out.approvedStores = approved.map((s) => `${s.name} (${s.storeRole})`).join(', ')
+        }
+        const allMembers = [...memStore.householdMembers.values()].filter((m) => m.householdId === hhId)
+        if (allMembers.length) {
+          out.familyMembers = allMembers.map((m) => `${m.displayName} (${m.role})`).join(', ')
+        }
+        const unreadCount = [...dbRuntime.memory.familyMessages.values()].filter((msg) => {
+          if (msg.householdId !== hhId || msg.readAt) return false
+          const isForMe = msg.toMemberId === null || (Boolean(opts.memberId) && msg.toMemberId === opts.memberId)
+          if (!isForMe) return false
+          const isMine =
+            (Boolean(opts.userId) && msg.fromUserId === opts.userId) ||
+            (Boolean(opts.memberId) && msg.fromMemberId === opts.memberId)
+          return !isMine
+        }).length
+        out.unreadMessagesNote =
+          unreadCount > 0 ? `${unreadCount} unread family message${unreadCount === 1 ? '' : 's'}` : 'None'
+      }
+      const member = opts.memberId ? memStore.householdMembers.get(opts.memberId) : undefined
+      if (member) {
+        const isChild = isPediatricMember(member)
+        const pediatricTag = isChild ? ' [CHILD — GROWTH-POSITIVE ONLY]' : ''
+        out.activeMember = `${member.displayName} (role: ${member.role}${pediatricTag})`
+        const parts: string[] = []
+        if (member.dailyCalorieTarget && !isChild) {
+          parts.push(
+            `Daily targets: ${member.dailyCalorieTarget} kcal, ${member.dailyProteinTargetG ?? '-'}g protein, ${member.dailyFiberTargetG ?? '-'}g fiber`,
+          )
+        } else if (isChild) {
+          parts.push('Pediatric growth-positive nutrition profile — NEVER suggest calorie deficits or weight loss.')
+        }
+        if (member.allergies?.length) parts.push(`Allergies: ${member.allergies.join(', ')}`)
+        if (member.dislikes?.length) parts.push(`Dislikes: ${member.dislikes.join(', ')}`)
+        if (member.medicalNotes?.length) parts.push(`Medical notes: ${member.medicalNotes.join(', ')}`)
+        if (member.dietaryPreferences?.length) parts.push(`Preferences: ${member.dietaryPreferences.join(', ')}`)
+        if (parts.length) out.dietaryContext = parts.join(' | ')
+      }
+      return out
+    }
+
     if (!isUuid(opts.householdId) && !isUuid(opts.memberId)) {
-      return defaults
+      return buildFromMemory()
     }
 
     return await dbRuntime.runSafe(
       async (db) => {
         const out = { ...defaults }
+        let resolvedMember: typeof householdMembers.$inferSelect | undefined
 
         if (isUuid(opts.householdId)) {
           const [hh] = await db.select().from(households).where(eq(households.id, opts.householdId)).limit(1)
@@ -360,34 +544,83 @@ export function createAgentRunner(params: {
           if (approved.length) {
             out.approvedStores = approved.map((s) => `${s.name} (${s.storeRole})`).join(', ')
           }
+
+          const allMembers = await db
+            .select()
+            .from(householdMembers)
+            .where(eq(householdMembers.householdId, opts.householdId))
+            .orderBy(asc(householdMembers.createdAt))
+          if (allMembers.length) {
+            out.familyMembers = allMembers.map((m) => `${m.displayName} (${m.role})`).join(', ')
+            if (isUuid(opts.memberId)) {
+              resolvedMember = allMembers.find((m) => m.id === opts.memberId)
+            } else if (isUuid(opts.userId)) {
+              resolvedMember = allMembers.find((m) => m.userId === opts.userId)
+            }
+          }
+
+          const activeMemberId = resolvedMember?.id ?? (isUuid(opts.memberId) ? opts.memberId : null)
+          const recipientConds: SQL[] = [isNull(familyMessages.toMemberId)]
+          if (activeMemberId) {
+            recipientConds.push(eq(familyMessages.toMemberId, activeMemberId))
+          }
+          const unreadRows = await db
+            .select({
+              id: familyMessages.id,
+              fromMemberId: familyMessages.fromMemberId,
+              fromUserId: familyMessages.fromUserId,
+            })
+            .from(familyMessages)
+            .where(
+              and(
+                eq(familyMessages.householdId, opts.householdId),
+                isNull(familyMessages.readAt),
+                or(...recipientConds),
+              ),
+            )
+            .limit(50)
+
+          const unreadCount = unreadRows.filter((msg) => {
+            const isMine =
+              (isUuid(opts.userId) && msg.fromUserId === opts.userId) ||
+              (Boolean(activeMemberId) && msg.fromMemberId === activeMemberId)
+            return !isMine
+          }).length
+          out.unreadMessagesNote =
+            unreadCount > 0 ? `${unreadCount} unread family message${unreadCount === 1 ? '' : 's'}` : 'None'
         }
 
-        if (isUuid(opts.memberId)) {
+        if (!resolvedMember && isUuid(opts.memberId)) {
           const [member] = await db
             .select()
             .from(householdMembers)
             .where(eq(householdMembers.id, opts.memberId))
             .limit(1)
-          if (member) {
-            const pediatricTag = member.role === 'child' || member.isManagedProfile ? ' [CHILD — GROWTH-POSITIVE ONLY]' : ''
-            out.activeMember = `${member.displayName} (role: ${member.role}${pediatricTag})`
-            const parts: string[] = []
-            if (member.dailyCalorieTarget && member.role !== 'child') {
-              parts.push(`Daily targets: ${member.dailyCalorieTarget} kcal, ${member.dailyProteinTargetG ?? '-'}g protein, ${member.dailyFiberTargetG ?? '-'}g fiber`)
-            } else if (member.role === 'child') {
-              parts.push('Pediatric growth-positive nutrition profile — NEVER suggest calorie deficits or weight loss.')
-            }
-            if (member.allergies?.length) parts.push(`Allergies: ${member.allergies.join(', ')}`)
-            if (member.dislikes?.length) parts.push(`Dislikes: ${member.dislikes.join(', ')}`)
-            if (member.medicalNotes?.length) parts.push(`Medical notes: ${member.medicalNotes.join(', ')}`)
-            if (member.dietaryPreferences?.length) parts.push(`Preferences: ${member.dietaryPreferences.join(', ')}`)
-            if (parts.length) out.dietaryContext = parts.join(' | ')
+          resolvedMember = member
+        }
+
+        if (resolvedMember) {
+          const isChild = isPediatricMember(resolvedMember)
+          const pediatricTag = isChild ? ' [CHILD — GROWTH-POSITIVE ONLY]' : ''
+          out.activeMember = `${resolvedMember.displayName} (role: ${resolvedMember.role}${pediatricTag})`
+          const parts: string[] = []
+          if (resolvedMember.dailyCalorieTarget && !isChild) {
+            parts.push(
+              `Daily targets: ${resolvedMember.dailyCalorieTarget} kcal, ${resolvedMember.dailyProteinTargetG ?? '-'}g protein, ${resolvedMember.dailyFiberTargetG ?? '-'}g fiber`,
+            )
+          } else if (isChild) {
+            parts.push('Pediatric growth-positive nutrition profile — NEVER suggest calorie deficits or weight loss.')
           }
+          if (resolvedMember.allergies?.length) parts.push(`Allergies: ${resolvedMember.allergies.join(', ')}`)
+          if (resolvedMember.dislikes?.length) parts.push(`Dislikes: ${resolvedMember.dislikes.join(', ')}`)
+          if (resolvedMember.medicalNotes?.length) parts.push(`Medical notes: ${resolvedMember.medicalNotes.join(', ')}`)
+          if (resolvedMember.dietaryPreferences?.length) parts.push(`Preferences: ${resolvedMember.dietaryPreferences.join(', ')}`)
+          if (parts.length) out.dietaryContext = parts.join(' | ')
         }
 
         return out
       },
-      () => defaults,
+      buildFromMemory,
     )
   }
 
@@ -459,6 +692,7 @@ export function createAgentRunner(params: {
     conversationId: string
     agentId: string
     householdId?: string
+    userId?: string | null
     userMessage: string
     attachments?: AgentTurnAttachment[]
     assistantMessage: string
@@ -521,6 +755,7 @@ export function createAgentRunner(params: {
           .values({
             id: data.conversationId,
             householdId: isUuid(data.householdId) ? data.householdId : null,
+            userId: isUuid(data.userId) ? data.userId : null,
             agentId: data.agentId,
             kind: data.kind,
             title,
@@ -590,21 +825,29 @@ export function createAgentRunner(params: {
     const speed: AgentSpeed = overrides.speed ?? agentConfig.speed
     const maxSteps = Math.max(1, Math.min(12, req.maxSteps ?? 8))
 
-    // Merge tool toggles: agent defaults -> DB config -> live per-session overrides -> optional explicit allowedTools filter
-    const mergedToolMap: Record<string, boolean> = {
-      ...agentConfig.enabledTools,
-      ...(req.sessionOverrides?.tools ?? {}),
+    // Merge tool toggles: roster defaults (auto-enabled unless explicitly false) -> DB config -> live per-session overrides -> optional explicit allowedTools filter
+    const rosterDefaults = AGENT_ROSTER.find((r) => r.id === req.agentId)?.defaultTools ?? []
+    const mergedToolMap: Record<string, boolean> = {}
+    for (const toolName of rosterDefaults) {
+      mergedToolMap[toolName] = true
+    }
+    for (const [toolName, enabled] of Object.entries(agentConfig.enabledTools ?? {})) {
+      if (typeof enabled === 'boolean') mergedToolMap[toolName] = enabled
+    }
+    for (const [toolName, enabled] of Object.entries(req.sessionOverrides?.tools ?? {})) {
+      if (typeof enabled === 'boolean') mergedToolMap[toolName] = enabled
     }
     // Auto-enable timeline inspection & safe updates whenever food logging is enabled on kitchen-chat
     if (mergedToolMap.log_food || mergedToolMap.log_meal_capture) {
       if (mergedToolMap.get_day_food_logs === undefined) mergedToolMap.get_day_food_logs = true
       if (mergedToolMap.update_food_log === undefined) mergedToolMap.update_food_log = true
+      if (mergedToolMap.delete_food_log === undefined) mergedToolMap.delete_food_log = true
       if (mergedToolMap.log_meal_capture === undefined) mergedToolMap.log_meal_capture = true
     }
     const enabledToolNames = req.allowedTools?.length
       ? req.allowedTools.filter((name) => Boolean(TOOL_REGISTRY[name]))
       : Object.entries(mergedToolMap)
-          .filter(([, enabled]) => Boolean(enabled))
+          .filter(([toolName, enabled]) => Boolean(enabled) && Boolean(TOOL_REGISTRY[toolName]))
           .map(([toolName]) => toolName)
 
     // Layer 1 (source) + Layer 2 (DB overrides) + Layer 3 (per-session overlays)
@@ -612,6 +855,7 @@ export function createAgentRunner(params: {
     const templateValues = await buildHouseholdTemplateValues({
       householdId: req.householdId,
       memberId: req.memberId,
+      userId: req.userId,
       voiceMode: req.voiceMode,
     })
 
@@ -789,6 +1033,7 @@ export function createAgentRunner(params: {
     const trace: AgentTraceEntry[] = []
     const collectedProductCards: ProductCardSummary[] = []
     const collectedLoggedItems: LoggedItemSummary[] = []
+    const collectedFamilyMessages: Array<Record<string, unknown>> = []
     const collectedHuntedRecipes: unknown[] = []
     const collectedRecipeMatches: unknown[] = []
     const collectedStores: ScoutDiscoveredStore[] = []
@@ -806,6 +1051,7 @@ export function createAgentRunner(params: {
       storeMatcher: runtimeToolDeps.storeMatcher,
       enqueueSolidify: runtimeToolDeps.enqueueSolidify,
       householdId: req.householdId,
+      userId: req.userId ?? null,
       scope,
       memberId: req.memberId,
       sessionId: conversationId,
@@ -813,6 +1059,7 @@ export function createAgentRunner(params: {
       decisionModelId: agentConfig.decisionModelId,
       collectedProductCards,
       collectedLoggedItems,
+      collectedFamilyMessages,
       collectedHuntedRecipes,
       collectedRecipeMatches,
       collectedStores,
@@ -826,8 +1073,11 @@ export function createAgentRunner(params: {
     let finalResponseText = ''
     let latestContextTokens = estimatedInputTokens
     let lastError: string | undefined
+    let lastSuccessfulTool: { name: string; raw: unknown } | null = null
+    let stepsExecuted = 0
 
     for (let step = 0; step < maxSteps; step++) {
+      stepsExecuted = step + 1
       const piContext: PiContext = {
         systemPrompt,
         messages,
@@ -851,6 +1101,7 @@ export function createAgentRunner(params: {
       const stepStartedAt = Date.now()
       let assistantMsg
       let streamedThinking = false
+      let streamedTextBuf = ''
       try {
         if (req.onEvent) {
           const eventStream = providers.models.streamSimple(resolved.piModel, piContext, streamOpts)
@@ -869,6 +1120,13 @@ export function createAgentRunner(params: {
                   text: thinkingBuf.trim().slice(-280),
                 })
               }
+            } else if (ev.type === 'text_delta' && ev.delta) {
+              streamedTextBuf += ev.delta
+              req.onEvent({
+                type: 'text_delta',
+                step: step + 1,
+                delta: ev.delta,
+              })
             }
           }
           assistantMsg = await eventStream.result()
@@ -903,7 +1161,7 @@ export function createAgentRunner(params: {
         else if (block.type === 'toolCall') toolCalls.push(block)
       }
 
-      const stepText = textChunks.join('\n').trim()
+      const stepText = textChunks.join('\n').trim() || streamedTextBuf.trim()
       const stepThinking = thinkingChunks.join('\n').trim()
       if (stepThinking) {
         reasoningParts.push(stepThinking)
@@ -911,7 +1169,10 @@ export function createAgentRunner(params: {
           req.onEvent?.({ type: 'thinking', step: step + 1, text: stepThinking.slice(0, 320) })
         }
       }
-      if (stepText) finalResponseText = stepText
+      const willRunTools = toolCalls.length > 0 && assistantMsg.stopReason === 'toolUse'
+      if (stepText && !willRunTools) {
+        finalResponseText = stepText
+      }
 
       trace.push({
         kind: 'model',
@@ -927,7 +1188,7 @@ export function createAgentRunner(params: {
 
       messages.push(assistantMsg)
 
-      if (toolCalls.length === 0 || assistantMsg.stopReason !== 'toolUse') {
+      if (!willRunTools) {
         break
       }
 
@@ -994,6 +1255,10 @@ export function createAgentRunner(params: {
         const result = await dispatchTool(call.name, call.arguments, toolCtx)
         const finishedAt = Date.now()
 
+        if (result.ok) {
+          lastSuccessfulTool = { name: call.name, raw: result.raw }
+        }
+
         let summary = result.ok ? 'Completed' : 'Failed'
         if (result.raw && typeof result.raw === 'object') {
           const r = result.raw as Record<string, unknown>
@@ -1006,6 +1271,27 @@ export function createAgentRunner(params: {
               : String(r.note ?? r.reason ?? 'Outside boundary — skipped')
           } else if (call.name === 'flag_non_grocery_stores') {
             summary = `Filtered ${Number(r.flaggedCount ?? 0)} non-grocery places`
+          } else if (call.name === 'get_day_food_logs' && result.ok) {
+            const totals = (r.totals ?? {}) as { calories?: number }
+            summary = `Checked food log (${Number(r.count ?? 0)} items, ${Math.round(Number(totals.calories ?? 0))} kcal)`
+          } else if (call.name === 'delete_food_log' && result.ok) {
+            summary = `Removed "${String(r.title ?? 'entry')}" from food log`
+          } else if (call.name === 'send_family_message' && result.ok) {
+            summary = `Sent message to ${String(r.toMemberName ?? 'Whole Family')}`
+          } else if (call.name === 'get_family_messages' && result.ok) {
+            summary = `Checked family messages (${Number(r.unreadCount ?? 0)} unread)`
+          } else if (call.name === 'mark_family_message_read' && result.ok) {
+            summary = `Marked ${Number(r.markedCount ?? 0)} message(s) read`
+          } else if (call.name === 'get_household_overview' && result.ok) {
+            summary = 'Loaded household profile and preferences'
+          } else if (call.name === 'update_member_targets' && result.ok) {
+            summary = `Updated targets for ${String(r.displayName ?? 'member')}`
+          } else if (call.name === 'get_meal_plan' && result.ok) {
+            summary = `Loaded meal plan (${Number(r.count ?? 0)} planned meals)`
+          } else if (call.name === 'get_shopping_lists' && result.ok) {
+            summary = `Loaded ${Number(r.count ?? 0)} shopping list(s)`
+          } else if (call.name === 'archive_product_card' && result.ok) {
+            summary = `Archived "${String(r.name ?? 'product')}"`
           } else if (typeof r.note === 'string') {
             summary = r.note.slice(0, 140)
           } else if (typeof r.error === 'string') {
@@ -1079,6 +1365,98 @@ export function createAgentRunner(params: {
       }
     }
 
+    // Bulletproof empty-response guard: if the tool loop ended with no visible reply and no error,
+    // run ONE final no-tools synthesis turn so the model always gives a direct human answer.
+    if (!finalResponseText.trim() && !lastError) {
+      const synthStep = stepsExecuted + 1
+      messages.push({
+        role: 'user',
+        content:
+          'Now write a clear, helpful, direct reply to the user summarizing the exact numbers and results from the tools you just ran.',
+        timestamp: Date.now(),
+      })
+
+      const synthContext: PiContext = {
+        systemPrompt,
+        messages,
+        tools: undefined,
+      }
+      const synthOpts: SimpleStreamOptions = {
+        sessionId: conversationId,
+        reasoning: undefined,
+        temperature: overrides.temperature,
+        maxTokens: Math.max(1200, overrides.maxTokens ?? 1500),
+      }
+
+      req.onEvent?.({
+        type: 'model_start',
+        step: synthStep,
+        provider: resolved.providerId,
+        model: resolved.modelId,
+      })
+
+      const synthStartedAt = Date.now()
+      let synthStreamedBuf = ''
+      try {
+        let synthMsg
+        if (req.onEvent) {
+          const synthStream = providers.models.streamSimple(resolved.piModel, synthContext, synthOpts)
+          for await (const ev of synthStream) {
+            if (ev.type === 'text_delta' && ev.delta) {
+              synthStreamedBuf += ev.delta
+              req.onEvent({
+                type: 'text_delta',
+                step: synthStep,
+                delta: ev.delta,
+              })
+            }
+          }
+          synthMsg = await synthStream.result()
+        } else {
+          synthMsg = await providers.models.completeSimple(resolved.piModel, synthContext, synthOpts)
+        }
+
+        if (synthMsg.stopReason !== 'error') {
+          if (synthMsg.usage?.totalTokens > 0) {
+            latestContextTokens = synthMsg.usage.totalTokens
+          }
+          const synthTextChunks: string[] = []
+          for (const block of synthMsg.content) {
+            if (block.type === 'text' && block.text) synthTextChunks.push(block.text)
+          }
+          const synthText = synthTextChunks.join('\n').trim() || synthStreamedBuf.trim()
+          if (synthText) {
+            finalResponseText = synthText
+          }
+          trace.push({
+            kind: 'model',
+            id: randomUUID(),
+            at: synthStartedAt,
+            agent: req.agentId,
+            text: synthText,
+            provider: resolved.providerId,
+            model: resolved.modelId,
+            effort: null,
+          })
+        }
+      } catch {
+        // Fall through cleanly to deterministic human fallback below.
+      }
+
+      if (!finalResponseText.trim()) {
+        finalResponseText = buildDeterministicToolFallback(
+          lastSuccessfulTool,
+          collectedLoggedItems,
+          collectedFamilyMessages,
+        )
+        req.onEvent?.({
+          type: 'text_delta',
+          step: synthStep,
+          delta: finalResponseText,
+        })
+      }
+    }
+
     const combinedReasoning = reasoningParts.join('\n\n')
 
     if (lastError) {
@@ -1094,6 +1472,7 @@ export function createAgentRunner(params: {
         trace,
         productCards: collectedProductCards,
         loggedItems: collectedLoggedItems,
+        ...(collectedFamilyMessages.length > 0 ? { familyMessages: collectedFamilyMessages } : {}),
         ...(collectedHuntedRecipes.length > 0 ? { huntedRecipes: collectedHuntedRecipes } : {}),
         ...(collectedRecipeMatches.length > 0 ? { recipeMatches: collectedRecipeMatches } : {}),
         discoveredStores: collectedStores,
@@ -1108,6 +1487,7 @@ export function createAgentRunner(params: {
       conversationId,
       agentId: req.agentId,
       householdId: req.householdId,
+      userId: req.userId ?? null,
       userMessage: req.message,
       attachments: req.attachments,
       assistantMessage: finalResponseText,
@@ -1132,6 +1512,7 @@ export function createAgentRunner(params: {
       trace,
       productCards: collectedProductCards,
       loggedItems: collectedLoggedItems,
+      ...(collectedFamilyMessages.length > 0 ? { familyMessages: collectedFamilyMessages } : {}),
       ...(collectedHuntedRecipes.length > 0 ? { huntedRecipes: collectedHuntedRecipes } : {}),
       ...(collectedRecipeMatches.length > 0 ? { recipeMatches: collectedRecipeMatches } : {}),
       discoveredStores: collectedStores,

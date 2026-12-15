@@ -2,6 +2,8 @@ import {
   createDb,
   createMeiliClient,
   type ComputedRollupMacros,
+  type FamilyMessageCategory,
+  type FamilyMessageSenderKind,
   type FoodLogEntryKind,
   type FoodLogItemMatchConfidence,
   type MealPlanDb,
@@ -314,6 +316,20 @@ export interface StoredConversationMessage {
   createdAt: Date
 }
 
+export interface StoredFamilyMessageRecord {
+  id: string
+  householdId: string
+  fromMemberId: string | null
+  toMemberId: string | null
+  fromUserId: string | null
+  senderKind: FamilyMessageSenderKind
+  category: FamilyMessageCategory
+  body: string
+  linkedHref: string | null
+  readAt: Date | null
+  createdAt: Date
+}
+
 export interface InMemoryAgentStore {
   docOverrides: Map<string, string>
   agentConfigs: Map<string, StoredAgentConfigRecord>
@@ -328,6 +344,7 @@ export interface InMemoryAgentStore {
   householdRecipeBindings: Map<string, StoredHouseholdRecipeBindingRecord[]>
   conversations: Map<string, { id: string; agentId: string; title: string; sessionOverrides: Record<string, unknown> }>
   messages: Map<string, StoredConversationMessage[]>
+  familyMessages: Map<string, StoredFamilyMessageRecord>
   pantryItems: Array<{
     id: string
     householdId: string
@@ -425,6 +442,7 @@ export function createInMemoryAgentStore(): InMemoryAgentStore {
     householdRecipeBindings: new Map(),
     conversations: new Map(),
     messages: new Map(),
+    familyMessages: new Map(),
     pantryItems: [],
     recipes: [],
     mealPlanEntries: [],

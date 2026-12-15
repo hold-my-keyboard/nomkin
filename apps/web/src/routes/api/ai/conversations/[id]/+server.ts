@@ -13,7 +13,7 @@ const UpdateConversationSchema = z.object({
 })
 
 /**
- * GET /api/ai/conversations/:id — household-scoped thread + messages.
+ * GET /api/ai/conversations/:id — strictly private per-user thread + messages for `user_chat`.
  * Site admins may pass `?admin=1` to inspect any background worker trace (Site Admin › Background Jobs & Traces).
  */
 export const GET: RequestHandler = async ({ locals, params, url }) => {
@@ -22,18 +22,33 @@ export const GET: RequestHandler = async ({ locals, params, url }) => {
     const db = getDb()
     const adminView = url.searchParams.get('admin') === '1'
 
-    let conversationScope
+    let conversation: typeof agentConversations.$inferSelect | undefined
     if (adminView) {
-      requireSiteAdmin(locals)
-      conversationScope = eq(agentConversations.id, params.id)
+      const adminUser = requireSiteAdmin(locals)
+      ;[conversation] = await db
+        .select()
+        .from(agentConversations)
+        .where(eq(agentConversations.id, params.id))
+        .limit(1)
+      if (!conversation) throw new ApiError(404, 'Conversation not found')
+      if (conversation.kind === 'user_chat' && conversation.userId !== adminUser.id) {
+        throw new ApiError(404, 'Conversation not found')
+      }
     } else {
-      const { householdId } = await requireHousehold(locals)
-      conversationScope = and(eq(agentConversations.id, params.id), eq(agentConversations.householdId, householdId))
+      const { user, householdId } = await requireHousehold(locals)
+      ;[conversation] = await db
+        .select()
+        .from(agentConversations)
+        .where(and(eq(agentConversations.id, params.id), eq(agentConversations.householdId, householdId)))
+        .limit(1)
+      if (!conversation) throw new ApiError(404, 'Conversation not found')
+      if (conversation.kind === 'user_chat' && conversation.userId !== user.id) {
+        throw new ApiError(404, 'Conversation not found')
+      }
+      if (conversation.kind === 'background_job' && !user.isAdmin) {
+        throw new ApiError(404, 'Conversation not found')
+      }
     }
-
-    const [conversation] = await db.select().from(agentConversations).where(conversationScope).limit(1)
-
-    if (!conversation) throw new ApiError(404, 'Conversation not found')
 
     const messages = await db
       .select()
@@ -49,19 +64,41 @@ export const GET: RequestHandler = async ({ locals, params, url }) => {
 
 export const PATCH: RequestHandler = async ({ locals, params, request }) => {
   try {
-    const { householdId } = await requireHousehold(locals)
+    const { user, householdId } = await requireHousehold(locals)
     if (!isUuid(params.id)) throw new ApiError(400, 'Invalid conversation ID')
     const body = await parseJsonBody(request, UpdateConversationSchema)
+    const db = getDb()
 
-    const [updated] = await getDb()
+    const [existing] = await db
+      .select({
+        id: agentConversations.id,
+        kind: agentConversations.kind,
+        userId: agentConversations.userId,
+      })
+      .from(agentConversations)
+      .where(and(eq(agentConversations.id, params.id), eq(agentConversations.householdId, householdId)))
+      .limit(1)
+
+    if (!existing) throw new ApiError(404, 'Conversation not found')
+    if (existing.kind === 'user_chat' && existing.userId !== user.id) {
+      throw new ApiError(404, 'Conversation not found')
+    }
+    if (existing.kind === 'background_job' && !user.isAdmin) {
+      throw new ApiError(404, 'Conversation not found')
+    }
+
+    const updateConds = [eq(agentConversations.id, params.id), eq(agentConversations.householdId, householdId)]
+    if (existing.kind === 'user_chat') {
+      updateConds.push(eq(agentConversations.userId, user.id))
+    }
+
+    const [updated] = await db
       .update(agentConversations)
       .set({
         ...body,
         updatedAt: new Date(),
       })
-      .where(
-        and(eq(agentConversations.id, params.id), eq(agentConversations.householdId, householdId)),
-      )
+      .where(and(...updateConds))
       .returning()
 
     if (!updated) throw new ApiError(404, 'Conversation not found')
@@ -73,14 +110,36 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
 
 export const DELETE: RequestHandler = async ({ locals, params }) => {
   try {
-    const { householdId } = await requireHousehold(locals)
+    const { user, householdId } = await requireHousehold(locals)
     if (!isUuid(params.id)) throw new ApiError(400, 'Invalid conversation ID')
+    const db = getDb()
 
-    const deleted = await getDb()
+    const [existing] = await db
+      .select({
+        id: agentConversations.id,
+        kind: agentConversations.kind,
+        userId: agentConversations.userId,
+      })
+      .from(agentConversations)
+      .where(and(eq(agentConversations.id, params.id), eq(agentConversations.householdId, householdId)))
+      .limit(1)
+
+    if (!existing) throw new ApiError(404, 'Conversation not found')
+    if (existing.kind === 'user_chat' && existing.userId !== user.id) {
+      throw new ApiError(404, 'Conversation not found')
+    }
+    if (existing.kind === 'background_job' && !user.isAdmin) {
+      throw new ApiError(404, 'Conversation not found')
+    }
+
+    const deleteConds = [eq(agentConversations.id, params.id), eq(agentConversations.householdId, householdId)]
+    if (existing.kind === 'user_chat') {
+      deleteConds.push(eq(agentConversations.userId, user.id))
+    }
+
+    const deleted = await db
       .delete(agentConversations)
-      .where(
-        and(eq(agentConversations.id, params.id), eq(agentConversations.householdId, householdId)),
-      )
+      .where(and(...deleteConds))
       .returning({ id: agentConversations.id })
 
     if (deleted.length === 0) throw new ApiError(404, 'Conversation not found')

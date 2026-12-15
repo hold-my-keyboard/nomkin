@@ -34,6 +34,7 @@
   } from '@lucide/svelte'
   import { api } from '$lib/client/api'
   import { appState, isMemberChild } from '$lib/client/state.svelte'
+  import FamilyInboxDrawer from '$lib/components/FamilyInboxDrawer.svelte'
   import JobQueueDrawer from '$lib/components/JobQueueDrawer.svelte'
   import VoiceModeModal from '$lib/components/VoiceModeModal.svelte'
 
@@ -68,19 +69,26 @@
     }
   })
 
-  const primaryNav = [
+  const primaryNav: Array<{
+    href: string
+    label: string
+    icon: typeof LayoutDashboard
+    sprites?: readonly [string, string]
+  }> = [
     { href: '/', label: 'Dashboard', icon: LayoutDashboard },
     { href: '/log', label: 'Food Log', icon: UtensilsCrossed },
     { href: '/catalog', label: 'Product Catalog', icon: PackageSearch },
     { href: '/pantry', label: 'Pantry', icon: Refrigerator },
     { href: '/meals', label: 'Meals & Cookbook', icon: ChefHat },
     { href: '/stores', label: 'Stores & Groceries', icon: Store },
-    { href: '/chat', label: 'Kitchen Chat', icon: Sparkles },
+    { href: '/chat', label: 'Crew', icon: Sparkles, sprites: ['/brand/staff/chat.png', '/brand/staff/chef.png'] },
   ]
 
   const currentPath = $derived(page.url.pathname)
+  const isChatRoute = $derived(currentPath === '/chat' || currentPath.startsWith('/chat/'))
 
   const pageTitle = $derived.by(() => {
+    if (isChatRoute) return 'Crew'
     const exact = primaryNav.find((n) => n.href === currentPath)
     if (exact) return exact.label
     if (currentPath.startsWith('/meals/recipes/')) return 'Meals & Cookbook'
@@ -243,7 +251,14 @@
             : 'text-fg/85 hover:bg-hover hover:text-fg'
         }`}
       >
-        <Icon class={`h-4 w-4 shrink-0 ${active ? 'text-primary' : 'text-muted'}`} />
+        {#if item.sprites}
+          <span class="relative inline-flex h-5 w-7 shrink-0 items-center" aria-hidden="true">
+            <img src={item.sprites[1]} alt="" class="absolute right-0 top-0.5 h-[18px] w-[18px] pixel-art opacity-90" />
+            <img src={item.sprites[0]} alt="" class="relative z-10 h-[18px] w-[18px] pixel-art drop-shadow-2xs" />
+          </span>
+        {:else}
+          <Icon class={`h-4 w-4 shrink-0 ${active ? 'text-primary' : 'text-muted'}`} />
+        {/if}
         <span class="truncate">{item.label}</span>
       </a>
     {/each}
@@ -390,7 +405,7 @@
   </div>
 {/snippet}
 
-<div class="flex min-h-dvh bg-bg text-fg">
+<div class={`flex bg-bg text-fg ${isChatRoute ? 'h-dvh overflow-hidden' : 'min-h-dvh'}`}>
   <!-- Desktop Left Workspace Sidebar -->
   <aside class="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col border-r border-border bg-sidebar">
     {@render sidebarBody(false)}
@@ -410,7 +425,7 @@
   </Sheet>
 
   <!-- Right Main Column -->
-  <div class="flex min-w-0 flex-1 flex-col">
+  <div class="flex min-w-0 min-h-0 flex-1 flex-col">
     <!-- Calm Top Header -->
     <header class="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-border bg-surface/90 px-4 lg:px-6 backdrop-blur">
       <div class="flex items-center gap-3 min-w-0">
@@ -436,6 +451,7 @@
 
       <div class="flex items-center gap-2 shrink-0">
         {#if appState.user}
+          <FamilyInboxDrawer />
           <!-- Unified AI Job Queue pill + slide-over drawer (live SSE) -->
           <JobQueueDrawer />
         {/if}
@@ -466,7 +482,11 @@
     {/if}
 
     <!-- Page Content -->
-    <main class="flex-1 min-w-0 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
+    <main
+      class={isChatRoute
+        ? 'flex-1 min-h-0 min-w-0 flex flex-col w-full'
+        : 'flex-1 min-w-0 p-4 lg:p-6 max-w-[1440px] w-full mx-auto'}
+    >
       {@render children?.()}
     </main>
   </div>

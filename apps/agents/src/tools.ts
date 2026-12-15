@@ -79,6 +79,7 @@ import type { ProviderManager } from './providers'
 import type { RecipeHunter } from './recipe-hunter'
 import type { AgentRunner } from './runner'
 import type { LocalStoreMatcher } from './store-matcher'
+import { buildAppWideTools } from './tools-app-wide'
 import { buildCookbookTools } from './tools-cookbook'
 import {
   buildFoodLogTools,
@@ -168,6 +169,7 @@ export interface ToolExecutionContext {
   storeMatcher?: LocalStoreMatcher
   enqueueSolidify?: SolidifyEnqueuer
   householdId?: string
+  userId?: string | null
   scope?: SecretScope
   memberId?: string
   sessionId: string
@@ -175,6 +177,7 @@ export interface ToolExecutionContext {
   decisionModelId?: string | null
   collectedProductCards: ProductCardSummary[]
   collectedLoggedItems: LoggedItemSummary[]
+  collectedFamilyMessages?: Array<Record<string, unknown>>
   collectedHuntedRecipes?: unknown[]
   collectedRecipeMatches?: unknown[]
   collectedStores?: ScoutDiscoveredStore[]
@@ -186,6 +189,7 @@ export interface ToolExecutionContext {
 
 export interface RegisteredTool {
   name: string
+  description?: string
   parameters: Record<string, unknown>
   execute(args: unknown, ctx: ToolExecutionContext): Promise<unknown>
 }
@@ -3460,11 +3464,13 @@ const searchDishFamiliesTool: RegisteredTool = {
 
 const defaultFoodLogTools = buildFoodLogTools()
 const defaultCookbookTools = buildCookbookTools()
+const defaultAppWideTools = buildAppWideTools()
 
 function wrapFoodLogTool(name: keyof typeof defaultFoodLogTools): RegisteredTool {
   const base = defaultFoodLogTools[name]!
   return {
     name: base.name,
+    description: base.description,
     parameters: base.parameters,
     async execute(args, ctx) {
       if (ctx.enqueueSolidify) {
@@ -3480,6 +3486,7 @@ function wrapCookbookTool(name: keyof typeof defaultCookbookTools): RegisteredTo
   const base = defaultCookbookTools[name]!
   return {
     name: base.name,
+    description: base.description,
     parameters: base.parameters,
     async execute(args, ctx) {
       const hasRuntimeDeps = Boolean(
@@ -3522,6 +3529,10 @@ export const TOOL_REGISTRY: Record<string, RegisteredTool> = {
   log_meal_capture: wrapFoodLogTool('log_meal_capture'),
   decompose_meal_capture: wrapFoodLogTool('decompose_meal_capture'),
   save_meal_items: wrapFoodLogTool('save_meal_items'),
+  get_day_food_logs: wrapFoodLogTool('get_day_food_logs'),
+  update_food_log: wrapFoodLogTool('update_food_log'),
+  delete_food_log: wrapFoodLogTool('delete_food_log'),
+  ...defaultAppWideTools,
   medical_rag: medicalRagTool,
   pantry_lookup: pantryLookupTool,
   recipe_search: recipeSearchTool,
@@ -3554,9 +3565,12 @@ export function buildPiTools(params: {
   for (const name of params.enabledToolNames) {
     const tool = TOOL_REGISTRY[name]
     if (!tool) continue
+    const docDesc = params.docsManager.getToolDescription(params.registry, tool.name, params.templateValues)
+    const description =
+      docDesc === `Execute the ${tool.name} tool.` && tool.description ? tool.description : docDesc
     result.push({
       name: tool.name,
-      description: params.docsManager.getToolDescription(params.registry, tool.name, params.templateValues),
+      description,
       parameters: tool.parameters,
     })
   }

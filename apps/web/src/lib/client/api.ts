@@ -775,11 +775,33 @@ export interface ShoppingListDTO {
 export interface AgentConversationDTO {
   id: string
   householdId: string | null
+  userId?: string | null
   agentId: string
   title: string
   sessionOverrides: AgentSessionOverrides
   updatedAt: string
   createdAt: string
+}
+
+export type FamilyMessageSenderKind = 'member' | 'pip'
+export type FamilyMessageCategory = 'note' | 'meal_idea' | 'grocery' | 'nudge'
+
+export interface FamilyMessageDTO {
+  id: string
+  householdId: string
+  fromMemberId: string | null
+  toMemberId: string | null
+  fromUserId: string | null
+  senderKind: FamilyMessageSenderKind
+  category: FamilyMessageCategory
+  body: string
+  linkedHref: string | null
+  readAt: string | null
+  createdAt: string
+  fromMemberName: string | null
+  toMemberName: string | null
+  isMine: boolean
+  isUnread: boolean
 }
 
 export interface AgentMessageDTO {
@@ -1017,6 +1039,55 @@ export const api = {
     return request<{ ok: boolean; householdId?: string; error?: string }>(`/api/invites/${encodeURIComponent(token)}/accept`, {
       method: 'POST',
     })
+  },
+
+  // --- Family Messages ---
+  async listFamilyMessages(): Promise<{
+    messages: FamilyMessageDTO[]
+    unreadCount: number
+    myMemberId: string | null
+  }> {
+    const res = await request<{
+      ok?: boolean
+      messages?: FamilyMessageDTO[]
+      unreadCount?: number
+      myMemberId?: string | null
+    }>('/api/family-messages')
+    const messages = asArray<FamilyMessageDTO>(res.messages)
+    return {
+      messages,
+      unreadCount: typeof res.unreadCount === 'number' ? res.unreadCount : messages.filter((m) => m.isUnread).length,
+      myMemberId: res.myMemberId ?? null,
+    }
+  },
+
+  sendFamilyMessage(body: {
+    toMemberId?: string | null
+    body: string
+    category?: FamilyMessageCategory
+    linkedHref?: string | null
+  }) {
+    return request<{ ok: boolean; message: FamilyMessageDTO }>('/api/family-messages', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  },
+
+  markFamilyMessageRead(id: string, read = true) {
+    return request<{ ok: boolean; message: FamilyMessageDTO }>(
+      `/api/family-messages/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ read }),
+      },
+    )
+  },
+
+  deleteFamilyMessage(id: string) {
+    return request<{ ok: boolean; deletedId?: string }>(
+      `/api/family-messages/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    )
   },
 
   // --- Admin › 4-Lane AI Providers, Capabilities, Agents & Docs ---

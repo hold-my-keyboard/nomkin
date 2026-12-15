@@ -30,6 +30,7 @@
     type ThemePreference,
   } from '@meal-plan/ui'
   import { appState } from '$lib/client/state.svelte'
+  import FamilyInboxDrawer from '$lib/components/FamilyInboxDrawer.svelte'
   import JobQueueDrawer from '$lib/components/JobQueueDrawer.svelte'
   import { createMobileShellContext } from './_lib/context.svelte'
 
@@ -134,6 +135,7 @@
 
         <div class="flex items-center gap-1 shrink-0">
           {#if shell.user?.id}
+            <FamilyInboxDrawer compact={true} userId={shell.user.id} members={shell.members} />
             <JobQueueDrawer compact={true} userId={shell.user.id} />
           {/if}
           {#if shell.totalPendingCount > 0}

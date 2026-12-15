@@ -15,7 +15,7 @@ const CreateConversationSchema = z.object({
 
 /**
  * GET /api/ai/conversations
- * - Default: ONLY human-facing `user_chat` threads for the household (Kitchen AI sidebar).
+ * - Default: ONLY the signed-in user's own human-facing `user_chat` threads in the household (Kitchen AI sidebar).
  * - `?kind=background_job`: internal worker traces — site admins only. Add `&all=1` to span every household.
  */
 export const GET: RequestHandler = async ({ locals, url }) => {
@@ -33,8 +33,9 @@ export const GET: RequestHandler = async ({ locals, url }) => {
         conds.push(eq(agentConversations.householdId, householdId))
       }
     } else {
-      const { householdId } = await requireHousehold(locals)
+      const { user, householdId } = await requireHousehold(locals)
       conds.push(eq(agentConversations.householdId, householdId))
+      conds.push(eq(agentConversations.userId, user.id))
     }
     if (agentId) conds.push(eq(agentConversations.agentId, agentId))
 

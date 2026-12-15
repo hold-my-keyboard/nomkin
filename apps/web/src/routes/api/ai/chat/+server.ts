@@ -1,7 +1,7 @@
 import type { RequestHandler } from './$types'
 import { isBackgroundAgent } from '@meal-plan/ai'
-import { agentConversations } from '@meal-plan/db'
-import { and, eq } from 'drizzle-orm'
+import { agentConversations, householdMembers } from '@meal-plan/db'
+import { and, asc, eq } from 'drizzle-orm'
 import { z } from 'zod'
 import { callAgentsJson } from '$lib/server/agents-proxy'
 import { requireHousehold } from '$lib/server/auth'
@@ -44,7 +44,11 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     if (conversationId) {
       if (!isUuid(conversationId)) throw new ApiError(400, 'Invalid conversationId')
       const [existing] = await db
-        .select({ id: agentConversations.id, kind: agentConversations.kind })
+        .select({
+          id: agentConversations.id,
+          kind: agentConversations.kind,
+          userId: agentConversations.userId,
+        })
         .from(agentConversations)
         .where(
           and(
@@ -59,6 +63,9 @@ export const POST: RequestHandler = async ({ locals, request }) => {
           code: 'BACKGROUND_CONVERSATION',
         })
       }
+      if (existing.userId !== user.id) {
+        throw new ApiError(404, 'Conversation not found')
+      }
 
       await db
         .update(agentConversations)
@@ -66,7 +73,13 @@ export const POST: RequestHandler = async ({ locals, request }) => {
           updatedAt: new Date(),
           ...(body.sessionOverrides ? { sessionOverrides: body.sessionOverrides } : {}),
         })
-        .where(eq(agentConversations.id, conversationId))
+        .where(
+          and(
+            eq(agentConversations.id, conversationId),
+            eq(agentConversations.householdId, householdId),
+            eq(agentConversations.userId, user.id),
+          ),
+        )
     } else {
       const title =
         body.message.length > 64 ? `${body.message.slice(0, 61).trim()}...` : body.message
@@ -84,6 +97,25 @@ export const POST: RequestHandler = async ({ locals, request }) => {
       conversationId = created?.id ?? null
     }
 
+    let resolvedMemberId: string | null = null
+    if (body.memberId) {
+      const [requestedMember] = await db
+        .select({ id: householdMembers.id })
+        .from(householdMembers)
+        .where(and(eq(householdMembers.id, body.memberId), eq(householdMembers.householdId, householdId)))
+        .limit(1)
+      if (!requestedMember) throw new ApiError(404, 'Household member not found')
+      resolvedMemberId = requestedMember.id
+    } else {
+      const [ownMember] = await db
+        .select({ id: householdMembers.id })
+        .from(householdMembers)
+        .where(and(eq(householdMembers.householdId, householdId), eq(householdMembers.userId, user.id)))
+        .orderBy(asc(householdMembers.createdAt))
+        .limit(1)
+      resolvedMemberId = ownMember?.id ?? null
+    }
+
     const agentRes = await callAgentsJson<Record<string, unknown>>(
       `/api/agents/${encodeURIComponent(body.agentId)}/turn`,
       {
@@ -91,8 +123,9 @@ export const POST: RequestHandler = async ({ locals, request }) => {
         body: {
           conversationId: conversationId ?? undefined,
           householdId,
+          userId: user.id,
           scope: householdScope(householdId),
-          memberId: body.memberId ?? undefined,
+          memberId: resolvedMemberId ?? undefined,
           message: body.message,
           attachments: body.attachments,
           sessionOverrides: body.sessionOverrides,

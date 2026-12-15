@@ -141,37 +141,68 @@ export function staffForJobType(jobType: string | null | undefined): NomkinStaff
 }
 
 export function staffForToolName(toolName: string | null | undefined): NomkinStaffMember {
-  const name = (toolName ?? '').toLowerCase()
+  const name = (toolName ?? '').trim().toLowerCase()
   if (
-    name.includes('research_product') ||
-    name.includes('search_catalog') ||
-    name.includes('search_web') ||
-    name.includes('lookup_barcode') ||
-    name.includes('medical_rag')
+    name === 'get_day_food_logs' ||
+    name === 'check_day_food_logs' ||
+    name === 'get_household_overview' ||
+    name === 'update_member_targets' ||
+    name === 'send_family_message' ||
+    name === 'get_family_messages' ||
+    name === 'mark_family_message_read'
   ) {
-    return NOMKIN_STAFF.researcher
+    return NOMKIN_STAFF.chat
   }
   if (name.includes('vision') || name.includes('photo')) {
     return NOMKIN_STAFF.vision
   }
   if (
+    name.includes('search_catalog') ||
+    name.includes('research_product') ||
+    name.includes('save_product_card') ||
+    name.includes('compare_swaps') ||
+    name.includes('archive_product_card') ||
+    name.includes('search_web') ||
+    name.includes('extract_page') ||
+    name.includes('lookup_barcode') ||
+    name.includes('medical_rag')
+  ) {
+    return NOMKIN_STAFF.researcher
+  }
+  if (
+    name === 'match_recipe_to_stores' ||
     name.includes('store') ||
     name.includes('deal') ||
     name.includes('shopping') ||
+    name.includes('haul') ||
     name.includes('grocery')
   ) {
     return NOMKIN_STAFF.shopper
   }
-  if (name.includes('recipe') || name.includes('cookbook') || name.includes('wiki')) {
+  if (
+    name === 'hunt_recipes' ||
+    name === 'import_recipe_url' ||
+    name === 'propose_recipe_promotion' ||
+    name.includes('recipe') ||
+    name.includes('cookbook') ||
+    name.includes('dish_families') ||
+    name.includes('wiki')
+  ) {
     return NOMKIN_STAFF.scribe
   }
   if (
+    name.includes('log_meal_capture') ||
     name.includes('log_meal') ||
     name.includes('log_food') ||
     name.includes('update_food_log') ||
+    name.includes('delete_food_log') ||
     name.includes('solidify') ||
-    name.includes('plan') ||
-    name.includes('pantry')
+    name.includes('get_meal_plan') ||
+    name.includes('save_meal_plan') ||
+    name.includes('meal_plan') ||
+    name.includes('pantry') ||
+    name.includes('decompose_meal') ||
+    name.includes('save_meal_items')
   ) {
     return NOMKIN_STAFF.chef
   }
@@ -256,9 +287,9 @@ export function routeIdleTips(pathname: string): readonly string[] {
 
 export function friendlyToolSpeech(toolName: string | null | undefined, detail?: string | null): string {
   const cleanDetail = (detail ?? '').trim()
-  const name = (toolName ?? '').toLowerCase()
+  const name = (toolName ?? '').trim().toLowerCase()
   if (name === 'get_day_food_logs' || name === 'check_day_food_logs') {
-    return 'Checking your timeline…'
+    return 'Checking your food log & totals…'
   }
   if (name === 'log_meal_capture' || name === 'log_food') {
     return cleanDetail ? `Logging ${cleanDetail} onto your timeline!` : 'Plating your meal onto your timeline!'
@@ -266,14 +297,53 @@ export function friendlyToolSpeech(toolName: string | null | undefined, detail?:
   if (name === 'update_food_log') {
     return 'Updating your existing food entry cleanly!'
   }
+  if (name === 'delete_food_log') {
+    return 'Removing that entry from your log…'
+  }
+  if (name === 'get_household_overview') {
+    return 'Checking family profiles & targets…'
+  }
+  if (name === 'update_member_targets') {
+    return 'Updating your daily nutrition targets…'
+  }
+  if (name === 'get_meal_plan') {
+    return 'Checking this week’s meal plan…'
+  }
+  if (name === 'save_meal_plan') {
+    return 'Adding meals to your weekly plan…'
+  }
+  if (name === 'get_shopping_lists') {
+    return 'Checking your grocery lists…'
+  }
+  if (name === 'add_shopping_list_item' || name === 'manage_shopping_list') {
+    return 'Updating your grocery list…'
+  }
+  if (name === 'get_store_deals') {
+    return 'Checking local store deals…'
+  }
+  if (name === 'optimize_haul') {
+    return 'Planning the smartest grocery run…'
+  }
   if (name === 'search_catalog') {
     return cleanDetail ? `Checking catalog for ${cleanDetail}…` : 'Checking the product catalog…'
   }
   if (name === 'research_product') {
     return cleanDetail ? `Inspecting real nutrition labels for ${cleanDetail}…` : 'Sniffing out verified nutrition labels…'
   }
+  if (name === 'save_product_card') {
+    return 'Saving that verified product card…'
+  }
+  if (name === 'compare_swaps') {
+    return 'Comparing smarter product swaps…'
+  }
+  if (name === 'archive_product_card') {
+    return 'Cleaning up that product card…'
+  }
   if (name === 'search_web') {
     return 'Checking live nutrition sources on the web…'
+  }
+  if (name === 'extract_page') {
+    return 'Reading nutrition details from that page…'
   }
   if (name === 'medical_rag') {
     return 'Checking evidence-based nutrition science…'
@@ -281,17 +351,29 @@ export function friendlyToolSpeech(toolName: string | null | undefined, detail?:
   if (name === 'pantry_lookup') {
     return 'Checking your saved kitchen staples…'
   }
-  if (name === 'recipe_search' || name === 'get_recipe_wiki') {
+  if (name === 'recipe_search' || name === 'get_recipe_wiki' || name === 'list_cookbooks' || name === 'search_dish_families') {
     return 'Flipping through your cookbooks…'
   }
   if (name === 'hunt_recipes') {
     return 'Hunting down delicious recipe ideas!'
+  }
+  if (name === 'import_recipe_url') {
+    return 'Importing that recipe into your cookbook…'
   }
   if (name === 'match_recipe_to_stores') {
     return 'Matching recipe ingredients to your local stores!'
   }
   if (name === 'propose_recipe_promotion') {
     return 'Checking Global Cookbook for similar recipes…'
+  }
+  if (name === 'send_family_message') {
+    return 'Delivering your message to the family…'
+  }
+  if (name === 'get_family_messages') {
+    return 'Checking your family inbox…'
+  }
+  if (name === 'mark_family_message_read') {
+    return 'Marking family messages as read…'
   }
   if (cleanDetail) return cleanDetail
   return 'Working on it…'

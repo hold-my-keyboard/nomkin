@@ -2,26 +2,34 @@
   import { onMount, tick } from 'svelte'
   import type { AgentEffort, AgentSessionOverrides, AgentTraceEntry } from '@meal-plan/ai'
   import { formatCents } from '@meal-plan/domain'
-  import { Badge, Button, Popover, ProductCard, VoiceInput } from '@meal-plan/ui'
+  import { Badge, Button, ProductCard, Sheet, VoiceInput } from '@meal-plan/ui'
   import {
     ArrowUp,
+    ArrowUpRight,
     AudioWaveform,
     BookMarked,
     CalendarDays,
-    Check,
+    Camera,
     CheckCircle2,
-    ChefHat,
-    ChevronDown,
     Clock,
     Download,
     ExternalLink,
+    Eye,
+    Flame,
+    ImageOff,
     ImagePlus,
     Loader2,
+    Lock,
+    Mail,
+    MapPin,
     MessageSquarePlus,
     PackageCheck,
     PanelLeft,
-    Sparkles,
+    PanelLeftClose,
+    ShoppingBag,
+    Sprout,
     Store,
+    Tag,
     Trash2,
     UtensilsCrossed,
     X,
@@ -32,6 +40,7 @@
     type AgentConfigDTO,
     type AgentConversationDTO,
     type AgentMessageDTO,
+    type LogsDayResponse,
     type ProductDTO,
     type ProviderRecordDTO,
   } from '$lib/client/api'
@@ -44,59 +53,155 @@
     type NomkinStaffMember,
   } from '$lib/client/nomkin-staff'
   import { appState, startOfWeekIso, todayIso } from '$lib/client/state.svelte'
-  import AgentSessionHeader from '$lib/components/AgentSessionHeader.svelte'
+  import AgentSessionHeader, {
+    buildSessionModelOverrides,
+    resolveSessionModelState,
+  } from '$lib/components/AgentSessionHeader.svelte'
   import MarkdownView from '$lib/components/MarkdownView.svelte'
   import NomkinActor from '$lib/components/nomkin/NomkinActor.svelte'
   import TurnTracePanel from '$lib/components/TurnTracePanel.svelte'
 
-  /** Human-facing Kitchen AI assistants only — background workers never appear here. */
-  const ASSISTANTS = [
+  interface StarterActionCard {
+    title: string
+    preview: string
+    prompt: string
+    icon: typeof Flame
+    iconTone: string
+  }
+
+  interface AssistantDef {
+    id: 'kitchen-chat' | 'meal-planner' | 'store-scout'
+    name: string
+    role: string
+    staffId: 'chat' | 'chef' | 'shopper'
+    cards: readonly StarterActionCard[]
+  }
+
+  /** Human-facing squad leads only — background workers never appear here. */
+  const ASSISTANTS: readonly AssistantDef[] = [
     {
       id: 'kitchen-chat',
       name: 'Pip',
-      blurb: 'Your kitchen buddy — chat naturally, share photos, or log meals.',
-      staffId: 'chat' as const,
-      icon: ChefHat,
-      starters: [
-        'Log my breakfast: 2 scrambled eggs, toast, and black coffee at 8am',
-        'How are my calories and protein looking so far today?',
-        'Suggest a high-protein meal I can build from verified products',
-        'Find a lower-calorie alternative for coffee creamer',
+      role: 'Kitchen Buddy',
+      staffId: 'chat',
+      cards: [
+        {
+          title: 'Today’s Totals',
+          preview: 'How am I doing on calories and protein so far?',
+          prompt: 'How am I doing on calories and protein so far today?',
+          icon: Flame,
+          iconTone: 'bg-streak/12 text-streak',
+        },
+        {
+          title: 'Log a Meal or Photo',
+          preview: 'Log what I ate or inspect a photo',
+          prompt: 'I want to log a meal — check what I have logged today so far, and I will tell you what I ate or drop a photo.',
+          icon: Camera,
+          iconTone: 'bg-xp/12 text-xp',
+        },
+        {
+          title: 'Weekly Meal Plan',
+          preview: 'What’s on our meal plan this week?',
+          prompt: 'What’s on our meal plan this week?',
+          icon: CalendarDays,
+          iconTone: 'bg-primary/12 text-primary',
+        },
+        {
+          title: 'Family Messages',
+          preview: 'Check my family inbox or send a note',
+          prompt: 'Check my family inbox for any new messages.',
+          icon: Mail,
+          iconTone: 'bg-level/12 text-level',
+        },
       ],
     },
     {
       id: 'meal-planner',
       name: 'Miso',
-      blurb: 'Weekly family meal plans built from your cookbooks, deals and goals.',
-      staffId: 'chef' as const,
-      icon: CalendarDays,
-      starters: [
-        'Plan 5 quick weeknight meals my whole family will eat',
-        'Build a high-protein meal prep plan for this week',
-        'Build a balanced 7-day meal plan around our calorie targets',
-        'Find kid-friendly meal ideas with extra protein and veggies',
+      role: 'Meal Chef',
+      staffId: 'chef',
+      cards: [
+        {
+          title: 'Quick Weeknight Plan',
+          preview: 'Plan 5 fast meals my whole family will eat',
+          prompt: 'Plan 5 quick weeknight meals my whole family will eat',
+          icon: CalendarDays,
+          iconTone: 'bg-primary/12 text-primary',
+        },
+        {
+          title: 'High-Protein Prep',
+          preview: 'Build a high-protein meal prep plan for this week',
+          prompt: 'Build a high-protein meal prep plan for this week',
+          icon: Flame,
+          iconTone: 'bg-streak/12 text-streak',
+        },
+        {
+          title: 'Balanced 7-Day Week',
+          preview: 'Build a balanced week around our calorie targets',
+          prompt: 'Build a balanced 7-day meal plan around our calorie targets',
+          icon: UtensilsCrossed,
+          iconTone: 'bg-xp/12 text-xp',
+        },
+        {
+          title: 'Kid-Friendly Ideas',
+          preview: 'Meals with extra protein and veggies kids enjoy',
+          prompt: 'Find kid-friendly meal ideas with extra protein and veggies',
+          icon: Sprout,
+          iconTone: 'bg-success/12 text-success',
+        },
       ],
     },
     {
       id: 'store-scout',
       name: 'Dash',
-      blurb: 'Local stores, weekly deals and smarter shopping trips.',
-      staffId: 'shopper' as const,
-      icon: Store,
-      starters: [
-        'What are the best deals at my approved stores this week?',
-        'Which store near me is cheapest for my shopping list?',
-        'Find a farmers market close to me this weekend',
-        'Split my list across stores to save the most money',
+      role: 'Store Runner',
+      staffId: 'shopper',
+      cards: [
+        {
+          title: 'This Week’s Deals',
+          preview: 'Best deals at my approved local stores',
+          prompt: 'What are the best deals at my approved stores this week?',
+          icon: Tag,
+          iconTone: 'bg-streak/12 text-streak',
+        },
+        {
+          title: 'Cheapest Grocery Run',
+          preview: 'Which store near me is cheapest for my list?',
+          prompt: 'Which store near me is cheapest for my shopping list?',
+          icon: ShoppingBag,
+          iconTone: 'bg-primary/12 text-primary',
+        },
+        {
+          title: 'Local Farmers Markets',
+          preview: 'Find fresh markets close to me this weekend',
+          prompt: 'Find a farmers market close to me this weekend',
+          icon: MapPin,
+          iconTone: 'bg-success/12 text-success',
+        },
+        {
+          title: 'Multi-Store Split',
+          preview: 'Split my shopping list across stores to save',
+          prompt: 'Split my list across stores to save the most money',
+          icon: Store,
+          iconTone: 'bg-xp/12 text-xp',
+        },
       ],
     },
-  ] as const
+  ]
 
-  type Assistant = (typeof ASSISTANTS)[number]
   type LoggedItem = NonNullable<AgentMessageDTO['loggedItems']>[number] & {
     logDate?: string
     mealSlot?: string
     itemCount?: number
+  }
+
+  interface SentFamilyMessageView {
+    id?: string
+    toMemberId?: string | null
+    toMemberName?: string | null
+    category?: string
+    body?: string
+    linkedHref?: string | null
   }
 
   interface HuntedRecipeCardView {
@@ -142,26 +247,41 @@
 
   type RichChatMessage = AgentMessageDTO & {
     loggedItems?: LoggedItem[]
+    familyMessages?: SentFamilyMessageView[]
     huntedRecipes?: HuntedRecipeCardView[]
     recipeMatches?: RecipeStoreMatchView[]
     imagePreviews?: Array<{ filename: string; dataUrl: string }>
   }
 
-  function assistantFor(agentId: string | null | undefined): Assistant {
-    return ASSISTANTS.find((a) => a.id === agentId) ?? ASSISTANTS[0]
+  const MAX_ATTACHED_PHOTOS = 4
+  const MAX_IMAGE_BYTES = 4 * 1024 * 1024
+  const COMPRESS_THRESHOLD_BYTES = 1.5 * 1024 * 1024
+
+  function assistantFor(agentId: string | null | undefined): AssistantDef {
+    return ASSISTANTS.find((a) => a.id === agentId) ?? ASSISTANTS[0]!
   }
 
   let conversations = $state<AgentConversationDTO[]>([])
   let activeConversationId = $state<string | null>(null)
   let messages = $state<RichChatMessage[]>([])
-  let selectedAgentId = $state<string>('kitchen-chat')
+  let selectedAgentId = $state<AssistantDef['id']>('kitchen-chat')
 
   let providers = $state<ProviderRecordDTO[]>([])
+  let providersLoaded = $state(false)
   let agentConfigs = $state<AgentConfigDTO[]>([])
   let sessionOverrides = $state<AgentSessionOverrides>({})
 
+  // Live Personal Day HUD + Family Inbox count for the left rail
+  let dayHud = $state<LogsDayResponse | null>(null)
+  let loadingHud = $state(false)
+  let familyUnreadCount = $state(0)
+  let lastHudKey: string | null = null
+
   let composer = $state('')
   let pendingPhotos = $state<PendingPhotoAttachment[]>([])
+  let queuedPhotosForVisionSwitch = $state<File[]>([])
+  let visionNoticeOpen = $state(false)
+  let dragDepth = $state(0)
   let sending = $state(false)
   let liveActor = $state<NomkinStaffMember>(NOMKIN_STAFF.chat)
   let liveMood = $state<NomkinMood>('dance')
@@ -171,7 +291,7 @@
   let photoInputEl = $state<HTMLInputElement | null>(null)
   let loadingThread = $state(false)
   let loadingList = $state(true)
-  let assistantMenuOpen = $state(false)
+  let sidebarOpen = $state(true)
   let mobileHistoryOpen = $state(false)
   let streamEl = $state<HTMLDivElement | null>(null)
   let busyCards = $state<Record<string, 'log' | 'list' | 'done-log' | 'done-list'>>({})
@@ -181,6 +301,74 @@
 
   const assistant = $derived(assistantFor(selectedAgentId))
   const currentAgentConfig = $derived(agentConfigs.find((a) => a.agentId === selectedAgentId) ?? null)
+  const modelState = $derived(
+    resolveSessionModelState({
+      agentId: selectedAgentId,
+      agentConfig: currentAgentConfig,
+      providers,
+      overrides: sessionOverrides,
+    }),
+  )
+  const canAttachImages = $derived(modelState.canAttachImages)
+  const hasAnyChatProvider = $derived(modelState.chatProviders.length > 0)
+  const bestVisionFallback = $derived(modelState.bestVisionFallback)
+  const activeModelLabel = $derived(
+    modelState.currentModelLabel || modelState.currentModelId || 'This model',
+  )
+  const isDraggingFiles = $derived(dragDepth > 0)
+
+  const userFirstName = $derived.by(() => {
+    const raw = (
+      appState.currentUserMember?.displayName ??
+      appState.user?.name ??
+      appState.activeMember?.displayName ??
+      ''
+    ).trim()
+    return raw ? (raw.split(/\s+/)[0] ?? raw) : ''
+  })
+
+  // Live Day HUD derived math
+  const dayTargetCal = $derived(
+    dayHud?.target?.calories ?? appState.activeMember?.dailyCalorieTarget ?? 2000,
+  )
+  const dayCalories = $derived(Math.round(dayHud?.totals.calories ?? 0))
+  const dayProtein = $derived(Math.round(dayHud?.totals.proteinG ?? 0))
+  const dayCarbs = $derived(Math.round(dayHud?.totals.carbsG ?? 0))
+  const dayFat = $derived(Math.round(dayHud?.totals.fatG ?? 0))
+  const dayFiber = $derived(Math.round(dayHud?.totals.fiberG ?? 0))
+  const dayCalPct = $derived(
+    dayTargetCal > 0 ? Math.min(100, Math.round((dayCalories / dayTargetCal) * 100)) : 0,
+  )
+  const dayRemainingCal = $derived(Math.max(0, Math.round(dayTargetCal - dayCalories)))
+
+  const emptyStateSubtitle = $derived.by(() => {
+    if (appState.isKidProfile) {
+      return 'Growth-positive mode · Private to you'
+    }
+    if (dayHud && dayTargetCal > 0) {
+      if (dayCalories < dayTargetCal) {
+        return `${dayRemainingCal.toLocaleString()} kcal remaining today · Private to you`
+      }
+      return `${dayCalories.toLocaleString()} / ${Math.round(dayTargetCal).toLocaleString()} kcal today · Private to you`
+    }
+    return 'Private to you · Ask anything or drop a photo'
+  })
+
+  // 3-Buddy Party Lineup: selected buddy stands center stage, other two flank left & right
+  const partyLineup = $derived.by(() => {
+    const pip = ASSISTANTS[0]!
+    const miso = ASSISTANTS[1]!
+    const dash = ASSISTANTS[2]!
+    if (selectedAgentId === 'meal-planner') return [pip, miso, dash] as const
+    if (selectedAgentId === 'store-scout') return [miso, dash, pip] as const
+    return [miso, pip, dash] as const
+  })
+
+  const showVisionNotice = $derived(
+    providersLoaded &&
+      !canAttachImages &&
+      (visionNoticeOpen || pendingPhotos.length > 0 || queuedPhotosForVisionSwitch.length > 0),
+  )
 
   const groupedConversations = $derived.by(() => {
     const startOfToday = new Date()
@@ -200,22 +388,91 @@
     return groups.filter((g) => g.items.length > 0)
   })
 
-  /** Recover inline Product Cards, logged meals, hunted recipes & store matches from persisted tool traces. */
+  function parseFamilyMessageFromPayload(
+    raw: Record<string, unknown>,
+    inputRaw?: string,
+  ): SentFamilyMessageView | null {
+    const candidate =
+      (raw.message && typeof raw.message === 'object' ? (raw.message as Record<string, unknown>) : null) ??
+      (raw.familyMessage && typeof raw.familyMessage === 'object'
+        ? (raw.familyMessage as Record<string, unknown>)
+        : null) ??
+      raw
+
+    let inputParsed: Record<string, unknown> = {}
+    if (inputRaw) {
+      try {
+        const parsed = JSON.parse(inputRaw)
+        if (parsed && typeof parsed === 'object') inputParsed = parsed as Record<string, unknown>
+      } catch {
+        // ignore non-JSON input
+      }
+    }
+
+    const toMemberId =
+      typeof candidate.toMemberId === 'string'
+        ? candidate.toMemberId
+        : typeof inputParsed.toMemberId === 'string'
+          ? inputParsed.toMemberId
+          : null
+
+    let toMemberName =
+      typeof candidate.toMemberName === 'string'
+        ? candidate.toMemberName
+        : typeof candidate.recipientName === 'string'
+          ? candidate.recipientName
+          : typeof candidate.recipient === 'string'
+            ? candidate.recipient
+            : typeof inputParsed.toMemberName === 'string'
+              ? inputParsed.toMemberName
+              : typeof inputParsed.recipient === 'string'
+                ? inputParsed.recipient
+                : null
+
+    if (!toMemberName && toMemberId) {
+      toMemberName = appState.members.find((m) => m.id === toMemberId)?.displayName ?? null
+    }
+
+    const body =
+      typeof candidate.body === 'string'
+        ? candidate.body
+        : typeof inputParsed.body === 'string'
+          ? inputParsed.body
+          : typeof inputParsed.message === 'string'
+            ? inputParsed.message
+            : undefined
+
+    const id = typeof candidate.id === 'string' ? candidate.id : undefined
+    const category =
+      typeof candidate.category === 'string'
+        ? candidate.category
+        : typeof inputParsed.category === 'string'
+          ? inputParsed.category
+          : undefined
+    const linkedHref =
+      typeof candidate.linkedHref === 'string'
+        ? candidate.linkedHref
+        : typeof inputParsed.linkedHref === 'string'
+          ? inputParsed.linkedHref
+          : null
+
+    if (!id && !body && !toMemberName && raw.ok !== true && raw.sent !== true) return null
+    return { id, toMemberId, toMemberName, category, body, linkedHref }
+  }
+
+  /** Recover inline Product Cards, logged meals, family messages, hunted recipes & store matches from persisted tool traces. */
   function hydrateFromTrace(msg: RichChatMessage): RichChatMessage {
     if (msg.role !== 'assistant' || !Array.isArray(msg.traceJson)) return msg
-    const hasCards = Boolean(msg.productCards?.length)
-    const hasLogged = Boolean(msg.loggedItems?.length)
-    const hasHunted = Boolean(msg.huntedRecipes?.length)
-    const hasMatches = Boolean(msg.recipeMatches?.length)
-    if (hasCards && hasLogged && hasHunted && hasMatches) return msg
 
     const cards: ProductDTO[] = [...(msg.productCards ?? [])]
     const logged: LoggedItem[] = [...(msg.loggedItems ?? [])]
+    const famMsgs: SentFamilyMessageView[] = [...(msg.familyMessages ?? [])]
     const hunted: HuntedRecipeCardView[] = [...(msg.huntedRecipes ?? [])]
     const matches: RecipeStoreMatchView[] = [...(msg.recipeMatches ?? [])]
 
     const seenLoggedIds = new Set(logged.map((l) => l.id).filter(Boolean))
     const seenCardIds = new Set(cards.map((c) => c.id))
+    const seenFamKeys = new Set(famMsgs.map((f) => f.id || `${f.toMemberName ?? 'all'}:${f.body ?? ''}`))
     const seenHuntedUrls = new Set(hunted.map((h) => h.url))
     const seenMatchIds = new Set(matches.map((m) => m.recipeId))
 
@@ -231,9 +488,11 @@
       const out = (entry as { output?: string }).output
       if (!out) continue
       try {
-        const parsed = JSON.parse(out) as {
+        const parsed = JSON.parse(out) as Record<string, unknown> & {
           product?: ProductDTO
           loggedItem?: LoggedItem
+          updatedLog?: LoggedItem
+          log?: LoggedItem
           primaryLog?: LoggedItem
           siblingLogs?: LoggedItem[]
           items?: unknown[]
@@ -253,7 +512,7 @@
           seenCardIds.add(parsed.product.id)
           cards.push(parsed.product)
         }
-        if (entry.name === 'log_food' || entry.name === 'log_meal_capture') {
+        if (entry.name === 'log_food' || entry.name === 'log_meal_capture' || entry.name === 'update_food_log') {
           if (parsed.primaryLog?.title) {
             pushLogged(parsed.primaryLog, Array.isArray(parsed.items) ? parsed.items.length : undefined)
             for (const sib of parsed.siblingLogs ?? []) {
@@ -261,6 +520,20 @@
             }
           } else if (parsed.loggedItem?.title) {
             pushLogged(parsed.loggedItem)
+          } else if (parsed.updatedLog?.title) {
+            pushLogged(parsed.updatedLog)
+          } else if (parsed.log?.title) {
+            pushLogged(parsed.log)
+          }
+        }
+        if (entry.name === 'send_family_message') {
+          const fm = parseFamilyMessageFromPayload(parsed, entry.input)
+          if (fm) {
+            const key = fm.id || `${fm.toMemberName ?? 'all'}:${fm.body ?? ''}`
+            if (!seenFamKeys.has(key)) {
+              seenFamKeys.add(key)
+              famMsgs.push(fm)
+            }
           }
         }
         if (entry.name === 'hunt_recipes' && Array.isArray(parsed.cards)) {
@@ -290,19 +563,27 @@
         // truncated or non-JSON tool output
       }
     }
-    if (!cards.length && !logged.length && !hunted.length && !matches.length) return msg
+
+    if (!cards.length && !logged.length && !famMsgs.length && !hunted.length && !matches.length) return msg
     return {
       ...msg,
       productCards: cards.length ? cards : msg.productCards,
       loggedItems: logged.length ? logged : msg.loggedItems,
+      familyMessages: famMsgs.length ? famMsgs : msg.familyMessages,
       huntedRecipes: hunted.length ? hunted : msg.huntedRecipes,
       recipeMatches: matches.length ? matches : msg.recipeMatches,
     }
   }
 
-  async function scrollToBottom() {
+  async function scrollToBottom(smooth = true) {
     await tick()
-    streamEl?.scrollTo({ top: streamEl.scrollHeight, behavior: 'smooth' })
+    if (!streamEl) return
+    streamEl.scrollTo({ top: streamEl.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
+  }
+
+  function isNearBottom(): boolean {
+    if (!streamEl) return true
+    return streamEl.scrollHeight - streamEl.scrollTop - streamEl.clientHeight < 140
   }
 
   async function refreshConversations() {
@@ -313,6 +594,28 @@
     }
   }
 
+  async function refreshDayHud(memberId = appState.activeMemberId) {
+    if (!appState.user) return
+    loadingHud = true
+    try {
+      dayHud = await api.getLogs(todayIso(), memberId)
+    } catch {
+      // keep existing summary on transient error
+    } finally {
+      loadingHud = false
+    }
+  }
+
+  async function refreshFamilyUnreadCount() {
+    if (!appState.user) return
+    try {
+      const res = await api.listFamilyMessages()
+      familyUnreadCount = res.unreadCount
+    } catch {
+      // ignore
+    }
+  }
+
   async function loadBootstrap() {
     if (!appState.user) return
     const isAdmin = appState.isAdmin === true
@@ -320,10 +623,11 @@
     if (isAdmin) loadedAdminAgents = true
     loadingList = true
 
-    const [convRes, provRes, agRes] = await Promise.allSettled([
+    const [convRes, provRes, agRes, famRes] = await Promise.allSettled([
       api.listConversations(),
       api.listHouseholdProviders(),
       isAdmin ? api.listAgents() : Promise.resolve<AgentConfigDTO[]>([]),
+      api.listFamilyMessages(),
     ])
 
     if (convRes.status === 'fulfilled') conversations = convRes.value
@@ -334,11 +638,36 @@
     } else {
       providers = []
     }
+    providersLoaded = true
     if (agRes.status === 'fulfilled') agentConfigs = agRes.value
+    if (famRes.status === 'fulfilled') familyUnreadCount = famRes.value.unreadCount
   }
 
   onMount(() => {
     void loadBootstrap()
+    const resetDrag = () => {
+      dragDepth = 0
+    }
+    const handleInboxCount = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ unreadCount?: number }>).detail
+      if (typeof detail?.unreadCount === 'number') {
+        familyUnreadCount = detail.unreadCount
+      }
+    }
+    const handleFamilyMessageSent = () => {
+      void refreshFamilyUnreadCount()
+    }
+    window.addEventListener('dragend', resetDrag)
+    window.addEventListener('drop', resetDrag)
+    window.addEventListener('mealplan:family-inbox-count', handleInboxCount)
+    window.addEventListener('mealplan:family-message-sent', handleFamilyMessageSent)
+    window.dispatchEvent(new CustomEvent('mealplan:request-family-inbox-count'))
+    return () => {
+      window.removeEventListener('dragend', resetDrag)
+      window.removeEventListener('drop', resetDrag)
+      window.removeEventListener('mealplan:family-inbox-count', handleInboxCount)
+      window.removeEventListener('mealplan:family-message-sent', handleFamilyMessageSent)
+    }
   })
 
   $effect(() => {
@@ -355,12 +684,43 @@
     } else if (!uid) {
       loadedUserId = null
       loadedAdminAgents = false
+      lastHudKey = null
+      dayHud = null
+      familyUnreadCount = 0
       providers = []
+      providersLoaded = false
       conversations = []
       agentConfigs = []
       activeConversationId = null
       messages = []
       sessionOverrides = {}
+      pendingPhotos = []
+      queuedPhotosForVisionSwitch = []
+      visionNoticeOpen = false
+    }
+  })
+
+  // Keep Live Personal Day HUD synchronized with active member
+  $effect(() => {
+    const uid = appState.user?.id ?? null
+    const mid = appState.activeMemberId ?? null
+    if (!uid) return
+    const key = `${uid}:${mid ?? 'default'}`
+    if (key !== lastHudKey) {
+      lastHudKey = key
+      void refreshDayHud(mid)
+    }
+  })
+
+  // If the user switches to a vision-capable model while photos were queued, attach them automatically
+  $effect(() => {
+    if (canAttachImages && queuedPhotosForVisionSwitch.length > 0) {
+      const files = [...queuedPhotosForVisionSwitch]
+      queuedPhotosForVisionSwitch = []
+      visionNoticeOpen = false
+      void attachPhotoFiles(files)
+    } else if (canAttachImages && visionNoticeOpen) {
+      visionNoticeOpen = false
     }
   })
 
@@ -374,7 +734,7 @@
     try {
       const res = await api.getConversation(conv.id)
       messages = (res.messages ?? []).map(hydrateFromTrace)
-      void scrollToBottom()
+      void scrollToBottom(false)
     } catch (err) {
       appState.pushToast(err instanceof Error ? err.message : 'Could not load conversation', 'danger')
     } finally {
@@ -382,13 +742,24 @@
     }
   }
 
-  function startNewChat(agentId: string = selectedAgentId) {
+  function startNewChat(agentId: AssistantDef['id'] = selectedAgentId) {
     selectedAgentId = assistantFor(agentId).id
     activeConversationId = null
     messages = []
     sessionOverrides = {}
-    assistantMenuOpen = false
+    pendingPhotos = []
+    queuedPhotosForVisionSwitch = []
+    visionNoticeOpen = false
     mobileHistoryOpen = false
+  }
+
+  function selectSquadBuddy(agentId: AssistantDef['id']) {
+    if (agentId === selectedAgentId) return
+    if (messages.length === 0 && !activeConversationId) {
+      selectedAgentId = agentId
+      return
+    }
+    startNewChat(agentId)
   }
 
   async function deleteConversation(conv: AgentConversationDTO) {
@@ -414,32 +785,139 @@
     appState.openVoiceMode(selectedAgentId)
   }
 
-  function handlePhotoFiles(files: FileList | File[] | null | undefined) {
-    if (!files) return
-    const list = Array.from(files).filter((f) => f.type.startsWith('image/'))
-    for (const file of list) {
-      if (pendingPhotos.length >= 4) {
-        appState.pushToast('Up to 4 photos per message', 'info')
-        break
-      }
+  function openFamilyInbox(tab: 'inbox' | 'sent' = 'inbox') {
+    mobileHistoryOpen = false
+    if (typeof window === 'undefined') return
+    window.dispatchEvent(new CustomEvent('mealplan:open-family-inbox', { detail: { tab } }))
+  }
+
+  function readFileAsDataUrl(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
       const reader = new FileReader()
-      reader.onload = () => {
-        const dataUrl = String(reader.result ?? '')
-        const comma = dataUrl.indexOf(',')
-        const base64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl
-        pendingPhotos = [
-          ...pendingPhotos,
-          {
-            id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            filename: file.name || 'photo.jpg',
-            mimeType: file.type || 'image/jpeg',
-            dataUrl,
-            base64,
-          },
-        ]
-      }
+      reader.onload = () => resolve(String(reader.result ?? ''))
+      reader.onerror = () => reject(new Error(`Could not read ${file.name}`))
       reader.readAsDataURL(file)
+    })
+  }
+
+  function estimateBase64Bytes(base64: string): number {
+    return Math.ceil((base64.length * 3) / 4)
+  }
+
+  async function preparePhotoAttachment(file: File): Promise<PendingPhotoAttachment | null> {
+    let dataUrl = await readFileAsDataUrl(file)
+    let mimeType = file.type || 'image/jpeg'
+
+    if (file.size > COMPRESS_THRESHOLD_BYTES && typeof document !== 'undefined') {
+      try {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image()
+          el.onload = () => resolve(el)
+          el.onerror = () => reject(new Error('Invalid image'))
+          el.src = dataUrl
+        })
+        const maxDim = 1600
+        const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1))
+        const w = Math.max(1, Math.round((img.naturalWidth || 1) * scale))
+        const h = Math.max(1, Math.round((img.naturalHeight || 1) * scale))
+        const canvas = document.createElement('canvas')
+        canvas.width = w
+        canvas.height = h
+        const ctx = canvas.getContext('2d')
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, w, h)
+          mimeType = 'image/jpeg'
+          let encoded = canvas.toDataURL('image/jpeg', 0.85)
+          const base64First = encoded.slice(encoded.indexOf(',') + 1)
+          if (estimateBase64Bytes(base64First) > MAX_IMAGE_BYTES) {
+            encoded = canvas.toDataURL('image/jpeg', 0.72)
+          }
+          dataUrl = encoded
+        }
+      } catch {
+        // fall back to original dataUrl
+      }
     }
+
+    const comma = dataUrl.indexOf(',')
+    const base64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl
+    if (estimateBase64Bytes(base64) > MAX_IMAGE_BYTES) {
+      appState.pushToast(`“${file.name}” is larger than 4 MB even after resizing.`, 'warning')
+      return null
+    }
+
+    return {
+      id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      filename: file.name || 'photo.jpg',
+      mimeType,
+      dataUrl,
+      base64,
+    }
+  }
+
+  async function attachPhotoFiles(files: File[]) {
+    const remainingSlots = MAX_ATTACHED_PHOTOS - pendingPhotos.length
+    if (remainingSlots <= 0) {
+      appState.pushToast(`Up to ${MAX_ATTACHED_PHOTOS} photos per message`, 'info')
+      return
+    }
+    const batch = files.slice(0, remainingSlots)
+    if (files.length > remainingSlots) {
+      appState.pushToast(`Attached first ${remainingSlots} photo${remainingSlots === 1 ? '' : 's'} (max ${MAX_ATTACHED_PHOTOS})`, 'info')
+    }
+    const prepared = await Promise.all(batch.map((f) => preparePhotoAttachment(f).catch(() => null)))
+    const valid = prepared.filter((p): p is PendingPhotoAttachment => p !== null)
+    if (valid.length > 0) {
+      pendingPhotos = [...pendingPhotos, ...valid].slice(0, MAX_ATTACHED_PHOTOS)
+    }
+  }
+
+  function handleIncomingPhotoFiles(files: FileList | File[] | null | undefined) {
+    if (!files) return
+    const imageFiles = Array.from(files).filter((f) => f.type.startsWith('image/'))
+    if (imageFiles.length === 0) {
+      appState.pushToast('Only image files can be attached here.', 'info')
+      return
+    }
+    if (!canAttachImages) {
+      queuedPhotosForVisionSwitch = [...queuedPhotosForVisionSwitch, ...imageFiles].slice(0, MAX_ATTACHED_PHOTOS)
+      visionNoticeOpen = true
+      return
+    }
+    void attachPhotoFiles(imageFiles)
+  }
+
+  function handleAttachButtonClick() {
+    if (sending) return
+    if (!canAttachImages) {
+      visionNoticeOpen = true
+      return
+    }
+    photoInputEl?.click()
+  }
+
+  function switchToVisionFallback() {
+    if (!bestVisionFallback) return
+    const queued = [...queuedPhotosForVisionSwitch]
+    queuedPhotosForVisionSwitch = []
+    visionNoticeOpen = false
+    sessionOverrides = buildSessionModelOverrides(modelState, sessionOverrides, {
+      provider: bestVisionFallback.providerId,
+      model: bestVisionFallback.modelId,
+      effort: bestVisionFallback.effort,
+      speed: bestVisionFallback.speed,
+    })
+    if (queued.length > 0) {
+      void attachPhotoFiles(queued)
+      appState.pushToast(`Switched to ${bestVisionFallback.modelLabel} & attached your photo`, 'success', 3000)
+    } else {
+      appState.pushToast(`Switched to ${bestVisionFallback.modelLabel} — ready for photos!`, 'success', 2800)
+    }
+  }
+
+  function dismissVisionNotice() {
+    visionNoticeOpen = false
+    queuedPhotosForVisionSwitch = []
   }
 
   function removePendingPhoto(id: string) {
@@ -458,8 +936,37 @@
     }
     if (imageFiles.length > 0) {
       e.preventDefault()
-      handlePhotoFiles(imageFiles)
+      handleIncomingPhotoFiles(imageFiles)
     }
+  }
+
+  function hasDraggedFiles(e: DragEvent): boolean {
+    return Array.from(e.dataTransfer?.types ?? []).includes('Files')
+  }
+
+  function handleDragEnter(e: DragEvent) {
+    if (!hasDraggedFiles(e)) return
+    e.preventDefault()
+    dragDepth += 1
+  }
+
+  function handleDragOver(e: DragEvent) {
+    if (!hasDraggedFiles(e)) return
+    e.preventDefault()
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+  }
+
+  function handleDragLeave(e: DragEvent) {
+    if (!hasDraggedFiles(e)) return
+    e.preventDefault()
+    dragDepth = Math.max(0, dragDepth - 1)
+  }
+
+  function handleDrop(e: DragEvent) {
+    if (!hasDraggedFiles(e)) return
+    e.preventDefault()
+    dragDepth = 0
+    handleIncomingPhotoFiles(e.dataTransfer?.files)
   }
 
   function helpersFromTrace(trace: AgentTraceEntry[] | null | undefined): NomkinStaffMember[] {
@@ -479,11 +986,17 @@
   }
 
   async function sendMessage(text = composer) {
+    if (pendingPhotos.length > 0 && !canAttachImages) {
+      visionNoticeOpen = true
+      return
+    }
     const trimmed = text.trim() || (pendingPhotos.length > 0 ? 'Check this photo for me!' : '')
     if (!trimmed || sending) return
     const attachedNow = [...pendingPhotos]
     composer = ''
     pendingPhotos = []
+    queuedPhotosForVisionSwitch = []
+    visionNoticeOpen = false
     sending = true
     liveStreamedText = ''
 
@@ -545,6 +1058,8 @@
       let buffer = ''
       let finalTurn: Record<string, unknown> | null = null
       let streamError: string | null = null
+      let familyInboxTouched = false
+      let logsTouched = false
 
       const processBlock = (block: string) => {
         const lines = block.split('\n')
@@ -574,29 +1089,43 @@
               ? String((data.args as Record<string, unknown>).query ?? (data.args as Record<string, unknown>).title ?? '')
               : ''
           liveSpeech = friendlyToolSpeech(tName, argHint)
-          void scrollToBottom()
+          if (isNearBottom()) void scrollToBottom(false)
         } else if (eventType === 'tool_end' || eventType === 'tool_result') {
           const tName = typeof data.toolName === 'string' ? data.toolName : typeof data.name === 'string' ? data.name : ''
-          if (tName === 'get_day_food_logs') {
+          if (tName === 'send_family_message' || tName === 'mark_family_message_read') {
+            familyInboxTouched = true
+            liveActor = NOMKIN_STAFF.chat
+            liveMood = 'celebrate'
+            liveSpeech = tName === 'send_family_message' ? 'Delivered to your family!' : 'Inbox updated!'
+          } else if (tName === 'get_day_food_logs') {
             liveActor = NOMKIN_STAFF.chat
             liveMood = 'think'
-            liveSpeech = 'Reviewed your timeline — checking details now…'
-          } else if (tName === 'log_meal_capture' || tName === 'log_food' || tName === 'update_food_log') {
-            liveActor = NOMKIN_STAFF.chef
+            liveSpeech = 'Reviewed your food log — putting totals together…'
+          } else if (
+            tName === 'log_meal_capture' ||
+            tName === 'log_food' ||
+            tName === 'update_food_log' ||
+            tName === 'delete_food_log' ||
+            tName === 'update_member_targets'
+          ) {
+            logsTouched = true
+            liveActor = tName === 'update_member_targets' ? NOMKIN_STAFF.chat : NOMKIN_STAFF.chef
             liveMood = 'celebrate'
-            liveSpeech = 'Timeline checked! Wrapping up my reply…'
+            liveSpeech = tName === 'update_member_targets' ? 'Targets updated!' : 'Food log updated! Wrapping up my reply…'
           } else {
             liveMood = 'dance'
           }
         } else if (eventType === 'thinking' || eventType === 'reasoning') {
           liveMood = 'think'
-        } else if (eventType === 'token' || eventType === 'text_delta') {
+        } else if (eventType === 'text_delta' || eventType === 'token' || eventType === 'delta') {
           const delta = typeof data.delta === 'string' ? data.delta : typeof data.text === 'string' ? data.text : ''
           if (delta) {
+            const pinned = isNearBottom()
             liveStreamedText += delta
             liveActor = baseStaff
             liveMood = 'dance'
             liveSpeech = 'Writing back…'
+            if (pinned) void scrollToBottom(false)
           }
         } else if (eventType === 'done') {
           finalTurn = data
@@ -643,6 +1172,7 @@
         trace?: AgentTraceEntry[]
         productCards?: ProductDTO[]
         loggedItems?: LoggedItem[]
+        familyMessages?: SentFamilyMessageView[]
         huntedRecipes?: HuntedRecipeCardView[]
         recipeMatches?: RecipeStoreMatchView[]
         contextTokens?: number
@@ -653,6 +1183,16 @@
         activeConversationId = turn.conversationId
       }
       void refreshConversations()
+
+      const normalizedTurnFamilyMessages = Array.isArray(turn.familyMessages)
+        ? turn.familyMessages
+            .map((raw) =>
+              raw && typeof raw === 'object'
+                ? parseFamilyMessageFromPayload(raw as Record<string, unknown>)
+                : null,
+            )
+            .filter((item): item is SentFamilyMessageView => item !== null)
+        : undefined
 
       const nextAssistantMsg = hydrateFromTrace({
         id: `local-asst-${Date.now()}`,
@@ -666,6 +1206,7 @@
         traceJson: turn.trace ?? [],
         productCards: turn.productCards,
         loggedItems: turn.loggedItems,
+        familyMessages: normalizedTurnFamilyMessages?.length ? normalizedTurnFamilyMessages : undefined,
         huntedRecipes: Array.isArray(turn.huntedRecipes) ? turn.huntedRecipes : undefined,
         recipeMatches: Array.isArray(turn.recipeMatches) ? turn.recipeMatches : undefined,
         contextTokens: turn.contextTokens,
@@ -674,12 +1215,29 @@
       })
 
       messages = [...messages, nextAssistantMsg]
+
       if (nextAssistantMsg.loggedItems?.length) {
         appState.pushToast(
           `Logged ${nextAssistantMsg.loggedItems.length} item${nextAssistantMsg.loggedItems.length === 1 ? '' : 's'} to your timeline`,
           'success',
         )
+        void refreshDayHud()
+      } else if (logsTouched) {
+        void refreshDayHud()
       }
+
+      const traceTouchedInbox = (nextAssistantMsg.traceJson ?? []).some(
+        (ev) =>
+          ev.kind === 'tool' &&
+          !ev.error &&
+          (ev.name === 'send_family_message' || ev.name === 'mark_family_message_read'),
+      )
+      if (familyInboxTouched || traceTouchedInbox || (nextAssistantMsg.familyMessages?.length ?? 0) > 0) {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('mealplan:family-message-sent'))
+        }
+      }
+
       if (turn.ok === false && turn.error) appState.pushToast(turn.error, 'warning')
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : 'Request failed'
@@ -689,7 +1247,7 @@
           id: `local-err-${Date.now()}`,
           conversationId: activeConversationId ?? 'pending',
           role: 'assistant',
-          content: `**I couldn’t answer that just now.** ${errMsg}\n\nIf this keeps happening, check your connection in **Family Settings › Family AI Providers** (\`/settings/providers\`) or pick another model from the **Model & Tools** menu above.`,
+          content: `**I couldn’t answer that just now.** ${errMsg}\n\nIf this keeps happening, check your connection in **Family Settings › Family AI Providers** (\`/settings/providers\`) or pick another model from the model menu above.`,
           createdAt: new Date().toISOString(),
         },
       ]
@@ -722,6 +1280,7 @@
       })
       busyCards = { ...busyCards, [prod.id]: 'done-log' }
       appState.pushToast(`Logged ${prod.name} to today’s log`, 'success')
+      void refreshDayHud()
     } catch (err) {
       const { [prod.id]: _omit, ...rest } = busyCards
       busyCards = rest
@@ -777,21 +1336,93 @@
   }
 </script>
 
-{#snippet historyList()}
-  <div class="flex-1 overflow-y-auto px-2 pb-3 space-y-3">
+{#snippet railContent()}
+  <!-- Live Personal Day HUD -->
+  {#if appState.user}
+    <div class="shrink-0 p-2.5 pb-1.5">
+      <a
+        href="/log"
+        onclick={() => (mobileHistoryOpen = false)}
+        title="Open today’s food timeline"
+        class="group block rounded-xl bg-surface-raised/75 p-2.5 transition hover:bg-hover/75"
+      >
+        {#if appState.isKidProfile}
+          <div class="flex items-center justify-between gap-2 text-xs">
+            <span class="inline-flex items-center gap-1.5 font-semibold text-success">
+              <Sprout class="h-3.5 w-3.5" />
+              <span>Growth Mode</span>
+            </span>
+            <ArrowUpRight class="h-3 w-3 text-muted opacity-60 transition group-hover:opacity-100 group-hover:text-primary" />
+          </div>
+          <p class="mt-1.5 text-[11px] text-muted tabular-nums">
+            {#if loadingHud && !dayHud}
+              Loading today…
+            {:else}
+              <span class="font-semibold text-fg">{dayProtein}g</span> P ·
+              <span class="font-semibold text-fg">{dayFiber}g</span> Fib
+            {/if}
+          </p>
+        {:else}
+          <div class="flex items-baseline justify-between gap-2">
+            <span class="text-[10px] font-semibold uppercase tracking-wider text-muted">Today</span>
+            <span class="text-xs tabular-nums text-muted">
+              {#if loadingHud && !dayHud}
+                Loading…
+              {:else}
+                <span class="font-bold text-fg">{dayCalories.toLocaleString()}</span>
+                / {Math.round(dayTargetCal).toLocaleString()} kcal
+              {/if}
+            </span>
+          </div>
+          <div class="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-border/60">
+            <div
+              class={`h-full rounded-full transition-[width] duration-500 ${
+                dayTargetCal > 0 && dayCalories > dayTargetCal * 1.05 ? 'bg-warning' : 'bg-primary'
+              }`}
+              style={`width: ${dayCalPct}%`}
+            ></div>
+          </div>
+          <div class="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-muted tabular-nums">
+            <span>{dayProtein}g P · {dayCarbs}g C · {dayFat}g F</span>
+            <ArrowUpRight class="h-3 w-3 shrink-0 opacity-60 transition group-hover:opacity-100 group-hover:text-primary" />
+          </div>
+        {/if}
+      </a>
+    </div>
+  {/if}
+
+  <!-- Private Threads Header -->
+  <div class="flex shrink-0 items-center justify-between gap-2 px-3 pt-2 pb-1.5">
+    <span class="inline-flex min-w-0 items-center gap-1 text-[11px] font-medium text-muted">
+      <Lock class="h-3 w-3 shrink-0 text-primary/75" />
+      <span class="truncate">Private to {userFirstName || 'you'}</span>
+    </span>
+    <button
+      type="button"
+      onclick={() => startNewChat()}
+      title="Start a new chat"
+      class="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] font-semibold text-primary transition hover:bg-hover cursor-pointer"
+    >
+      <MessageSquarePlus class="h-3 w-3" />
+      <span>New</span>
+    </button>
+  </div>
+
+  <!-- Thread History List -->
+  <div class="min-h-0 flex-1 overflow-y-auto px-2 pb-2 space-y-3">
     {#if loadingList}
       <div class="flex items-center justify-center gap-2 py-8 text-xs text-muted">
         <Loader2 class="h-3.5 w-3.5 animate-spin text-primary" /> Loading chats…
       </div>
     {:else if conversations.length === 0}
-      <p class="px-3 py-8 text-center text-xs text-muted">Your chats will appear here.</p>
+      <p class="px-3 py-8 text-center text-xs text-muted">Your private chats appear here.</p>
     {:else}
       {#each groupedConversations as group (group.label)}
         <div class="space-y-0.5">
-          <p class="px-2.5 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted">{group.label}</p>
+          <p class="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted">{group.label}</p>
           {#each group.items as conv (conv.id)}
             {@const a = assistantFor(conv.agentId)}
-            {@const Icon = a.icon}
+            {@const st = NOMKIN_STAFF[a.staffId]}
             <div
               class={`group flex items-center gap-1 rounded-xl transition ${
                 activeConversationId === conv.id ? 'bg-sidebar-accent text-sidebar-accent-fg' : 'text-fg hover:bg-hover'
@@ -802,9 +1433,11 @@
                 onclick={() => selectConversation(conv)}
                 class="flex min-w-0 flex-1 items-start gap-2 px-2.5 py-2 text-left cursor-pointer"
               >
-                <Icon class="mt-0.5 h-3.5 w-3.5 shrink-0 opacity-70" />
+                <img src={st.sprite} alt={a.name} class="mt-0.5 h-4 w-4 shrink-0 pixel-art" />
                 <span class="min-w-0 flex-1">
-                  <span class={`block truncate text-xs ${activeConversationId === conv.id ? 'font-semibold' : ''}`}>{conv.title}</span>
+                  <span class={`block truncate text-xs ${activeConversationId === conv.id ? 'font-semibold' : ''}`}>
+                    {conv.title}
+                  </span>
                   <span class="block text-[10px] opacity-65">{a.name} · {timeLabel(conv.updatedAt)}</span>
                 </span>
               </button>
@@ -823,73 +1456,161 @@
       {/each}
     {/if}
   </div>
-{/snippet}
 
-<div class="grid grid-cols-1 gap-4 lg:h-[calc(100dvh-7.5rem)] lg:min-h-[580px] lg:grid-cols-[17rem_minmax(0,1fr)]">
-  <!-- Chat history (desktop) -->
-  <aside class="hidden lg:flex flex-col overflow-hidden rounded-2xl border border-border bg-surface">
-    <div class="flex items-center justify-between gap-2 px-3 pt-3 pb-2">
-      <div class="flex items-center gap-2">
-        <div class="flex h-7 w-7 items-center justify-center rounded-lg bg-primary text-primary-fg">
-          <Sparkles class="h-3.5 w-3.5" />
-        </div>
-        <span class="text-sm font-bold text-fg">Kitchen Chat</span>
-      </div>
-      <Button size="sm" variant="secondary" onclick={() => startNewChat()} title="Start a new chat">
-        <MessageSquarePlus class="h-3.5 w-3.5" /> New
-      </Button>
-    </div>
-    {@render historyList()}
-  </aside>
-
-  <!-- Main conversation -->
-  <section class="flex min-h-[calc(100dvh-8rem)] lg:min-h-0 flex-col overflow-hidden rounded-2xl border border-border bg-surface">
-    <!-- Clean header: assistant · model & tools · voice -->
-    <header class="flex items-center gap-2 border-b border-border px-3 py-2.5">
+  <!-- Pinned Family Messages Footer Button -->
+  {#if appState.user}
+    <div class="shrink-0 border-t border-border/50 p-2">
       <button
         type="button"
-        class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border bg-surface-raised text-muted hover:bg-hover lg:hidden cursor-pointer"
-        aria-label="Show chat history"
-        onclick={() => (mobileHistoryOpen = !mobileHistoryOpen)}
+        onclick={() => openFamilyInbox('inbox')}
+        class="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-fg transition hover:bg-hover cursor-pointer"
+      >
+        <span class="flex items-center gap-2 min-w-0">
+          <Mail class="h-4 w-4 shrink-0 text-primary" />
+          <span class="truncate">Family Messages</span>
+        </span>
+        {#if familyUnreadCount > 0}
+          <span class="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1.5 text-[10px] font-bold leading-none text-primary-fg tabular-nums">
+            {familyUnreadCount > 99 ? '99+' : familyUnreadCount}
+          </span>
+        {:else}
+          <ArrowUpRight class="h-3.5 w-3.5 shrink-0 text-muted" />
+        {/if}
+      </button>
+    </div>
+  {/if}
+{/snippet}
+
+<!-- Mobile Thread & HUD Slide-Over Drawer -->
+<Sheet
+  bind:open={mobileHistoryOpen}
+  side="left"
+  title="Crew HQ"
+  description={userFirstName ? `Private to ${userFirstName}` : 'Private to your account'}
+  padded={false}
+  class="bg-surface lg:hidden"
+  bodyClass="flex flex-col min-h-0 overflow-hidden"
+>
+  {@render railContent()}
+</Sheet>
+
+<!-- Full-Bleed, Edge-to-Edge Crew HQ Workspace -->
+<div class="flex h-full max-h-[calc(100dvh-3.5rem)] min-h-0 flex-1 w-full overflow-hidden bg-bg">
+  <!-- Collapsible Desktop Left Rail -->
+  {#if sidebarOpen}
+    <aside class="hidden lg:flex w-64 shrink-0 flex-col border-r border-border/60 bg-surface/45 min-h-0">
+      {@render railContent()}
+    </aside>
+  {/if}
+
+  <!-- Main Conversation Stream + Full-Pane Drag & Drop Target -->
+  <section
+    aria-label="Crew conversation"
+    class="relative flex min-h-0 min-w-0 flex-1 flex-col bg-bg"
+    ondragenter={handleDragEnter}
+    ondragover={handleDragOver}
+    ondragleave={handleDragLeave}
+    ondrop={handleDrop}
+  >
+    <!-- Full-Area Drag & Drop Translucent Overlay -->
+    {#if isDraggingFiles}
+      <div
+        class="pointer-events-none absolute inset-3 z-30 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-primary/60 bg-bg/85 backdrop-blur-sm text-center px-6"
+      >
+        <div class="flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/12 text-primary mb-3">
+          {#if canAttachImages}
+            <ImagePlus class="h-6 w-6" />
+          {:else}
+            <ImageOff class="h-6 w-6 text-warning" />
+          {/if}
+        </div>
+        <p class="text-sm font-bold text-fg">
+          {#if canAttachImages}
+            Drop photos to attach to {assistant.name}
+          {:else}
+            {activeModelLabel} doesn’t support images
+          {/if}
+        </p>
+        <p class="mt-1 text-xs text-muted">
+          {#if canAttachImages}
+            Nutrition labels, meal plates, or receipts — up to {MAX_ATTACHED_PHOTOS} photos
+          {:else if bestVisionFallback}
+            Drop anyway to switch to {bestVisionFallback.modelLabel} in 1 click
+          {:else}
+            Configure a vision-capable model in Family AI Providers
+          {/if}
+        </p>
+      </div>
+    {/if}
+
+    <!-- Slim Top Bar: Sidebar Toggle · Visible Squad Switcher Pills · Model+Vision Pill · Voice -->
+    <header class="flex h-12 shrink-0 items-center gap-2 border-b border-border/60 bg-bg/90 px-3 sm:px-4 backdrop-blur">
+      <!-- Mobile drawer toggle -->
+      <button
+        type="button"
+        class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-hover hover:text-fg lg:hidden cursor-pointer"
+        aria-label="Show day summary and chat history"
+        onclick={() => (mobileHistoryOpen = true)}
       >
         <PanelLeft class="h-4 w-4" />
       </button>
 
-      <Popover bind:open={assistantMenuOpen} align="start" class="w-[min(92vw,19rem)] p-1.5">
-        {#snippet triggerChild({ props })}
-          {@const staff = NOMKIN_STAFF[assistant.staffId]}
-          <button
-            {...props}
-            type="button"
-            class="inline-flex min-w-0 items-center gap-2 rounded-xl px-2 py-1 text-left hover:bg-hover transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
-          >
-            <img src={staff.sprite} alt={staff.name} class="h-7 w-7 shrink-0 pixel-art" />
-            <span class="truncate text-sm font-bold text-fg">{assistant.name}</span>
-            <ChevronDown class="h-3.5 w-3.5 shrink-0 text-muted" />
-          </button>
-        {/snippet}
+      <!-- Desktop rail collapse toggle -->
+      <button
+        type="button"
+        class="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-hover hover:text-fg cursor-pointer"
+        aria-label={sidebarOpen ? 'Hide left rail' : 'Show left rail'}
+        title={sidebarOpen ? 'Hide left rail' : 'Show left rail'}
+        onclick={() => (sidebarOpen = !sidebarOpen)}
+      >
+        {#if sidebarOpen}
+          <PanelLeftClose class="h-4 w-4" />
+        {:else}
+          <PanelLeft class="h-4 w-4" />
+        {/if}
+      </button>
 
-        <p class="px-2 pt-1 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted">Choose your Nomkin</p>
+      {#if !sidebarOpen}
+        <button
+          type="button"
+          onclick={() => startNewChat()}
+          title="New chat"
+          aria-label="New chat"
+          class="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-hover hover:text-fg cursor-pointer"
+        >
+          <MessageSquarePlus class="h-4 w-4" />
+        </button>
+      {/if}
+
+      <!-- Visible 1-Click Squad Switcher Pills -->
+      <div
+        role="tablist"
+        aria-label="Choose crew buddy"
+        class="flex min-w-0 items-center gap-1 overflow-x-auto no-scrollbar"
+      >
         {#each ASSISTANTS as a (a.id)}
-          {@const staff = NOMKIN_STAFF[a.staffId]}
+          {@const st = NOMKIN_STAFF[a.staffId]}
+          {@const active = selectedAgentId === a.id}
           <button
             type="button"
-            onclick={() => startNewChat(a.id)}
-            class={`flex w-full items-start gap-2.5 rounded-xl px-2 py-2 text-left transition cursor-pointer ${
-              a.id === selectedAgentId ? 'bg-sidebar-accent' : 'hover:bg-hover'
+            role="tab"
+            aria-selected={active}
+            onclick={() => selectSquadBuddy(a.id)}
+            title={`${a.name} — ${a.role}`}
+            class={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-xs transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 ${
+              active
+                ? 'bg-sidebar-accent text-sidebar-accent-fg font-semibold'
+                : 'text-muted hover:bg-hover hover:text-fg font-medium'
             }`}
           >
-            <img src={staff.sprite} alt={staff.name} class="h-8 w-8 shrink-0 pixel-art" />
-            <span class="min-w-0 flex-1">
-              <span class="block text-xs font-bold text-fg">{a.name}</span>
-              <span class="block text-[11px] leading-snug text-muted">{a.blurb}</span>
-            </span>
-            {#if a.id === selectedAgentId}<Check class="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />{/if}
+            <img src={st.sprite} alt="" class="h-5 w-5 shrink-0 pixel-art" />
+            <span>{a.name}</span>
           </button>
         {/each}
-      </Popover>
+      </div>
 
-      <div class="ml-auto flex items-center gap-1.5">
+      <!-- Right Controls: Model + Vision Pill · Voice -->
+      <div class="ml-auto flex items-center gap-1.5 shrink-0">
         <div class="hidden sm:block">
           <AgentSessionHeader
             agentId={selectedAgentId}
@@ -902,7 +1623,7 @@
         <Button
           size="sm"
           variant={appState.voiceReady ? 'primary' : 'outline'}
-          class="shrink-0 rounded-full"
+          class="h-8 shrink-0 rounded-full"
           aria-disabled={!appState.voiceReady}
           title={appState.voiceReady
             ? 'Start Hands-Free Voice Mode'
@@ -912,14 +1633,24 @@
           <AudioWaveform class="h-3.5 w-3.5" />
           <span class="hidden md:inline">Voice</span>
         </Button>
-        <Button size="sm" variant="ghost" class="lg:hidden" onclick={() => startNewChat()} aria-label="New chat">
+        <button
+          type="button"
+          class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-hover hover:text-fg lg:hidden cursor-pointer"
+          onclick={() => startNewChat()}
+          aria-label="New chat"
+          title="New chat"
+        >
           <MessageSquarePlus class="h-4 w-4" />
-        </Button>
+        </button>
       </div>
     </header>
 
-    <!-- Mobile model pill row -->
-    <div class="flex items-center justify-end border-b border-border px-3 py-1.5 sm:hidden">
+    <!-- Compact Mobile Model Pill Row (<sm only) -->
+    <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3 py-1.5 sm:hidden">
+      <span class="inline-flex items-center gap-1 text-[11px] text-muted">
+        <Lock class="h-3 w-3 text-primary/80" />
+        <span>Private to {userFirstName || 'you'}</span>
+      </span>
       <AgentSessionHeader
         agentId={selectedAgentId}
         agentConfig={currentAgentConfig}
@@ -929,98 +1660,130 @@
       />
     </div>
 
-    {#if mobileHistoryOpen}
-      <div class="flex max-h-[50dvh] flex-col border-b border-border bg-surface-raised lg:hidden">
-        <div class="flex items-center justify-between px-3 py-2">
-          <span class="text-xs font-semibold text-fg">Your chats</span>
-          <Button size="sm" variant="secondary" onclick={() => startNewChat()}>
-            <MessageSquarePlus class="h-3.5 w-3.5" /> New chat
-          </Button>
+    <!-- Scrollable Message Stream (min-h-0 flex-1 keeps bottom composer always in viewport) -->
+    <div bind:this={streamEl} class="min-h-0 flex-1 overflow-y-auto">
+      {#if loadingThread}
+        <div class="flex h-full items-center justify-center gap-2 py-12 text-xs text-muted">
+          <Loader2 class="h-4 w-4 animate-spin text-primary" /> Loading conversation…
         </div>
-        {@render historyList()}
-      </div>
-    {/if}
-
-    <!-- Message stream -->
-    <div bind:this={streamEl} class="flex-1 overflow-y-auto">
-      <div class="mx-auto w-full max-w-3xl space-y-5 px-3 py-5 sm:px-5">
-        {#if loadingThread}
-          <div class="flex items-center justify-center gap-2 py-16 text-xs text-muted">
-            <Loader2 class="h-4 w-4 animate-spin text-primary" /> Loading conversation…
-          </div>
-        {:else if messages.length === 0}
-          <div class="flex flex-col items-center py-6 sm:py-12 text-center">
-            <NomkinActor
-              staff={assistant.staffId}
-              mood="dance"
-              size="lg"
-              class="mb-3"
-            />
-            <h2 class="text-lg font-extrabold tracking-tight text-fg">
-              Hi{appState.activeMember?.displayName ? `, ${appState.activeMember.displayName}` : ''}! I’m {assistant.name}.
-            </h2>
-            <p class="mt-1 max-w-md text-sm text-muted">{assistant.blurb}</p>
-            <p class="mt-1.5 text-[11px] text-muted">
-              Snap a meal or nutrition label with the camera button, or just say what you ate.
-            </p>
-            {#if !appState.chatReady && appState.user && !appState.loadingCapabilities}
-              <a
-                href="/settings/providers"
-                class="mt-3 inline-flex items-center gap-1.5 rounded-full border border-warning/40 bg-warning/10 px-3 py-1 text-xs font-medium text-warning"
+      {:else if messages.length === 0}
+        <!-- Alive Interactive RPG-Party Empty State -->
+        <div class="mx-auto flex min-h-full w-full max-w-3xl flex-col items-center justify-center px-4 py-6 sm:px-6 text-center">
+          <!-- Interactive 3-Buddy Party Lineup -->
+          <div class="mb-4 flex items-end justify-center gap-5 sm:gap-8">
+            {#each partyLineup as buddy (buddy.id)}
+              {@const isCenter = buddy.id === selectedAgentId}
+              <button
+                type="button"
+                onclick={() => selectSquadBuddy(buddy.id)}
+                aria-pressed={isCenter}
+                title={`Chat with ${buddy.name} (${buddy.role})`}
+                class={`group flex flex-col items-center rounded-2xl px-2 py-1.5 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 ${
+                  isCenter
+                    ? 'scale-100'
+                    : 'opacity-75 hover:opacity-100 hover:-translate-y-1'
+                }`}
               >
-                Connect an AI provider to start chatting →
-              </a>
-            {/if}
-            <div class="mt-6 flex max-w-2xl flex-wrap justify-center gap-2">
-              {#each assistant.starters as prompt (prompt)}
-                <button
-                  type="button"
-                  onclick={() => sendMessage(prompt)}
-                  class="rounded-full border border-border bg-surface-raised px-3.5 py-2 text-xs text-fg transition hover:border-primary/60 hover:bg-hover cursor-pointer"
+                <NomkinActor
+                  staff={buddy.staffId}
+                  mood={isCenter ? 'dance' : 'idle'}
+                  size={isCenter ? 'lg' : 'md'}
+                />
+                <span
+                  class={`mt-1.5 text-xs leading-tight transition ${
+                    isCenter ? 'font-bold text-fg' : 'font-medium text-muted group-hover:text-fg'
+                  }`}
                 >
-                  {prompt}
-                </button>
-              {/each}
-            </div>
+                  {buddy.name}
+                </span>
+                <span class="text-[10px] text-muted/85">{buddy.role}</span>
+              </button>
+            {/each}
           </div>
-        {:else}
+
+          <!-- Crisp Personal Headline + Live Context Subtitle -->
+          <h2 class="text-xl sm:text-2xl font-extrabold tracking-tight text-fg">
+            Hey {userFirstName || 'there'} — what are we working on?
+          </h2>
+          <p class="mt-1.5 inline-flex flex-wrap items-center justify-center gap-1.5 text-xs sm:text-sm text-muted">
+            <Lock class="h-3.5 w-3.5 shrink-0 text-primary/80" />
+            <span>{emptyStateSubtitle}</span>
+          </p>
+
+          {#if !appState.chatReady && appState.user && !appState.loadingCapabilities}
+            <a
+              href="/settings/providers"
+              class="mt-3.5 inline-flex items-center gap-1.5 rounded-full border border-warning/40 bg-warning/10 px-3.5 py-1.5 text-xs font-medium text-warning hover:brightness-105"
+            >
+              Connect an AI provider to start chatting →
+            </a>
+          {/if}
+
+          <!-- Rich 2x2 Visual Action Cards (Zero generic oval text pills) -->
+          <div class="mt-6 grid w-full max-w-xl grid-cols-1 gap-2.5 sm:grid-cols-2">
+            {#each assistant.cards as card (card.title)}
+              {@const CardIcon = card.icon}
+              <button
+                type="button"
+                onclick={() => sendMessage(card.prompt)}
+                class="group flex items-start gap-3 rounded-2xl bg-surface-raised/80 p-3.5 text-left transition hover:bg-hover/80 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+              >
+                <span class={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${card.iconTone}`}>
+                  <CardIcon class="h-4 w-4" />
+                </span>
+                <span class="min-w-0 flex-1">
+                  <span class="block text-xs font-bold text-fg group-hover:text-primary transition">
+                    {card.title}
+                  </span>
+                  <span class="mt-0.5 block text-[11px] leading-snug text-muted line-clamp-2">
+                    {card.preview}
+                  </span>
+                </span>
+              </button>
+            {/each}
+          </div>
+        </div>
+      {:else}
+        <div class="mx-auto w-full max-w-3xl space-y-6 px-4 py-6 sm:px-6">
           {#each messages as msg (msg.id)}
             {#if msg.role === 'user'}
               <div class="flex justify-end">
-                <div class="max-w-[85%] space-y-2 rounded-2xl rounded-br-md bg-primary px-4 py-2.5 text-sm text-primary-fg shadow-xs">
+                <div class="max-w-[82%] space-y-2 rounded-2xl rounded-br-sm border border-primary/20 bg-sidebar-accent/85 px-4 py-2.5 text-sm text-fg">
                   {#if msg.imagePreviews && msg.imagePreviews.length > 0}
                     <div class="flex flex-wrap gap-1.5">
                       {#each msg.imagePreviews as img, i (i)}
                         <img
                           src={img.dataUrl}
                           alt={img.filename}
-                          class="h-24 w-24 rounded-xl object-cover border border-white/25"
+                          class="h-24 w-24 rounded-xl object-cover border border-border/60"
                         />
                       {/each}
                     </div>
                   {/if}
-                  <div class="whitespace-pre-wrap break-words">{msg.content}</div>
+                  <div class="whitespace-pre-wrap break-words leading-relaxed">{msg.content}</div>
                 </div>
               </div>
             {:else}
               {@const staff = NOMKIN_STAFF[assistant.staffId]}
               {@const crew = helpersFromTrace(msg.traceJson)}
-              <div class="flex gap-3">
+              <div class="flex items-start gap-3">
                 <img src={staff.sprite} alt={staff.name} class="mt-0.5 h-8 w-8 shrink-0 pixel-art" />
                 <div class="min-w-0 flex-1 space-y-3">
+                  <!-- Flat, borderless assistant prose -->
                   <div class="text-sm text-fg">
                     <MarkdownView content={msg.content} />
                   </div>
 
+                  <!-- Inline Logged / Updated Food Strip -->
                   {#if msg.loggedItems && msg.loggedItems.length > 0}
-                    <div class="overflow-hidden rounded-xl border border-success/35 bg-success/5">
-                      <div class="flex items-center justify-between gap-2 border-b border-success/25 px-3 py-2">
+                    <div class="overflow-hidden rounded-xl border border-success/30 bg-success/5">
+                      <div class="flex items-center justify-between gap-2 border-b border-success/20 px-3 py-2">
                         <span class="flex items-center gap-1.5 text-xs font-semibold text-success">
                           <CheckCircle2 class="h-3.5 w-3.5" /> On your food timeline
                         </span>
                         <a href="/log" class="text-[11px] font-medium text-primary hover:underline">Open timeline →</a>
                       </div>
-                      <ul class="divide-y divide-border/60">
+                      <ul class="divide-y divide-border/50">
                         {#each msg.loggedItems as item, i (item.id ?? `${item.title}-${i}`)}
                           {@const focusUrl = item.id
                             ? `/log?date=${encodeURIComponent(item.logDate ?? todayIso())}&focus=${encodeURIComponent(item.id)}`
@@ -1052,6 +1815,36 @@
                     </div>
                   {/if}
 
+                  <!-- Inline Sent Family Message Confirmation Pills -->
+                  {#if msg.familyMessages && msg.familyMessages.length > 0}
+                    <div class="space-y-1.5">
+                      {#each msg.familyMessages as fm, idx (fm.id ?? idx)}
+                        <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/25 bg-sidebar-accent/45 px-3 py-2 text-xs">
+                          <div class="flex min-w-0 items-center gap-2">
+                            <Mail class="h-3.5 w-3.5 shrink-0 text-primary" />
+                            <div class="min-w-0">
+                              <span class="font-semibold text-fg">
+                                Sent to {fm.toMemberName || 'Whole Family'}
+                              </span>
+                              {#if fm.body}
+                                <span class="ml-1.5 text-muted truncate">“{fm.body.length > 72 ? `${fm.body.slice(0, 70)}…` : fm.body}”</span>
+                              {/if}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onclick={() => openFamilyInbox('sent')}
+                            class="inline-flex shrink-0 items-center gap-1 font-semibold text-primary hover:underline cursor-pointer"
+                          >
+                            <span>Open Inbox</span>
+                            <ArrowUpRight class="h-3 w-3" />
+                          </button>
+                        </div>
+                      {/each}
+                    </div>
+                  {/if}
+
+                  <!-- Inline Discovered Recipes -->
                   {#if msg.huntedRecipes && msg.huntedRecipes.length > 0}
                     <div class="space-y-2">
                       <div class="flex items-center justify-between gap-2">
@@ -1069,7 +1862,7 @@
                               : card.dedupBadge?.status === 'already_in_family' || card.dedupBadge?.status === 'already_in_global'
                                 ? card.dedupBadge.matchedRecipeId
                                 : undefined}
-                          <div class="flex flex-col justify-between gap-2.5 rounded-xl border border-border bg-surface-raised p-3 text-xs">
+                          <div class="flex flex-col justify-between gap-2.5 rounded-xl border border-border/70 bg-surface p-3 text-xs">
                             <div class="space-y-1.5">
                               <div class="flex items-start justify-between gap-2">
                                 <p class="font-semibold text-fg leading-snug line-clamp-2">{card.title}</p>
@@ -1107,7 +1900,7 @@
                               </div>
                             </div>
 
-                            <div class="flex items-center justify-between gap-2 pt-1 border-t border-border/60">
+                            <div class="flex items-center justify-between gap-2 pt-1.5 border-t border-border/50">
                               <a
                                 href={card.url}
                                 target="_blank"
@@ -1144,10 +1937,11 @@
                     </div>
                   {/if}
 
+                  <!-- Inline Recipe Store Matches -->
                   {#if msg.recipeMatches && msg.recipeMatches.length > 0}
                     <div class="space-y-2">
                       {#each msg.recipeMatches as match (match.recipeId)}
-                        <div class="rounded-xl border border-primary/30 bg-sidebar-accent/40 p-3 text-xs space-y-1.5">
+                        <div class="rounded-xl border border-primary/25 bg-sidebar-accent/35 p-3 text-xs space-y-1.5">
                           <div class="flex flex-wrap items-center justify-between gap-2">
                             <span class="flex items-center gap-1.5 font-semibold text-fg">
                               <Store class="h-3.5 w-3.5 text-primary" />
@@ -1186,6 +1980,7 @@
                     </div>
                   {/if}
 
+                  <!-- Inline Product Cards -->
                   {#if msg.productCards && msg.productCards.length > 0}
                     <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
                       {#each msg.productCards as card (card.id)}
@@ -1210,17 +2005,18 @@
                     </div>
                   {/if}
 
+                  <!-- Quiet Helper Credits & Optional Turn Trace -->
                   {#if crew.length > 0 || (msg.traceJson && msg.traceJson.length > 0) || msg.reasoning}
                     <div class="space-y-1.5">
                       <div class="flex flex-wrap items-center gap-2 text-[11px] text-muted">
                         {#if crew.length > 0}
-                          <span class="inline-flex items-center gap-1 rounded-full border border-border bg-surface-raised px-2 py-0.5">
+                          <span class="inline-flex items-center gap-1.5 rounded-full bg-surface-raised/80 border border-border/60 px-2 py-0.5">
                             <span class="flex -space-x-1">
                               {#each crew as c (c.id)}
                                 <img src={c.sprite} alt={c.name} class="h-4 w-4 pixel-art" />
                               {/each}
                             </span>
-                            <span>{crew.map((c) => c.name.replace(' Nomkin', '')).join(' · ')} helped</span>
+                            <span>{crew.map((c) => c.name).join(' · ')} helped</span>
                           </span>
                         {/if}
                         <button
@@ -1249,101 +2045,229 @@
             {/if}
           {/each}
 
+          <!-- Live Tool Activity + Real-Time Streaming Reply -->
           {#if sending}
-            <div class="space-y-2.5 py-1" aria-live="polite">
-              <NomkinActor
-                staff={liveActor}
-                mood={liveMood}
-                thinking={true}
-                showRole={true}
-                size="md"
-                speech={liveSpeech}
-              />
+            <div class="space-y-3 py-1" aria-live="polite">
               {#if liveStreamedText}
-                <div class="ml-16 rounded-2xl border border-border bg-surface-raised/60 px-3.5 py-2.5 text-sm text-fg">
-                  <MarkdownView content={liveStreamedText} />
+                {@const staff = NOMKIN_STAFF[assistant.staffId]}
+                <div class="flex items-start gap-3">
+                  <img src={staff.sprite} alt={staff.name} class="mt-0.5 h-8 w-8 shrink-0 pixel-art" />
+                  <div class="min-w-0 flex-1 text-sm text-fg">
+                    <MarkdownView content={liveStreamedText} />
+                    <span class="inline-block h-3.5 w-1.5 align-middle rounded-xs bg-primary/70 animate-pulse ml-0.5"></span>
+                  </div>
                 </div>
+              {:else}
+                <NomkinActor
+                  staff={liveActor}
+                  mood={liveMood}
+                  thinking={true}
+                  showRole={true}
+                  size="md"
+                  speech={liveSpeech}
+                />
               {/if}
             </div>
           {/if}
-        {/if}
-      </div>
-    </div>
-
-    <!-- Composer with photo attachments + voice dictation -->
-    <div class="border-t border-border bg-surface px-3 py-3 sm:px-5" onpaste={handleComposerPaste}>
-      {#if pendingPhotos.length > 0}
-        <div class="mx-auto mb-2 flex w-full max-w-3xl flex-wrap items-center gap-2">
-          {#each pendingPhotos as photo (photo.id)}
-            <div class="relative group">
-              <img
-                src={photo.dataUrl}
-                alt={photo.filename}
-                class="h-14 w-14 rounded-xl border border-primary/40 object-cover shadow-xs"
-              />
-              <button
-                type="button"
-                onclick={() => removePendingPhoto(photo.id)}
-                aria-label={`Remove ${photo.filename}`}
-                class="absolute -right-1.5 -top-1.5 inline-flex h-5 w-5 items-center justify-center rounded-full bg-danger text-white shadow-sm cursor-pointer"
-              >
-                <X class="h-3 w-3" />
-              </button>
-            </div>
-          {/each}
         </div>
       {/if}
+    </div>
 
-      <div class="mx-auto flex w-full max-w-3xl items-end gap-2 rounded-2xl border border-border bg-surface-raised p-1.5 shadow-xs focus-within:border-primary/60">
-        <input
-          bind:this={photoInputEl}
-          type="file"
-          accept="image/*"
-          multiple
-          class="hidden"
-          onchange={(e) => {
-            const input = e.currentTarget as HTMLInputElement
-            handlePhotoFiles(input.files)
-            input.value = ''
-          }}
-        />
-        <button
-          type="button"
-          disabled={sending || pendingPhotos.length >= 4}
-          onclick={() => photoInputEl?.click()}
-          title="Attach food or nutrition label photo"
-          aria-label="Attach photo"
-          class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-border bg-surface text-muted hover:border-primary hover:text-primary transition cursor-pointer disabled:opacity-40"
-        >
-          <ImagePlus class="h-4 w-4" />
-        </button>
+    <!-- Bottom Composer Dock (Always pinned inside viewport, Vision-Aware) -->
+    <div class="shrink-0 bg-bg px-3 pt-2 pb-3 sm:px-6 sm:pb-3.5" onpaste={handleComposerPaste}>
+      <div class="mx-auto w-full max-w-3xl space-y-2">
+        <!-- Non-Intrusive Inline Vision Capability Notice -->
+        {#if showVisionNotice}
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning/35 bg-warning/10 px-3 py-2 text-xs">
+            <div class="flex min-w-0 items-center gap-2 text-fg">
+              <ImageOff class="h-3.5 w-3.5 shrink-0 text-warning" />
+              <span class="truncate">
+                {#if hasAnyChatProvider}
+                  <strong>{activeModelLabel}</strong> doesn’t support images.
+                {:else}
+                  No AI provider with vision is connected yet.
+                {/if}
+                {#if queuedPhotosForVisionSwitch.length > 0}
+                  <span class="text-muted">
+                    ({queuedPhotosForVisionSwitch.length} photo{queuedPhotosForVisionSwitch.length === 1 ? '' : 's'} ready)
+                  </span>
+                {/if}
+              </span>
+            </div>
 
-        <div class="min-w-0 flex-1">
-          <VoiceInput
-            bind:value={composer}
-            multiline
-            rows={1}
-            sttReady={appState.sttReady}
-            ariaLabel={`Message ${assistant.name}`}
-            disabled={sending}
-            placeholder={`Tell ${assistant.name} what you ate, attach a label photo, or ask anything…`}
-            onsubmit={(val) => sendMessage(val)}
-          />
+            <div class="flex items-center gap-2 shrink-0">
+              {#if bestVisionFallback}
+                <button
+                  type="button"
+                  onclick={switchToVisionFallback}
+                  class="inline-flex h-7 items-center gap-1 rounded-lg bg-primary px-2.5 text-[11px] font-semibold text-primary-fg hover:brightness-110 transition cursor-pointer"
+                >
+                  <Eye class="h-3 w-3" />
+                  <span>Switch to {bestVisionFallback.modelLabel}</span>
+                </button>
+              {:else}
+                <a
+                  href="/settings/providers"
+                  class="inline-flex items-center gap-1 text-[11px] font-semibold text-primary hover:underline"
+                >
+                  Configure a vision model →
+                </a>
+              {/if}
+              <button
+                type="button"
+                onclick={dismissVisionNotice}
+                aria-label="Dismiss vision notice"
+                class="rounded-md p-1 text-muted hover:bg-hover hover:text-fg cursor-pointer"
+              >
+                <X class="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        {/if}
+
+        <!-- Single Sleek Composer Pill (Zero double borders) -->
+        <div class="rounded-2xl border border-border bg-surface px-2.5 py-2 shadow-xs transition focus-within:border-primary/60 focus-within:ring-2 focus-within:ring-primary/15">
+          <!-- Attached Photo Thumbnails Inside Composer -->
+          {#if pendingPhotos.length > 0}
+            <div class="mb-2 flex flex-wrap items-center gap-2 px-0.5">
+              {#each pendingPhotos as photo (photo.id)}
+                <div class="relative group">
+                  <img
+                    src={photo.dataUrl}
+                    alt={photo.filename}
+                    class="h-14 w-14 rounded-xl border border-border/80 object-cover"
+                  />
+                  <button
+                    type="button"
+                    onclick={() => removePendingPhoto(photo.id)}
+                    aria-label={`Remove ${photo.filename}`}
+                    class="absolute -right-1.5 -top-1.5 inline-flex h-5 w-5 items-center justify-center rounded-full bg-fg/85 text-surface shadow-xs opacity-90 transition hover:bg-danger hover:text-white sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
+                  >
+                    <X class="h-3 w-3" />
+                  </button>
+                </div>
+              {/each}
+            </div>
+          {/if}
+
+          <div class="flex items-end gap-2">
+            <input
+              bind:this={photoInputEl}
+              type="file"
+              accept="image/*"
+              multiple
+              class="hidden"
+              onchange={(e) => {
+                const input = e.currentTarget as HTMLInputElement
+                handleIncomingPhotoFiles(input.files)
+                input.value = ''
+              }}
+            />
+
+            <button
+              type="button"
+              disabled={sending || (canAttachImages && pendingPhotos.length >= MAX_ATTACHED_PHOTOS) || (!providersLoaded && Boolean(appState.user))}
+              onclick={handleAttachButtonClick}
+              title={!providersLoaded
+                ? 'Attach photo'
+                : !hasAnyChatProvider
+                  ? 'Connect an AI provider in Family Settings'
+                  : canAttachImages
+                    ? `Attach photo · Vision enabled on ${activeModelLabel}`
+                    : `No vision on ${activeModelLabel}`}
+              aria-label={!providersLoaded
+                ? 'Attach photo'
+                : canAttachImages
+                  ? 'Attach photo (Vision supported)'
+                  : `No vision on ${activeModelLabel}`}
+              class={`relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition cursor-pointer disabled:opacity-40 ${
+                !providersLoaded || canAttachImages
+                  ? 'text-muted hover:bg-hover hover:text-primary'
+                  : 'text-muted/50 hover:bg-hover/60 hover:text-muted'
+              }`}
+            >
+              {#if !providersLoaded}
+                <ImagePlus class="h-4 w-4" />
+              {:else if canAttachImages}
+                <ImagePlus class="h-4 w-4" />
+                <span
+                  class="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-primary"
+                  aria-hidden="true"
+                ></span>
+              {:else}
+                <ImageOff class="h-4 w-4" />
+              {/if}
+            </button>
+
+            <div class="min-w-0 flex-1 py-0.5">
+              <VoiceInput
+                bind:value={composer}
+                multiline
+                rows={1}
+                sttReady={appState.sttReady}
+                ariaLabel={`Message ${assistant.name}`}
+                disabled={sending}
+                class="[&>div]:border-0 [&>div]:bg-transparent [&>div]:p-0 [&>div]:rounded-none [&>div]:focus-within:ring-0 [&>div]:focus-within:border-transparent"
+                placeholder={canAttachImages
+                  ? `Ask ${assistant.name} anything, log a meal, or drop a photo…`
+                  : `Ask ${assistant.name} anything or log a meal…`}
+                onsubmit={(val) => sendMessage(val)}
+              />
+            </div>
+
+            <Button
+              variant="primary"
+              size="md"
+              class="h-9 w-9 shrink-0 rounded-xl !px-0"
+              disabled={(!composer.trim() && pendingPhotos.length === 0) || sending || (pendingPhotos.length > 0 && !canAttachImages)}
+              onclick={() => sendMessage()}
+              aria-label="Send message"
+            >
+              {#if sending}<Loader2 class="h-4 w-4 animate-spin" />{:else}<ArrowUp class="h-4 w-4" />{/if}
+            </Button>
+          </div>
         </div>
-        <Button
-          variant="primary"
-          size="md"
-          class="h-9 w-9 shrink-0 rounded-xl !px-0"
-          disabled={(!composer.trim() && pendingPhotos.length === 0) || sending}
-          onclick={() => sendMessage()}
-          aria-label="Send message"
-        >
-          {#if sending}<Loader2 class="h-4 w-4 animate-spin" />{:else}<ArrowUp class="h-4 w-4" />{/if}
-        </Button>
+
+        <p class="px-1 text-center text-[10px] text-muted">
+          {#if !providersLoaded}
+            Drag &amp; drop or paste meal photos and nutrition labels
+          {:else if !hasAnyChatProvider}
+            <a href="/settings/providers" class="font-medium text-primary hover:underline">
+              Connect an AI provider
+            </a>
+            in Family Settings to chat and analyze photos
+          {:else if canAttachImages}
+            Drag &amp; drop or paste meal photos and nutrition labels · Vision ready on {activeModelLabel}
+          {:else}
+            No vision on {activeModelLabel} ·
+            {#if bestVisionFallback}
+              <button
+                type="button"
+                onclick={switchToVisionFallback}
+                class="font-medium text-primary hover:underline cursor-pointer"
+              >
+                Switch to {bestVisionFallback.modelLabel}
+              </button>
+              to attach photos
+            {:else}
+              <a href="/settings/providers" class="font-medium text-primary hover:underline">
+                Configure a vision model
+              </a>
+              to attach photos
+            {/if}
+          {/if}
+        </p>
       </div>
-      <p class="mx-auto mt-1.5 max-w-3xl px-1 text-center text-[10px] text-muted">
-        Attach bread bags, nutrition labels, or plate photos — paste directly or tap the photo button.
-      </p>
     </div>
   </section>
 </div>
+
+<style>
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+</style>

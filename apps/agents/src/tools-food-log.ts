@@ -7,6 +7,7 @@ import {
   foodLogItems,
   foodLogs,
   householdIngredientDefaults,
+  householdMembers,
   pantryItems,
   productStoreListings,
   products,
@@ -41,6 +42,7 @@ import {
   type StoredProductRecord,
 } from './db'
 import type { LoggedItemSummary, ProductCardSummary, RegisteredTool, ToolExecutionContext } from './tools'
+import { getAppWideMemoryStore, isPediatricMember, type StoredHouseholdMemberRecord } from './tools-app-wide'
 
 /* ============================================================================
  * Shared Enqueue Hook (wired by solidifier.ts / app.ts with zero circular init)
@@ -1716,10 +1718,25 @@ export async function listDayFoodLogsForMember(
   ctx: ToolExecutionContext,
   params: { householdId: string; memberId: string; logDate: string },
 ): Promise<Array<{ log: StoredFoodLogRecord; items: StoredFoodLogItemRecord[] }>> {
+  const memFallback = () => {
+    const rows = Array.from(ctx.dbRuntime.memory.foodLogs.values())
+      .filter(
+        (r) =>
+          r.householdId === params.householdId &&
+          r.memberId === params.memberId &&
+          r.logDate === params.logDate,
+      )
+      .sort((a, b) => new Date(a.loggedAt).getTime() - new Date(b.loggedAt).getTime())
+    return rows.map((log) => ({
+      log,
+      items: ctx.dbRuntime.memory.foodLogItems.get(log.id) ?? [],
+    }))
+  }
+
   return ctx.dbRuntime.runSafe(
     async (db) => {
       if (!isUuid(params.householdId) || !isUuid(params.memberId)) {
-        throw new Error('NON_UUID_CONTEXT')
+        return memFallback()
       }
       const rows = await db
         .select()
@@ -1751,20 +1768,7 @@ export async function listDayFoodLogsForMember(
         items: byLog.get(row.id) ?? [],
       }))
     },
-    () => {
-      const rows = Array.from(ctx.dbRuntime.memory.foodLogs.values())
-        .filter(
-          (r) =>
-            r.householdId === params.householdId &&
-            r.memberId === params.memberId &&
-            r.logDate === params.logDate,
-        )
-        .sort((a, b) => new Date(a.loggedAt).getTime() - new Date(b.loggedAt).getTime())
-      return rows.map((log) => ({
-        log,
-        items: ctx.dbRuntime.memory.foodLogItems.get(log.id) ?? [],
-      }))
-    },
+    memFallback,
   )
 }
 
@@ -2416,8 +2420,18 @@ export function buildFoodLogTools(deps?: BuildFoodLogToolsDeps): Record<string, 
     },
   }
 
+  const DEFAULT_ADULT_TARGETS = {
+    dailyCalorieTarget: 2000,
+    dailyProteinTargetG: 140,
+    dailyCarbsTargetG: 200,
+    dailyFatTargetG: 65,
+    dailyFiberTargetG: 30,
+  } as const
+
   const getDayFoodLogsTool: RegisteredTool = {
     name: 'get_day_food_logs',
+    description:
+      'Inspect all meals and foods logged on logDate (YYYY-MM-DD, defaults to today) along with member daily calorie/macro targets, exact remaining budget (omitted for child profiles), composed meal item summaries, and clickable /log links.',
     parameters: {
       type: 'object',
       properties: {
@@ -2434,36 +2448,92 @@ export function buildFoodLogTools(deps?: BuildFoodLogToolsDeps): Record<string, 
         .parse(rawArgs ?? {})
       const effectiveMemberId = args.memberId ?? ctx.memberId ?? 'default-member'
       const effectiveHouseholdId = ctx.householdId ?? 'default-household'
-      const rows = await listDayFoodLogsForMember(ctx, {
-        householdId: effectiveHouseholdId,
-        memberId: effectiveMemberId,
-        logDate: args.logDate,
-      })
 
-      const entries = rows.map(({ log, items }) => ({
-        id: log.id,
-        title: log.title,
-        logDate: log.logDate,
-        loggedAt: new Date(log.loggedAt).toISOString(),
-        clockTime: formatClock12h(log.loggedAt),
-        entryKind: log.entryKind ?? 'quick_manual',
-        enrichmentStatus: log.enrichmentStatus,
-        servings: log.servings,
-        calories: Math.round(log.calories),
-        proteinG: round1(log.proteinG),
-        carbsG: round1(log.carbsG),
-        fatG: round1(log.fatG),
-        fiberG: round1(log.fiberG),
-        items: items.map((it) => ({
+      const memMemberFallback = (): StoredHouseholdMemberRecord | null => {
+        const store = getAppWideMemoryStore(ctx.dbRuntime.memory)
+        const direct = store.householdMembers.get(effectiveMemberId)
+        if (direct && (!ctx.householdId || direct.householdId === effectiveHouseholdId)) return direct
+        if (ctx.userId) {
+          for (const m of store.householdMembers.values()) {
+            if (m.householdId === effectiveHouseholdId && m.userId === ctx.userId) return m
+          }
+        }
+        return null
+      }
+
+      const [rows, member] = await Promise.all([
+        listDayFoodLogsForMember(ctx, {
+          householdId: effectiveHouseholdId,
+          memberId: effectiveMemberId,
+          logDate: args.logDate,
+        }),
+        ctx.dbRuntime.runSafe<StoredHouseholdMemberRecord | null>(
+          async (db) => {
+            if (!isUuid(effectiveMemberId)) return memMemberFallback()
+            const whereClause = isUuid(effectiveHouseholdId)
+              ? and(
+                  eq(householdMembers.id, effectiveMemberId),
+                  eq(householdMembers.householdId, effectiveHouseholdId),
+                )
+              : eq(householdMembers.id, effectiveMemberId)
+            const [m] = await db.select().from(householdMembers).where(whereClause).limit(1)
+            if (!m) return null
+            return {
+              id: m.id,
+              householdId: m.householdId,
+              userId: m.userId ?? null,
+              displayName: m.displayName,
+              role: m.role,
+              isManagedProfile: Boolean(m.isManagedProfile),
+              birthYear: m.birthYear ?? null,
+              sex: m.sex ?? null,
+              heightCm: m.heightCm ?? null,
+              weightKg: m.weightKg ?? null,
+              activityLevel: m.activityLevel ?? null,
+              goalKind: m.goalKind ?? null,
+              dailyCalorieTarget: m.dailyCalorieTarget ?? null,
+              dailyProteinTargetG: m.dailyProteinTargetG ?? null,
+              dailyCarbsTargetG: m.dailyCarbsTargetG ?? null,
+              dailyFatTargetG: m.dailyFatTargetG ?? null,
+              dailyFiberTargetG: m.dailyFiberTargetG ?? null,
+              allergies: m.allergies ?? [],
+              dislikes: m.dislikes ?? [],
+              medicalNotes: m.medicalNotes ?? [],
+              dietaryPreferences: m.dietaryPreferences ?? [],
+            }
+          },
+          memMemberFallback,
+        ),
+      ])
+
+      const entries = rows.map(({ log, items }) => {
+        const mappedItems = items.map((it) => ({
           id: it.id,
           name: it.name,
           quantity: it.quantity,
           unit: it.unit,
           calories: Math.round(it.calories),
           proteinG: round1(it.proteinG),
-        })),
-        url: `/log?date=${encodeURIComponent(log.logDate)}&focus=${encodeURIComponent(log.id)}`,
-      }))
+        }))
+        return {
+          id: log.id,
+          title: log.title,
+          logDate: log.logDate,
+          loggedAt: new Date(log.loggedAt).toISOString(),
+          clockTime: formatClock12h(log.loggedAt),
+          entryKind: log.entryKind ?? 'quick_manual',
+          enrichmentStatus: log.enrichmentStatus,
+          servings: log.servings,
+          calories: Math.round(log.calories),
+          proteinG: round1(log.proteinG),
+          carbsG: round1(log.carbsG),
+          fatG: round1(log.fatG),
+          fiberG: round1(log.fiberG),
+          items: mappedItems,
+          itemsSummary: mappedItems.map((it) => `${it.name} (${it.calories} kcal)`),
+          url: `/log?date=${encodeURIComponent(log.logDate)}&focus=${encodeURIComponent(log.id)}`,
+        }
+      })
 
       const totals = entries.reduce(
         (acc, e) => ({
@@ -2476,11 +2546,56 @@ export function buildFoodLogTools(deps?: BuildFoodLogToolsDeps): Record<string, 
         { calories: 0, proteinG: 0, carbsG: 0, fatG: 0, fiberG: 0 },
       )
 
+      const isChild = isPediatricMember(member)
+      if (isChild) {
+        return {
+          ok: true,
+          logDate: args.logDate,
+          memberName: member?.displayName ?? null,
+          isChildProfile: true,
+          count: entries.length,
+          totals,
+          targets: null,
+          remaining: null,
+          pediatricNote:
+            'Child growth-positive profile: calorie limits and calorie-deficit framing are omitted.',
+          entries,
+        }
+      }
+
+      const dailyCalorieTarget = member?.dailyCalorieTarget ?? DEFAULT_ADULT_TARGETS.dailyCalorieTarget
+      const dailyProteinTargetG = member?.dailyProteinTargetG ?? DEFAULT_ADULT_TARGETS.dailyProteinTargetG
+      const dailyCarbsTargetG = member?.dailyCarbsTargetG ?? DEFAULT_ADULT_TARGETS.dailyCarbsTargetG
+      const dailyFatTargetG = member?.dailyFatTargetG ?? DEFAULT_ADULT_TARGETS.dailyFatTargetG
+      const dailyFiberTargetG = member?.dailyFiberTargetG ?? DEFAULT_ADULT_TARGETS.dailyFiberTargetG
+
+      const targets = {
+        dailyCalorieTarget,
+        dailyProteinTargetG,
+        dailyCarbsTargetG,
+        dailyFatTargetG,
+        dailyFiberTargetG,
+        goalKind: member?.goalKind ?? 'maintain',
+        isDefault: !member || member.dailyCalorieTarget == null,
+      }
+
+      const remaining = {
+        calories: Math.round(dailyCalorieTarget - totals.calories),
+        proteinG: round1(dailyProteinTargetG - totals.proteinG),
+        carbsG: round1(dailyCarbsTargetG - totals.carbsG),
+        fatG: round1(dailyFatTargetG - totals.fatG),
+        fiberG: round1(dailyFiberTargetG - totals.fiberG),
+      }
+
       return {
         ok: true,
         logDate: args.logDate,
+        memberName: member?.displayName ?? null,
+        isChildProfile: false,
         count: entries.length,
         totals,
+        targets,
+        remaining,
         entries,
       }
     },
@@ -2488,6 +2603,8 @@ export function buildFoodLogTools(deps?: BuildFoodLogToolsDeps): Record<string, 
 
   const updateFoodLogTool: RegisteredTool = {
     name: 'update_food_log',
+    description:
+      'Update an existing food log entry (title, eatenTime, servings, calories, macros, or notes) without creating a duplicate.',
     parameters: {
       type: 'object',
       properties: {
@@ -2523,9 +2640,35 @@ export function buildFoodLogTools(deps?: BuildFoodLogToolsDeps): Record<string, 
         .parse(rawArgs)
 
       const now = new Date()
+      const memUpdate = (): StoredFoodLogRecord | null => {
+        const existing = ctx.dbRuntime.memory.foodLogs.get(args.logId)
+        if (!existing) return null
+        if (ctx.householdId && existing.householdId !== ctx.householdId) return null
+        const nextTime = args.eatenTime
+          ? parseNaturalEatenTime(existing.logDate, args.eatenTime)
+          : existing.loggedAt
+        const rec: StoredFoodLogRecord = {
+          ...existing,
+          title: args.title ?? existing.title,
+          loggedAt: nextTime,
+          mealSlot: args.eatenTime ? inferMealSlotFromDate(nextTime) : existing.mealSlot,
+          servings: args.servings ?? existing.servings,
+          calories: args.calories !== undefined ? Math.round(args.calories) : existing.calories,
+          proteinG: args.proteinG !== undefined ? round1(args.proteinG) : existing.proteinG,
+          carbsG: args.carbsG !== undefined ? round1(args.carbsG) : existing.carbsG,
+          fatG: args.fatG !== undefined ? round1(args.fatG) : existing.fatG,
+          fiberG: args.fiberG !== undefined ? round1(args.fiberG) : existing.fiberG,
+          enrichmentStatus: args.enrichmentStatus ?? existing.enrichmentStatus,
+          enrichmentNotes: args.enrichmentNotes ?? existing.enrichmentNotes,
+          updatedAt: now,
+        }
+        ctx.dbRuntime.memory.foodLogs.set(rec.id, rec)
+        return rec
+      }
+
       const updated = await ctx.dbRuntime.runSafe<StoredFoodLogRecord | null>(
         async (db) => {
-          if (!isUuid(args.logId)) throw new Error('NON_UUID_LOG')
+          if (!isUuid(args.logId)) return memUpdate()
           const whereClause = isUuid(ctx.householdId)
             ? and(eq(foodLogs.id, args.logId), eq(foodLogs.householdId, ctx.householdId!))
             : eq(foodLogs.id, args.logId)
@@ -2556,30 +2699,7 @@ export function buildFoodLogTools(deps?: BuildFoodLogToolsDeps): Record<string, 
           ctx.dbRuntime.memory.foodLogs.set(rec.id, rec)
           return rec
         },
-        () => {
-          const existing = ctx.dbRuntime.memory.foodLogs.get(args.logId)
-          if (!existing) return null
-          const nextTime = args.eatenTime
-            ? parseNaturalEatenTime(existing.logDate, args.eatenTime)
-            : existing.loggedAt
-          const rec: StoredFoodLogRecord = {
-            ...existing,
-            title: args.title ?? existing.title,
-            loggedAt: nextTime,
-            mealSlot: args.eatenTime ? inferMealSlotFromDate(nextTime) : existing.mealSlot,
-            servings: args.servings ?? existing.servings,
-            calories: args.calories !== undefined ? Math.round(args.calories) : existing.calories,
-            proteinG: args.proteinG !== undefined ? round1(args.proteinG) : existing.proteinG,
-            carbsG: args.carbsG !== undefined ? round1(args.carbsG) : existing.carbsG,
-            fatG: args.fatG !== undefined ? round1(args.fatG) : existing.fatG,
-            fiberG: args.fiberG !== undefined ? round1(args.fiberG) : existing.fiberG,
-            enrichmentStatus: args.enrichmentStatus ?? existing.enrichmentStatus,
-            enrichmentNotes: args.enrichmentNotes ?? existing.enrichmentNotes,
-            updatedAt: now,
-          }
-          ctx.dbRuntime.memory.foodLogs.set(rec.id, rec)
-          return rec
-        },
+        memUpdate,
       )
 
       if (!updated) return { ok: false, error: `Food log ${args.logId} not found.` }
@@ -2594,6 +2714,69 @@ export function buildFoodLogTools(deps?: BuildFoodLogToolsDeps): Record<string, 
     },
   }
 
+  const deleteFoodLogTool: RegisteredTool = {
+    name: 'delete_food_log',
+    description:
+      'Delete an accidental or duplicate food log entry by logId (cascades its meal items). Always verifies household ownership first.',
+    parameters: {
+      type: 'object',
+      properties: {
+        logId: { type: 'string', description: 'UUID of the food log entry to delete' },
+        reason: { type: 'string', description: 'Optional short reason for removing the entry' },
+      },
+      required: ['logId'],
+    },
+    async execute(rawArgs, ctx) {
+      const args = z
+        .object({
+          logId: z.string().min(1),
+          reason: z.string().max(400).optional(),
+        })
+        .parse(rawArgs)
+
+      const memDelete = (): { id: string; title: string; logDate: string } | null => {
+        const existing = ctx.dbRuntime.memory.foodLogs.get(args.logId)
+        if (!existing) return null
+        if (ctx.householdId && existing.householdId !== ctx.householdId) return null
+        ctx.dbRuntime.memory.foodLogs.delete(existing.id)
+        ctx.dbRuntime.memory.foodLogItems.delete(existing.id)
+        return { id: existing.id, title: existing.title, logDate: existing.logDate }
+      }
+
+      const deleted = await ctx.dbRuntime.runSafe<{ id: string; title: string; logDate: string } | null>(
+        async (db) => {
+          if (!isUuid(args.logId)) return memDelete()
+          const whereClause = isUuid(ctx.householdId)
+            ? and(eq(foodLogs.id, args.logId), eq(foodLogs.householdId, ctx.householdId!))
+            : eq(foodLogs.id, args.logId)
+          const [existing] = await db
+            .select({ id: foodLogs.id, title: foodLogs.title, logDate: foodLogs.logDate })
+            .from(foodLogs)
+            .where(whereClause)
+            .limit(1)
+          if (!existing) return null
+          await db.delete(foodLogs).where(eq(foodLogs.id, existing.id))
+          ctx.dbRuntime.memory.foodLogs.delete(existing.id)
+          ctx.dbRuntime.memory.foodLogItems.delete(existing.id)
+          return existing
+        },
+        memDelete,
+      )
+
+      if (!deleted) {
+        return { ok: false, error: `Food log ${args.logId} not found.` }
+      }
+
+      return {
+        ok: true,
+        deletedId: deleted.id,
+        title: deleted.title,
+        logDate: deleted.logDate,
+        ...(args.reason ? { reason: args.reason } : {}),
+      }
+    },
+  }
+
   return {
     solidify_meal_log: solidifyMealLogTool,
     log_meal_capture: logMealCaptureTool,
@@ -2601,6 +2784,7 @@ export function buildFoodLogTools(deps?: BuildFoodLogToolsDeps): Record<string, 
     save_meal_items: saveMealItemsTool,
     get_day_food_logs: getDayFoodLogsTool,
     update_food_log: updateFoodLogTool,
+    delete_food_log: deleteFoodLogTool,
   }
 }
 

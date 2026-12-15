@@ -56,6 +56,7 @@ const AgentConfigPatchSchema = z.object({
 const TurnBodySchema = z.object({
   conversationId: z.string().optional(),
   householdId: z.string().optional(),
+  userId: z.string().nullable().optional(),
   scope: z.string().optional(),
   memberId: z.string().optional(),
   message: z.string().min(1),
@@ -73,7 +74,7 @@ const TurnBodySchema = z.object({
   sessionOverrides: z.record(z.string(), z.unknown()).optional(),
   voiceMode: z.boolean().optional(),
   maxSteps: z.number().int().min(1).max(12).optional(),
-  allowedTools: z.array(z.string().min(1)).max(20).optional(),
+  allowedTools: z.array(z.string().min(1)).max(64).optional(),
 })
 
 const AnalyzeMealBodySchema = z.object({
@@ -378,6 +379,7 @@ export function createAgentsApp(options?: CreateAgentsAppOptions) {
       agentId,
       conversationId: parsed.data.conversationId,
       householdId: parsed.data.householdId,
+      userId: parsed.data.userId ?? null,
       scope: scopeCheck.scope,
       memberId: parsed.data.memberId,
       message: parsed.data.message,
@@ -434,6 +436,7 @@ export function createAgentsApp(options?: CreateAgentsAppOptions) {
             agentId,
             conversationId: parsed.data.conversationId,
             householdId: parsed.data.householdId,
+            userId: parsed.data.userId ?? null,
             scope: scopeCheck.scope,
             memberId: parsed.data.memberId,
             message: parsed.data.message,
