@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { parseTypedIngredientLine } from '@meal-plan/domain'
+  import { onDestroy, tick } from 'svelte'
+  import { formatCents, parseTypedIngredientLine } from '@meal-plan/domain'
   import { Button } from '@meal-plan/ui'
   import {
     AlertTriangle,
@@ -10,11 +11,15 @@
     ExternalLink,
     Loader2,
     Lock,
+    PackageCheck,
     Plus,
     RefreshCw,
     Scale,
+    Search,
     Sparkles,
+    X,
   } from '@lucide/svelte'
+  import { api } from '$lib/client/api'
   import {
     acceptOfficialLabel,
     addLogItem,
@@ -25,15 +30,17 @@
     getLogOverrideBanner,
     patchFoodLog,
     reResearchMealLog,
+    searchCatalogAndPantry,
     type FoodLogWithItemsDTO,
     type HydratedProductPreviewDTO,
+    type PantryCatalogMatch,
   } from '$lib/client/meal-breakdown-api'
   import {
     buildLoggedAtIso,
     extractTimeHHMM,
     legacyMealSlotForTime,
   } from '$lib/client/time-slots'
-  import ComponentMatchPopover from './ComponentMatchPopover.svelte'
+  import ProductThumb from '../../../routes/m/_components/ProductThumb.svelte'
   import MealComponentRow from './MealComponentRow.svelte'
 
   interface Props {
@@ -87,8 +94,15 @@
   let applyingLabel = $state(false)
   const overrideBanner = $derived(keptOverride ? null : getLogOverrideBanner(log))
 
-  // Add ingredient inline bar
-  let addPopoverOpen = $state(false)
+  // Add ingredient inline bar (zero portaled popovers inside Dialog!)
+  let addCatalogOpen = $state(false)
+  let addSearchQuery = $state('')
+  let addSearchInputEl = $state<HTMLInputElement | null>(null)
+  let addSearchResults = $state<PantryCatalogMatch[]>([])
+  let addSearchLoading = $state(false)
+  let addResearching = $state(false)
+  let addSearchSeq = 0
+  let addSearchTimer: ReturnType<typeof setTimeout> | null = null
   let showQuickManual = $state(false)
   let manualName = $state('')
   let manualQty = $state('1')
@@ -96,6 +110,65 @@
   let manualCalories = $state('')
   let manualProtein = $state('')
   let addingItem = $state(false)
+
+  onDestroy(() => {
+    if (addSearchTimer) clearTimeout(addSearchTimer)
+  })
+
+  async function runAddCatalogSearch(term: string) {
+    const seq = ++addSearchSeq
+    addSearchLoading = true
+    try {
+      const list = await searchCatalogAndPantry(term, { limit: 10 })
+      if (seq === addSearchSeq) addSearchResults = list
+    } catch {
+      if (seq === addSearchSeq) addSearchResults = []
+    } finally {
+      if (seq === addSearchSeq) addSearchLoading = false
+    }
+  }
+
+  function scheduleAddCatalogSearch(term: string) {
+    if (addSearchTimer) clearTimeout(addSearchTimer)
+    addSearchTimer = setTimeout(() => {
+      void runAddCatalogSearch(term)
+    }, 180)
+  }
+
+  async function toggleAddCatalog() {
+    if (addCatalogOpen) {
+      addCatalogOpen = false
+      return
+    }
+    showQuickManual = false
+    addCatalogOpen = true
+    void runAddCatalogSearch(addSearchQuery)
+    await tick()
+    addSearchInputEl?.focus()
+  }
+
+  async function handleResearchAndAddProduct() {
+    const q = addSearchQuery.trim()
+    if (!q || addResearching || addingItem) return
+    addResearching = true
+    errorMsg = null
+    try {
+      const res = await api.researchProduct({ query: q, mode: 'single' })
+      const cards = res.productCards ?? res.products ?? []
+      const first = cards[0]
+      if (!first?.id) {
+        errorMsg = res.error ?? `No verified product found for "${q}" — try a shorter brand + product name.`
+        return
+      }
+      await handleAddProduct(first as HydratedProductPreviewDTO)
+      addSearchQuery = ''
+      addCatalogOpen = false
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : 'Product lookup failed'
+    } finally {
+      addResearching = false
+    }
+  }
 
   // Studio actions
   let confirming = $state(false)
@@ -155,6 +228,8 @@
         quantity: 1,
         unit: 'serving',
       })
+      addCatalogOpen = false
+      addSearchQuery = ''
       onUpdated(res.log)
       onToast?.(`Added ${displayName}`, 'success')
     } catch (err) {
@@ -396,31 +471,143 @@
     </div>
   {/if}
 
-  <!-- Clean Flat Add Ingredient Row (No dashed box!) -->
+  <!-- Clean Flat Add Ingredient Row (Inline Catalog + AI Lookup — zero broken popovers!) -->
   <div class="border-t border-border/50 pt-3 space-y-2.5">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <span class="text-xs font-semibold text-muted flex items-center gap-1.5">
         <Plus class="h-3.5 w-3.5 text-primary" /> Add ingredient
       </span>
       <div class="flex flex-wrap items-center gap-1.5">
-        <ComponentMatchPopover
-          bind:open={addPopoverOpen}
-          initialQuery=""
-          triggerLabel="Search Catalog"
-          align="end"
+        <Button
+          size="sm"
+          variant={addCatalogOpen ? 'primary' : 'secondary'}
           disabled={addingItem}
-          {isPediatric}
-          onselect={handleAddProduct}
-        />
+          onclick={() => void toggleAddCatalog()}
+        >
+          {#if addCatalogOpen}
+            <X class="h-3.5 w-3.5" /> Close
+          {:else}
+            <Search class="h-3.5 w-3.5" /> Search / Look Up
+          {/if}
+        </Button>
         <Button
           size="sm"
           variant={showQuickManual ? 'primary' : 'ghost'}
-          onclick={() => (showQuickManual = !showQuickManual)}
+          onclick={() => {
+            showQuickManual = !showQuickManual
+            if (showQuickManual) addCatalogOpen = false
+          }}
         >
           <Plus class="h-3.5 w-3.5" /> Quick Manual
         </Button>
       </div>
     </div>
+
+    {#if addCatalogOpen}
+      <div class="border-l-2 border-primary/65 pl-3 py-1 space-y-2">
+        <form
+          onsubmit={(e) => {
+            e.preventDefault()
+            void handleResearchAndAddProduct()
+          }}
+          class="flex items-center gap-2"
+        >
+          <div class="relative min-w-0 flex-1">
+            <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+            <input
+              bind:this={addSearchInputEl}
+              type="text"
+              bind:value={addSearchQuery}
+              disabled={addingItem || addResearching}
+              oninput={(e) => scheduleAddCatalogSearch(e.currentTarget.value)}
+              onkeydown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  addCatalogOpen = false
+                }
+              }}
+              placeholder='Search catalog or type a brand to look up with AI…'
+              class="h-8 w-full rounded-lg bg-surface-raised/95 pl-8 pr-7 text-xs text-fg placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-primary/45"
+            />
+            {#if addSearchQuery}
+              <button
+                type="button"
+                onclick={() => {
+                  addSearchQuery = ''
+                  void runAddCatalogSearch('')
+                  addSearchInputEl?.focus()
+                }}
+                aria-label="Clear search"
+                class="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex h-5 w-5 items-center justify-center rounded text-muted hover:text-fg cursor-pointer"
+              >
+                <X class="h-3 w-3" />
+              </button>
+            {/if}
+          </div>
+          <Button
+            type="submit"
+            size="sm"
+            variant="primary"
+            disabled={addingItem || addResearching || !addSearchQuery.trim()}
+            class="h-8 shrink-0 px-3"
+          >
+            {#if addResearching}
+              <Loader2 class="h-3.5 w-3.5 animate-spin" /> Looking up…
+            {:else}
+              <Sparkles class="h-3.5 w-3.5" /> Look Up
+            {/if}
+          </Button>
+        </form>
+
+        {#if addSearchLoading}
+          <div class="flex items-center gap-1.5 text-[11px] text-muted py-1">
+            <Loader2 class="h-3 w-3 animate-spin text-primary" /> Checking catalog & pantry…
+          </div>
+        {:else if addSearchResults.length > 0}
+          <div class="max-h-48 overflow-y-auto divide-y divide-border/40 rounded-lg bg-surface-raised/65">
+            {#each addSearchResults as match (match.product.id)}
+              {@const p = match.product}
+              <button
+                type="button"
+                disabled={addingItem || addResearching}
+                onclick={() => void handleAddProduct(p)}
+                class="flex w-full items-center gap-2.5 px-2.5 py-2 text-left hover:bg-hover/80 transition cursor-pointer disabled:opacity-50"
+              >
+                <ProductThumb src={p.imageUrl} alt={p.name} size="sm" class="h-8 w-8 shrink-0 rounded-md" />
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-1.5">
+                    <span class="truncate text-xs font-semibold text-fg">
+                      {p.brand ? `${p.brand} ` : ''}{p.name}
+                    </span>
+                    {#if match.inPantry}
+                      <span class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-success/15 px-1.5 text-[9px] font-semibold text-success">
+                        <PackageCheck class="h-2.5 w-2.5" /> Pantry
+                      </span>
+                    {/if}
+                  </div>
+                  <p class="truncate text-[10px] text-muted tabular-nums">
+                    {p.servingSizeText || '1 serving'}
+                    {#if !isPediatric}
+                      · <strong class="text-fg/90">{Math.round(p.calories)} kcal</strong>
+                    {/if}
+                    · <span class="text-macro-protein font-medium">{fmtMacro1(p.proteinG)}g P</span>
+                    {#if match.lowestPriceCents !== null}
+                      · {formatCents(match.lowestPriceCents)}
+                    {/if}
+                  </p>
+                </div>
+                <Plus class="h-3.5 w-3.5 shrink-0 text-primary" />
+              </button>
+            {/each}
+          </div>
+        {:else if addSearchQuery.trim()}
+          <p class="text-[11px] text-muted">
+            Not in your catalog yet — press <strong class="text-fg">Enter</strong> or click <strong class="text-fg">Look Up</strong> to find and add it.
+          </p>
+        {/if}
+      </div>
+    {/if}
 
     {#if showQuickManual}
       <form onsubmit={handleAddManual} class="grid grid-cols-2 sm:grid-cols-6 gap-2 items-end pt-1">

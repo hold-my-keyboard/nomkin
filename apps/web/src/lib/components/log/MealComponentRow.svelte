@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte'
+  import { onDestroy, tick } from 'svelte'
   import { formatCents } from '@meal-plan/domain'
-  import { Badge, Button, Select, type SelectOption } from '@meal-plan/ui'
+  import { Button, Select, type SelectOption } from '@meal-plan/ui'
   import {
     AlertTriangle,
     ArrowLeftRight,
@@ -11,10 +11,12 @@
     Lock,
     Minus,
     PackageCheck,
+    Pencil,
     Plus,
     Search,
     Sparkles,
     Trash2,
+    Unlink,
     X,
     XCircle,
   } from '@lucide/svelte'
@@ -39,7 +41,6 @@
   } from '$lib/client/meal-breakdown-api'
   import ProductThumb from '../../../routes/m/_components/ProductThumb.svelte'
   import NomkinActor from '$lib/components/nomkin/NomkinActor.svelte'
-  import ComponentMatchPopover from './ComponentMatchPopover.svelte'
 
   interface Props {
     logId: string
@@ -83,7 +84,9 @@
   const lockBadges = $derived(extractLockBadges(item.userLocksJson, item.unit))
 
   // Local input states keyed cleanly to this component instance (never clobbered by polling!)
-  let brandHint = $state('')
+  let lookupQuery = $state('')
+  let lookupInputEl = $state<HTMLInputElement | null>(null)
+  let swapDrawerOpen = $state(false)
   let qtyInput = $state('1')
   let lastSyncedQty = $state<number | null>(null)
   let saving = $state(false)
@@ -94,25 +97,28 @@
   let researchFeed = $state<ResearchLogItemActivity[]>([])
   let showResearchDetails = $state(false)
 
+  const showLookupPanel = $derived(!researching && (swapDrawerOpen || needsBrand))
+
   const latestResearchSpeech = $derived.by(() => {
     const lastEv = researchFeed[researchFeed.length - 1]
     if (lastEv) return `${lastEv.title}${lastEv.detail ? ` — ${lastEv.detail}` : ''}`
     const running = researchSteps.find((s) => s.status === 'running')
     if (running) return running.detail || running.label
-    return `Sniffing out verified nutrition labels for “${researchQueryLabel}”…`
+    return `Looking up verified nutrition facts for “${researchQueryLabel}”…`
   })
   let researchAbort: AbortController | null = null
   let elapsedTimer: ReturnType<typeof setInterval> | null = null
   let removing = $state(false)
-  let swapOpen = $state(false)
   let justResolved = $state(false)
   let inlineError = $state<string | null>(null)
   let flashTimer: ReturnType<typeof setTimeout> | null = null
 
-  // Quick-pick suggestions for uncertain/needs-brand rows
-  let quickMatches = $state<PantryCatalogMatch[]>([])
-  let loadingQuick = $state(false)
-  let loadedQuickForKey = ''
+  // Live Pantry & Catalog search inside the inline swap/lookup drawer
+  let catalogMatches = $state<PantryCatalogMatch[]>([])
+  let loadingMatches = $state(false)
+  let searchSeq = 0
+  let searchDebounce: ReturnType<typeof setTimeout> | null = null
+  let lastAutoSeedKey = ''
 
   $effect(() => {
     if (lastSyncedQty !== item.quantity) {
@@ -123,32 +129,46 @@
     }
   })
 
+  async function runCatalogSearch(term: string) {
+    const mySeq = ++searchSeq
+    loadingMatches = true
+    try {
+      const list = await searchCatalogAndPantry(term, {
+        candidateProductIds: item.candidateProductIds,
+        limit: 8,
+      })
+      if (mySeq === searchSeq) {
+        catalogMatches = list
+      }
+    } catch {
+      if (mySeq === searchSeq) catalogMatches = []
+    } finally {
+      if (mySeq === searchSeq) loadingMatches = false
+    }
+  }
+
+  function scheduleCatalogSearch(term: string) {
+    if (searchDebounce) clearTimeout(searchDebounce)
+    searchDebounce = setTimeout(() => {
+      void runCatalogSearch(term.trim() || item.name)
+    }, 180)
+  }
+
   $effect(() => {
-    if (!needsBrand) return
+    if (!showLookupPanel) {
+      lastAutoSeedKey = ''
+      return
+    }
     const key = `${item.id}:${item.name}:${(item.candidateProductIds ?? []).join(',')}`
-    if (loadedQuickForKey === key) return
-    loadedQuickForKey = key
-    loadingQuick = true
-    void searchCatalogAndPantry(item.name, {
-      candidateProductIds: item.candidateProductIds,
-      limit: 5,
-    })
-      .then((list) => {
-        if (loadedQuickForKey === key) {
-          quickMatches = list.slice(0, 4)
-        }
-      })
-      .catch(() => {
-        if (loadedQuickForKey === key) quickMatches = []
-      })
-      .finally(() => {
-        if (loadedQuickForKey === key) loadingQuick = false
-      })
+    if (lastAutoSeedKey === key) return
+    lastAutoSeedKey = key
+    void runCatalogSearch(lookupQuery.trim() || item.name)
   })
 
   onDestroy(() => {
     if (flashTimer) clearTimeout(flashTimer)
     if (elapsedTimer) clearInterval(elapsedTimer)
+    if (searchDebounce) clearTimeout(searchDebounce)
     researchAbort?.abort()
   })
 
@@ -158,6 +178,20 @@
     flashTimer = setTimeout(() => {
       justResolved = false
     }, 2200)
+  }
+
+  async function toggleSwapDrawer() {
+    if (swapDrawerOpen) {
+      swapDrawerOpen = false
+      inlineError = null
+      return
+    }
+    inlineError = null
+    lookupQuery = ''
+    swapDrawerOpen = true
+    void runCatalogSearch(item.name)
+    await tick()
+    lookupInputEl?.focus()
   }
 
   function stepDeltaForUnit(unit: string | null | undefined): number {
@@ -229,12 +263,54 @@
         clearAmbiguity: true,
         recalculateFromProduct: true,
       })
+      swapDrawerOpen = false
+      lookupQuery = ''
       onUpdated(res.log)
       triggerResolvedFlash()
       onToast?.(`Matched ${product.brand ? `${product.brand} ` : ''}${product.name}`, 'success')
     } catch (err) {
       inlineError = err instanceof Error ? err.message : 'Could not bind product'
       onToast?.(inlineError, 'danger')
+    } finally {
+      saving = false
+    }
+  }
+
+  async function handleRenameOnly() {
+    const nextName = lookupQuery.trim()
+    if (!nextName || saving || researching) return
+    saving = true
+    inlineError = null
+    try {
+      const res = await updateLogItem(logId, item.id, {
+        name: nextName,
+        clearAmbiguity: true,
+      })
+      swapDrawerOpen = false
+      lookupQuery = ''
+      onUpdated(res.log)
+      triggerResolvedFlash()
+      onToast?.(`Renamed to ${nextName}`, 'success')
+    } catch (err) {
+      inlineError = err instanceof Error ? err.message : 'Failed to rename ingredient'
+    } finally {
+      saving = false
+    }
+  }
+
+  async function handleUnlinkProduct() {
+    if (!item.productId || saving || researching) return
+    saving = true
+    inlineError = null
+    try {
+      const res = await updateLogItem(logId, item.id, {
+        productId: null,
+      })
+      swapDrawerOpen = false
+      onUpdated(res.log)
+      onToast?.(`Unlinked product card from ${item.name}`, 'info')
+    } catch (err) {
+      inlineError = err instanceof Error ? err.message : 'Failed to unlink product'
     } finally {
       saving = false
     }
@@ -262,9 +338,8 @@
 
   async function handleResearchRealProduct(customQuery?: string) {
     if (researching || saving) return
-    const hint = brandHint.trim()
-    const query = customQuery?.trim() || ''
-    researchQueryLabel = hint || query || item.name
+    const hint = (customQuery ?? lookupQuery).trim()
+    researchQueryLabel = hint || item.name
     researching = true
     inlineError = null
     researchElapsedSec = 0
@@ -290,7 +365,7 @@
         logId,
         item.id,
         {
-          ...(query ? { query } : !hint ? { query: item.name } : {}),
+          ...(!hint ? { query: item.name } : {}),
           ...(hint ? { brandHint: hint } : {}),
         },
         {
@@ -303,7 +378,8 @@
       )
       onUpdated(res.log)
       if (res.matched) {
-        brandHint = ''
+        lookupQuery = ''
+        swapDrawerOpen = false
         triggerResolvedFlash()
         onToast?.(
           res.product
@@ -312,10 +388,12 @@
           'success',
         )
       } else {
+        swapDrawerOpen = true
         inlineError = res.warning ?? 'No exact product card found yet — try a shorter brand + product name.'
       }
     } catch (err) {
       if (researchAbort?.signal.aborted) return
+      swapDrawerOpen = true
       inlineError = err instanceof Error ? err.message : 'Product research failed'
     } finally {
       if (elapsedTimer) {
@@ -370,6 +448,7 @@
         clearAmbiguity: true,
         enrichmentStatus: 'verified',
       })
+      swapDrawerOpen = false
       onUpdated(res.log)
       triggerResolvedFlash()
     } catch (err) {
@@ -399,11 +478,13 @@
       ? 'bg-success/10 rounded-xl px-2.5'
       : researching
         ? 'bg-sidebar-accent/25 rounded-xl px-2.5'
-        : 'px-0.5',
+        : swapDrawerOpen
+          ? 'bg-surface-raised/35 rounded-xl px-2.5'
+          : 'px-0.5',
   )
 </script>
 
-<!-- Clean Flat Ingredient Row (NO nested card borders!) -->
+<!-- Clean Flat Ingredient Row (NO nested card borders, NO broken portaled popovers!) -->
 <div class={`py-3 transition-colors duration-300 space-y-2 ${rowToneClass}`}>
   <!-- Top Row: Thumb + Name/Meta + Right-Aligned Macros -->
   <div class="flex items-start gap-3">
@@ -560,32 +641,31 @@
       {/if}
     </div>
 
-    <!-- Subtle Action Buttons -->
+    <!-- Clear Always-Available Swap / Look Up + Remove Actions -->
     <div class="flex items-center gap-1">
-      {#if variant === 'desktop'}
-        <ComponentMatchPopover
-          bind:open={swapOpen}
-          initialQuery={item.name}
-          candidateProductIds={item.candidateProductIds ?? []}
-          triggerLabel={item.productId ? 'Swap' : 'Match'}
-          triggerTone="subtle"
-          disabled={saving || researching}
-          {isPediatric}
-          onselect={handleSelectProduct}
-          onresearch={(q) => void handleResearchRealProduct(q)}
-        />
-      {:else}
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={saving || researching}
-          onclick={() => onOpenPicker?.(item)}
-          class="h-8 px-2 text-xs"
-        >
-          <ArrowLeftRight class="h-3.5 w-3.5" />
-          {item.productId ? 'Swap' : 'Match'}
-        </Button>
-      {/if}
+      <button
+        type="button"
+        disabled={saving || researching}
+        onclick={() => void toggleSwapDrawer()}
+        aria-expanded={showLookupPanel}
+        title="Pick a catalog product or type a brand to look up with AI"
+        class={`inline-flex items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-semibold transition cursor-pointer disabled:opacity-40 ${
+          variant === 'mobile' ? 'h-8' : 'h-7'
+        } ${
+          swapDrawerOpen
+            ? 'bg-primary text-primary-fg'
+            : item.productId
+              ? 'bg-surface-raised/90 text-fg hover:bg-hover'
+              : 'bg-sidebar-accent/75 text-sidebar-accent-fg hover:bg-sidebar-accent'
+        }`}
+      >
+        {#if swapDrawerOpen}
+          <X class="h-3 w-3" /> Close
+        {:else}
+          <ArrowLeftRight class="h-3 w-3" />
+          <span>{item.productId ? 'Swap / Look Up' : 'Match / Look Up'}</span>
+        {/if}
+      </button>
 
       <button
         type="button"
@@ -655,70 +735,33 @@
         </div>
       {/if}
     </div>
-  {:else if needsBrand}
-    <!-- Flat Left-Accent Clarification Strip (ZERO nested boxes!) -->
-    <div class="ml-13 border-l-2 border-warning/70 pl-3 py-0.5 space-y-2">
-      <div class="flex items-center justify-between gap-2 text-xs">
-        <p class="text-muted leading-snug">
-          {#if item.clarifyingQuestion}
-            {item.clarifyingQuestion}
-          {:else}
-            Homemade or generic? Tap <strong class="text-fg">Looks Good</strong> — or look up a specific product below.
-          {/if}
-        </p>
-        <Button
-          type="button"
-          size="sm"
-          variant="secondary"
-          disabled={saving || researching}
-          onclick={handleLooksGoodGeneric}
-          class="h-7 shrink-0 px-2.5 text-[11px]"
-          title="Confirm without picking a store brand"
-        >
-          <CheckCircle2 class="h-3 w-3 text-success" /> Looks Good
-        </Button>
-      </div>
-
-      {#if loadingQuick}
-        <div class="flex items-center gap-1.5 text-[11px] text-muted">
-          <Loader2 class="h-3 w-3 animate-spin text-primary" /> Checking catalog matches…
-        </div>
-      {:else if quickMatches.length > 0}
-        <div class={`flex gap-1.5 ${variant === 'mobile' ? 'overflow-x-auto pb-1' : 'flex-wrap'}`}>
-          {#each quickMatches as match (match.product.id)}
-            {@const p = match.product}
-            <button
-              type="button"
-              disabled={saving || researching}
-              onclick={() => handleSelectProduct(p)}
-              class="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-surface-raised px-2.5 py-1 text-[11px] font-medium text-fg hover:bg-hover transition cursor-pointer disabled:opacity-50"
-            >
-              {#if match.inPantry}
-                <PackageCheck class="h-3 w-3 text-success shrink-0" />
-              {/if}
-              <span class="max-w-[13rem] truncate">
-                {p.brand ? `${p.brand} ` : ''}{p.name}
-              </span>
-              {#if !isPediatric}
-                <span class="text-[10px] font-semibold text-muted tabular-nums">
-                  {Math.round(p.calories)} cal
-                </span>
-              {/if}
-            </button>
-          {/each}
-          {#if variant === 'mobile' && onOpenPicker}
-            <button
-              type="button"
-              disabled={saving || researching}
-              onclick={() => onOpenPicker?.(item)}
-              class="inline-flex shrink-0 items-center gap-1 rounded-lg bg-sidebar-accent/60 px-2.5 py-1 text-[11px] font-semibold text-primary cursor-pointer"
-            >
-              <Search class="h-3 w-3" /> Catalog
-            </button>
-          {/if}
+  {:else if showLookupPanel}
+    <!-- Unified Inline Swap & Free-Type AI Research Panel (Always stays inside Modal DOM — zero portal/focus bugs!) -->
+    <div class={`ml-13 border-l-2 pl-3 py-1 space-y-2.5 ${needsBrand ? 'border-warning/75' : 'border-primary/65'}`}>
+      {#if needsBrand}
+        <div class="flex items-center justify-between gap-2 text-xs">
+          <p class="text-muted leading-snug">
+            {#if item.clarifyingQuestion}
+              {item.clarifyingQuestion}
+            {:else}
+              Homemade or generic? Tap <strong class="text-fg">Looks Good</strong> — or type a brand to look up below.
+            {/if}
+          </p>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={saving || researching}
+            onclick={handleLooksGoodGeneric}
+            class="h-7 shrink-0 px-2.5 text-[11px]"
+            title="Confirm without picking a store brand"
+          >
+            <CheckCircle2 class="h-3 w-3 text-success" /> Looks Good
+          </Button>
         </div>
       {/if}
 
+      <!-- Free-Type Input + Direct Enter-to-Research Form -->
       <form
         onsubmit={(e) => {
           e.preventDefault()
@@ -726,23 +769,154 @@
         }}
         class="flex items-center gap-2"
       >
-        <input
-          type="text"
-          bind:value={brandHint}
-          disabled={researching}
-          placeholder='Optional: brand or detail (e.g. "Duke’s Light Mayo")'
-          class={`min-w-0 flex-1 rounded-lg bg-surface-raised/90 px-2.5 text-xs text-fg placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-primary/40 ${variant === 'mobile' ? 'h-9' : 'h-8'}`}
-        />
+        <div class="relative min-w-0 flex-1">
+          <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+          <input
+            bind:this={lookupInputEl}
+            type="text"
+            bind:value={lookupQuery}
+            disabled={researching || saving}
+            oninput={(e) => scheduleCatalogSearch(e.currentTarget.value)}
+            onkeydown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                e.stopPropagation()
+                swapDrawerOpen = false
+              }
+            }}
+            placeholder={`Type exact brand/product (e.g. "Mission Carb Balance 8\\" tortilla")…`}
+            class={`w-full rounded-lg bg-surface-raised/95 pl-8 pr-7 text-xs text-fg placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-primary/45 ${variant === 'mobile' ? 'h-9' : 'h-8'}`}
+          />
+          {#if lookupQuery}
+            <button
+              type="button"
+              onclick={() => {
+                lookupQuery = ''
+                void runCatalogSearch(item.name)
+                lookupInputEl?.focus()
+              }}
+              aria-label="Clear search"
+              class="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex h-5 w-5 items-center justify-center rounded text-muted hover:text-fg cursor-pointer"
+            >
+              <X class="h-3 w-3" />
+            </button>
+          {/if}
+        </div>
         <Button
           type="submit"
           size="sm"
           variant="primary"
           disabled={researching || saving}
-          class={variant === 'mobile' ? 'h-9 shrink-0' : 'h-8 shrink-0 px-3'}
+          class={variant === 'mobile' ? 'h-9 shrink-0 px-3' : 'h-8 shrink-0 px-3'}
+          title={`Research "${lookupQuery.trim() || item.name}" with AI`}
         >
-          <Sparkles class="h-3.5 w-3.5" /> Look Up
+          <Sparkles class="h-3.5 w-3.5" />
+          <span>{lookupQuery.trim() ? 'Look Up' : 'Research'}</span>
         </Button>
       </form>
+
+      <!-- Live Pantry & Catalog Matches (1-Click Swap) -->
+      {#if loadingMatches}
+        <div class="flex items-center gap-1.5 text-[11px] text-muted py-1">
+          <Loader2 class="h-3 w-3 animate-spin text-primary" /> Checking your catalog & pantry…
+        </div>
+      {:else if catalogMatches.length > 0}
+        <div class="space-y-1">
+          <p class="text-[10px] font-semibold uppercase tracking-wider text-muted">
+            In your catalog & pantry — click to swap
+          </p>
+          <div class="max-h-48 overflow-y-auto divide-y divide-border/40 rounded-lg bg-surface-raised/65">
+            {#each catalogMatches as match (match.product.id)}
+              {@const p = match.product}
+              <button
+                type="button"
+                disabled={saving || researching}
+                onclick={() => handleSelectProduct(p)}
+                class="flex w-full items-center gap-2.5 px-2.5 py-2 text-left hover:bg-hover/80 transition cursor-pointer disabled:opacity-50"
+              >
+                <ProductThumb src={p.imageUrl} alt={p.name} size="sm" class="h-8 w-8 shrink-0 rounded-md" />
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-1.5">
+                    <span class="truncate text-xs font-semibold text-fg">
+                      {p.brand ? `${p.brand} ` : ''}{p.name}
+                    </span>
+                    {#if match.inPantry}
+                      <span class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-success/15 px-1.5 py-0.2 text-[9px] font-semibold text-success">
+                        <PackageCheck class="h-2.5 w-2.5" /> Pantry
+                      </span>
+                    {/if}
+                  </div>
+                  <p class="truncate text-[10px] text-muted tabular-nums">
+                    {p.servingSizeText || '1 serving'}
+                    {#if !isPediatric}
+                      · <strong class="text-fg/90">{Math.round(p.calories)} kcal</strong>
+                    {/if}
+                    · <span class="text-macro-protein font-medium">{fmtMacro1(p.proteinG)}g P</span>
+                    {#if match.lowestPriceCents !== null}
+                      · {formatCents(match.lowestPriceCents)}
+                    {/if}
+                  </p>
+                </div>
+                {#if p.verified}
+                  <CheckCircle2 class="h-3.5 w-3.5 shrink-0 text-success/80" />
+                {/if}
+              </button>
+            {/each}
+          </div>
+        </div>
+      {:else if lookupQuery.trim()}
+        <p class="text-[11px] text-muted">
+          Not in your catalog yet — press <strong class="text-fg">Enter</strong> or click <strong class="text-fg">Look Up</strong> to find the real nutrition label.
+        </p>
+      {/if}
+
+      <!-- Utility Actions: Rename Only / Unlink Product / Full Mobile Sheet -->
+      <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px]">
+        <div class="flex flex-wrap items-center gap-2">
+          {#if lookupQuery.trim() && lookupQuery.trim().toLowerCase() !== item.name.trim().toLowerCase()}
+            <button
+              type="button"
+              disabled={saving || researching}
+              onclick={() => void handleRenameOnly()}
+              class="inline-flex items-center gap-1 text-muted hover:text-fg transition cursor-pointer disabled:opacity-40"
+            >
+              <Pencil class="h-3 w-3" /> Just rename to “{lookupQuery.trim().slice(0, 28)}{lookupQuery.trim().length > 28 ? '…' : ''}”
+            </button>
+          {/if}
+          {#if item.productId}
+            <button
+              type="button"
+              disabled={saving || researching}
+              onclick={() => void handleUnlinkProduct()}
+              class="inline-flex items-center gap-1 text-muted hover:text-danger transition cursor-pointer disabled:opacity-40"
+            >
+              <Unlink class="h-3 w-3" /> Unlink product
+            </button>
+          {/if}
+          {#if variant === 'mobile' && onOpenPicker}
+            <button
+              type="button"
+              disabled={saving || researching}
+              onclick={() => {
+                swapDrawerOpen = false
+                onOpenPicker?.(item)
+              }}
+              class="inline-flex items-center gap-1 text-primary hover:underline cursor-pointer"
+            >
+              <Search class="h-3 w-3" /> Browse all
+            </button>
+          {/if}
+        </div>
+        {#if !needsBrand}
+          <button
+            type="button"
+            onclick={() => (swapDrawerOpen = false)}
+            class="text-muted hover:text-fg transition cursor-pointer"
+          >
+            Done
+          </button>
+        {/if}
+      </div>
     </div>
   {/if}
 

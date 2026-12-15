@@ -1314,7 +1314,12 @@ export const api = {
     )
   },
 
-  researchProduct(body: { query: string; householdId?: string | null; sessionOverrides?: AgentSessionOverrides }) {
+  researchProduct(body: {
+    query: string
+    householdId?: string | null
+    mode?: 'auto' | 'single' | 'discover'
+    sessionOverrides?: AgentSessionOverrides
+  }) {
     return request<{
       ok: boolean
       response?: string

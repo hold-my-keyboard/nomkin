@@ -226,25 +226,31 @@
   bodyClass="space-y-3"
 >
   <!-- Search + Research Bar -->
-  <div class="space-y-2">
+  <form
+    onsubmit={(e) => {
+      e.preventDefault()
+      void handleResearchRealProduct()
+    }}
+    class="space-y-2"
+  >
     <div class="relative">
       <Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
       <input
         type="text"
         bind:value={query}
         oninput={(e) => scheduleSearch(e.currentTarget.value)}
-        placeholder='Search or type brand, e.g. "StarKist albacore"...'
+        placeholder='Search or type brand, e.g. "Mission Carb Balance tortilla"...'
         class="h-11 w-full rounded-xl border border-input bg-surface-raised pl-9 pr-3 text-sm text-fg placeholder:text-muted focus:border-primary focus:outline-none"
       />
     </div>
 
     <div class="flex flex-wrap gap-2">
       <Button
+        type="submit"
         size="sm"
         variant="primary"
         class="flex-1 h-10"
         disabled={researching || (!query.trim() && !targetItem?.name)}
-        onclick={handleResearchRealProduct}
       >
         {#if researching}
           <Loader2 class="h-4 w-4 animate-spin" /> Researching…
@@ -255,6 +261,7 @@
 
       {#if mode === 'add'}
         <Button
+          type="button"
           size="sm"
           variant={showManualForm ? 'secondary' : 'outline'}
           class="h-10"
@@ -264,7 +271,7 @@
         </Button>
       {/if}
     </div>
-  </div>
+  </form>
 
   {#if showManualForm && mode === 'add'}
     <form onsubmit={handleQuickManualAdd} class="rounded-xl border border-primary/35 bg-surface-raised p-3 space-y-2.5 text-xs">
