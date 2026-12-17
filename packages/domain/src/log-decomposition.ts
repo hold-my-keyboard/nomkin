@@ -784,6 +784,79 @@ function splitRestaurantCombo(rawText: string): DecomposedEntry[] {
   })
 }
 
+const TRAILING_MEAL_TOTAL_RE =
+  /(?:^|[\s.;,]+)\(?\s*(?:meal\s+total|total\s+meal|overall\s+total|total\s+macros?|total\s+nutrition|nutrition\s+total|estimated\s+total)\s*(?:[:=–—-]|\()\s*([\s\S]+?)\)?\s*\.?$/i
+
+const LEADING_MACRO_HEADER_RE =
+  /^(?:meal\s+total|total|macros?|nutrition|calories|kcal|protein|carbs?|fat|fiber|sugar|sodium)$/i
+
+function stripTrailingMealTotalClause(raw: string): {
+  text: string
+  mealTotalConstraints: UserDeclaredConstraint[]
+} {
+  const match = raw.match(TRAILING_MEAL_TOTAL_RE)
+  if (!match || match.index === undefined) {
+    return { text: raw, mealTotalConstraints: [] }
+  }
+  const tail = match[1]?.trim() ?? ''
+  const extracted = extractUserStatedConstraints(tail)
+  if (extracted.length === 0) {
+    return { text: raw, mealTotalConstraints: [] }
+  }
+  const before = raw.slice(0, match.index).replace(/[\s.;,]+$/g, '').trim()
+  if (!before) {
+    return { text: raw, mealTotalConstraints: [] }
+  }
+  return {
+    text: before,
+    mealTotalConstraints: extracted.map((c) => ({ ...c, mode: 'total', appliesToHint: null })),
+  }
+}
+
+function splitColonDishHeader(raw: string): {
+  explicitTitle: string | null
+  ingredientsText: string
+} {
+  // Find first colon that is NOT part of a clock time (6:30), ratio (85:15), or inch notation (8":)
+  let colonIdx = -1
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] !== ':') continue
+    const prev = i > 0 ? raw[i - 1]! : ''
+    const next = i + 1 < raw.length ? raw[i + 1]! : ''
+    if (/\d/.test(prev) && /\d/.test(next)) continue
+    if (prev === '"' || prev === "'") continue
+    colonIdx = i
+    break
+  }
+  if (colonIdx <= 0) return { explicitTitle: null, ingredientsText: raw }
+
+  const headerPart = raw.slice(0, colonIdx).trim()
+  const bodyPart = raw.slice(colonIdx + 1).trim()
+  if (headerPart.length < 3 || headerPart.length > 120 || bodyPart.length < 5) {
+    return { explicitTitle: null, ingredientsText: raw }
+  }
+  if (LEADING_MACRO_HEADER_RE.test(headerPart)) {
+    return { explicitTitle: null, ingredientsText: raw }
+  }
+  // Only treat as "<Dish Title>: <ingredient list>" when the right side actually lists multiple items
+  // or a concrete quantified ingredient (not a short note).
+  const bodyHasList = /[,;+]|\band\b|\bwith\b/i.test(bodyPart)
+  if (!bodyHasList) {
+    return { explicitTitle: null, ingredientsText: raw }
+  }
+
+  const headerSegments = headerPart
+    .split(/\s*[,–—-]\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const explicitTitle =
+    headerSegments.length >= 2
+      ? `${toTitleCase(headerSegments[0]!)} (${toTitleCase(headerSegments.slice(1).join(', '))})`
+      : toTitleCase(headerPart)
+
+  return { explicitTitle, ingredientsText: bodyPart }
+}
+
 /**
  * Deterministic offline meal/capture splitter.
  * Separates standalone drinks/sides, detects restaurant combos as atomic menu items,
@@ -809,18 +882,25 @@ export function heuristicDecomposeCapture(rawText: string): LogDecompositionPlan
     }
   }
 
+  // 0. Strip trailing "Meal total (1146 calories, 72g protein, ...)" summaries so they never
+  // attach onto the last ingredient (e.g. salsa = 1146 kcal!) and split "<Dish Title>: <ingredients>".
+  const { text: withoutMealTotal, mealTotalConstraints } = stripTrailingMealTotalClause(trimmed)
+  const { explicitTitle, ingredientsText } = splitColonDishHeader(withoutMealTotal)
+  const workingText = ingredientsText
+
   // 1. Restaurant combo check (e.g. "Big Mac meal with medium fries and Diet Coke")
   if (
-    RESTAURANT_COMBO_RE.test(trimmed) &&
-    (/(?:,|;|\+|\bwith\b|\band\b)/i.test(trimmed) || /\b(?:meal|combo)\b/i.test(trimmed))
+    !explicitTitle &&
+    RESTAURANT_COMBO_RE.test(workingText) &&
+    (/(?:,|;|\+|\bwith\b|\band\b)/i.test(workingText) || /\b(?:meal|combo)\b/i.test(workingText))
   ) {
-    const comboEntries = splitRestaurantCombo(trimmed)
+    const comboEntries = splitRestaurantCombo(workingText)
     if (comboEntries.length > 1) {
       return {
         classification: 'compound_multi_entry',
         rawInput: rawText,
         entries: comboEntries,
-        globalConstraints: [],
+        globalConstraints: mealTotalConstraints,
         clarifications: [],
         notes: 'Restaurant combo decomposed into atomic restaurant menu items.',
       }
@@ -828,7 +908,7 @@ export function heuristicDecomposeCapture(rawText: string): LogDecompositionPlan
   }
 
   // 2. Top-level split by comma / semicolon first (often separates dish from standalone drink/side)
-  const majorSegments = trimmed
+  const majorSegments = workingText
     .split(/\s*[;,]\s*/)
     .map((s) => s.trim())
     .filter(Boolean)
@@ -946,22 +1026,22 @@ export function heuristicDecomposeCapture(rawText: string): LogDecompositionPlan
 
   // Case A: Only 1 component total and no standalone splits -> single_product
   if (mealComponents.length <= 1 && standaloneEntries.length === 0) {
-    const single = mealComponents[0] ?? buildComponentFromClause(trimmed)
-    const isDrink = STANDALONE_DRINK_RE.test(trimmed)
+    const single = mealComponents[0] ?? buildComponentFromClause(workingText)
+    const isDrink = STANDALONE_DRINK_RE.test(workingText)
     return {
       classification: 'single_product',
       rawInput: rawText,
       entries: [
         {
           entryKind: 'product',
-          title: toTitleCase(single.name),
+          title: explicitTitle || toTitleCase(single.name),
           mealSlotHint: isDrink ? 'drink' : null,
           servings: single.quantity,
           components: [single],
-          userConstraints: single.userConstraints,
+          userConstraints: single.userConstraints.length > 0 ? single.userConstraints : mealTotalConstraints,
         },
       ],
-      globalConstraints: [],
+      globalConstraints: mealTotalConstraints,
       clarifications: [],
     }
   }
@@ -972,7 +1052,7 @@ export function heuristicDecomposeCapture(rawText: string): LogDecompositionPlan
     const comp = mealComponents[0]!
     entries.push({
       entryKind: 'product',
-      title: toTitleCase(comp.name),
+      title: explicitTitle || toTitleCase(comp.name),
       servings: comp.quantity,
       components: [comp],
       userConstraints: comp.userConstraints,
@@ -980,7 +1060,7 @@ export function heuristicDecomposeCapture(rawText: string): LogDecompositionPlan
   } else if (mealComponents.length > 1) {
     entries.push({
       entryKind: 'meal',
-      title: deriveMealTitle(mealComponents),
+      title: explicitTitle || deriveMealTitle(mealComponents),
       servings: 1,
       components: mealComponents,
       userConstraints: [],
@@ -1000,7 +1080,7 @@ export function heuristicDecomposeCapture(rawText: string): LogDecompositionPlan
     classification,
     rawInput: rawText,
     entries,
-    globalConstraints: [],
+    globalConstraints: mealTotalConstraints,
     clarifications: [],
   }
 }

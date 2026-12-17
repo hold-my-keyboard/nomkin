@@ -981,6 +981,23 @@ export async function fetchDayLogsWithItems(
   }
 }
 
+export function isFoodLogNotFoundError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err ?? '')).toLowerCase()
+  return msg.includes('food log entry not found')
+}
+
+export function isFoodLogItemNotFoundError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err ?? '')).toLowerCase()
+  return msg.includes('food log item not found')
+}
+
+export async function fetchSingleFoodLog(logId: string): Promise<FoodLogWithItemsDTO> {
+  const res = await apiJson<{ ok?: boolean; log: Record<string, unknown> }>(
+    `/api/logs/${encodeURIComponent(logId)}`,
+  )
+  return normalizeHydratedFoodLog(res.log)
+}
+
 export async function createMealOrProductLog(
   payload: CreateMealOrProductLogPayload,
 ): Promise<{ ok: boolean; log: FoodLogWithItemsDTO; solidifyQueued?: boolean }> {
@@ -1156,12 +1173,18 @@ export async function streamResearchLogItem(
 
   if (!res.ok) {
     const text = await res.text().catch(() => `HTTP ${res.status}`)
+    let errMessage = text || `Research failed (HTTP ${res.status})`
     try {
-      const parsed = JSON.parse(text) as { error?: string }
-      throw new Error(parsed.error || `Research failed (HTTP ${res.status})`)
+      const parsed = JSON.parse(text) as { error?: string; message?: string }
+      if (typeof parsed?.error === 'string' && parsed.error.trim()) {
+        errMessage = parsed.error.trim()
+      } else if (typeof parsed?.message === 'string' && parsed.message.trim()) {
+        errMessage = parsed.message.trim()
+      }
     } catch {
-      throw new Error(text || `Research failed (HTTP ${res.status})`)
+      // keep raw text fallback
     }
+    throw new Error(errMessage)
   }
 
   const contentType = res.headers.get('content-type') ?? ''

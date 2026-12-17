@@ -34,6 +34,7 @@
     confirmMealLog,
     fmtMacro1,
     getLogOverrideBanner,
+    isFoodLogNotFoundError,
     isMealLikeLog,
     patchFoodLog,
     reResearchMealLog,
@@ -58,6 +59,7 @@
     onclose: () => void
     onupdated: (log: FoodLogWithItemsDTO) => void
     ondeleted: (id: string) => void
+    onstalelog?: (logId: string, kind: 'log' | 'item') => void
     onsavetocookbook?: (log: FoodLogWithItemsDTO) => void
     ontoast?: (msg: string, tone?: 'info' | 'success' | 'warning' | 'danger') => void
   }
@@ -68,6 +70,7 @@
     onclose,
     onupdated,
     ondeleted,
+    onstalelog,
     onsavetocookbook,
     ontoast,
   }: Props = $props()
@@ -334,6 +337,10 @@
       ontoast?.('Saved changes', 'success')
       onclose()
     } catch (err) {
+      if (isFoodLogNotFoundError(err)) {
+        onstalelog?.(log.id, 'log')
+        return
+      }
       errorMsg = err instanceof Error ? err.message : 'Failed to save changes'
     } finally {
       saving = false
@@ -397,6 +404,13 @@
       ondeleted(id)
       onclose()
     } catch (err) {
+      if (isFoodLogNotFoundError(err)) {
+        const id = log.id
+        ontoast?.('Entry was already removed — refreshed your log', 'info')
+        ondeleted(id)
+        onclose()
+        return
+      }
       errorMsg = err instanceof Error ? err.message : 'Failed to delete entry'
     } finally {
       deleting = false
@@ -465,6 +479,7 @@
               {log}
               {isPediatric}
               onUpdated={(updated) => onupdated(updated)}
+              onStaleLog={(kind) => onstalelog?.(log.id, kind)}
               onSaveToCookbook={(l) => onsavetocookbook?.(l)}
               onClose={onclose}
               onToast={ontoast}

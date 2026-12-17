@@ -583,7 +583,7 @@ async function handleTestScopedProvider(
   const body = await parseOptionalJsonBody(request, TestProviderSchema)
   const dbAdapter = deps?.db ?? createDrizzleProviderDbAdapterForScope(scope)
 
-  const resolved = await resolveProviderCredentials(
+  let resolved = await resolveProviderCredentials(
     id,
     {
       apiKey: body.apiKey,
@@ -595,6 +595,31 @@ async function handleTestScopedProvider(
 
   if (!resolved) {
     throw new ApiError(404, `Unknown AI provider: ${id}`)
+  }
+
+  // If testing a connected OAuth provider whose short-lived access token expired,
+  // ask apps/agents to refresh it via its refresh token before running the probe!
+  if (!body.apiKey?.trim() && resolved.authMode === 'oauth' && resolved.expired && resolved.hasRefresh) {
+    const refreshRes = await callAgentsJson<{ ok?: boolean }>(
+      `/api/oauth/${encodeURIComponent(id)}/refresh`,
+      {
+        method: 'POST',
+        body: { scope },
+        timeoutMs: 18_000,
+      },
+    ).catch(() => ({ ok: false }))
+    if (refreshRes.ok) {
+      const refreshed = await resolveProviderCredentials(
+        id,
+        {
+          apiKey: body.apiKey,
+          baseUrl: body.baseUrl,
+          runtimeApi: body.runtimeApi,
+        },
+        { db: dbAdapter, scope, allowEnvFallback },
+      )
+      if (refreshed) resolved = refreshed
+    }
   }
 
   const sanitized = buildSanitizedForResolved(resolved, scope)

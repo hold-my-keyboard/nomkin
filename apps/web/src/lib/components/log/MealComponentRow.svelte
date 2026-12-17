@@ -26,6 +26,8 @@
     extractLockBadges,
     fmtMacro1,
     getLowestProductPriceCents,
+    isFoodLogItemNotFoundError,
+    isFoodLogNotFoundError,
     itemNeedsBrand,
     searchCatalogProductsRanked,
     streamResearchLogItem,
@@ -47,6 +49,7 @@
     variant?: 'desktop' | 'mobile'
     isPediatric?: boolean
     onUpdated: (log: FoodLogWithItemsDTO) => void
+    onStaleLog?: (kind: 'log' | 'item') => void
     onOpenPicker?: (item: HydratedFoodLogItemDTO) => void
     onToast?: (msg: string, tone?: 'info' | 'success' | 'warning' | 'danger') => void
   }
@@ -57,6 +60,7 @@
     variant = 'desktop',
     isPediatric = false,
     onUpdated,
+    onStaleLog,
     onOpenPicker,
     onToast,
   }: Props = $props()
@@ -186,6 +190,21 @@
     lookupInputEl?.focus()
   }
 
+  function handleActionError(err: unknown, fallback: string, notifyToast = false) {
+    if (isFoodLogNotFoundError(err)) {
+      inlineError = null
+      onStaleLog?.('log')
+      return
+    }
+    if (isFoodLogItemNotFoundError(err)) {
+      inlineError = null
+      onStaleLog?.('item')
+      return
+    }
+    inlineError = err instanceof Error ? err.message : fallback
+    if (notifyToast) onToast?.(inlineError, 'danger')
+  }
+
   function stepDeltaForUnit(unit: string | null | undefined): number {
     const u = (unit ?? '').toLowerCase()
     if (u === 'g') return 10
@@ -206,7 +225,7 @@
       })
       onUpdated(res.log)
     } catch (err) {
-      inlineError = err instanceof Error ? err.message : 'Failed to update quantity'
+      handleActionError(err, 'Failed to update quantity')
       lastSyncedQty = null
     } finally {
       saving = false
@@ -239,7 +258,7 @@
       })
       onUpdated(res.log)
     } catch (err) {
-      inlineError = err instanceof Error ? err.message : 'Failed to update unit'
+      handleActionError(err, 'Failed to update unit')
     } finally {
       saving = false
     }
@@ -261,8 +280,7 @@
       triggerResolvedFlash()
       onToast?.(`Matched ${product.brand ? `${product.brand} ` : ''}${product.name}`, 'success')
     } catch (err) {
-      inlineError = err instanceof Error ? err.message : 'Could not bind product'
-      onToast?.(inlineError, 'danger')
+      handleActionError(err, 'Could not bind product', true)
     } finally {
       saving = false
     }
@@ -284,7 +302,7 @@
       triggerResolvedFlash()
       onToast?.(`Renamed to ${nextName}`, 'success')
     } catch (err) {
-      inlineError = err instanceof Error ? err.message : 'Failed to rename ingredient'
+      handleActionError(err, 'Failed to rename ingredient')
     } finally {
       saving = false
     }
@@ -302,7 +320,7 @@
       onUpdated(res.log)
       onToast?.(`Unlinked product card from ${item.name}`, 'info')
     } catch (err) {
-      inlineError = err instanceof Error ? err.message : 'Failed to unlink product'
+      handleActionError(err, 'Failed to unlink product')
     } finally {
       saving = false
     }
@@ -385,6 +403,16 @@
       }
     } catch (err) {
       if (researchAbort?.signal.aborted) return
+      if (isFoodLogNotFoundError(err)) {
+        inlineError = null
+        onStaleLog?.('log')
+        return
+      }
+      if (isFoodLogItemNotFoundError(err)) {
+        inlineError = null
+        onStaleLog?.('item')
+        return
+      }
       swapDrawerOpen = true
       inlineError = err instanceof Error ? err.message : 'Product research failed'
     } finally {
@@ -409,7 +437,7 @@
       onUpdated(res.log)
       onToast?.('Unlocked override — now using product label nutrition', 'info')
     } catch (err) {
-      inlineError = err instanceof Error ? err.message : 'Failed to unlock field'
+      handleActionError(err, 'Failed to unlock field')
     } finally {
       saving = false
     }
@@ -425,7 +453,7 @@
       triggerResolvedFlash()
       onToast?.('Switched component to official product label nutrition', 'success')
     } catch (err) {
-      inlineError = err instanceof Error ? err.message : 'Could not apply official label'
+      handleActionError(err, 'Could not apply official label')
     } finally {
       saving = false
     }
@@ -444,7 +472,7 @@
       onUpdated(res.log)
       triggerResolvedFlash()
     } catch (err) {
-      inlineError = err instanceof Error ? err.message : 'Failed to confirm ingredient'
+      handleActionError(err, 'Failed to confirm ingredient')
     } finally {
       saving = false
     }
@@ -459,7 +487,7 @@
       onUpdated(res.log)
       onToast?.(`Removed ${item.name}`, 'info')
     } catch (err) {
-      inlineError = err instanceof Error ? err.message : 'Failed to remove ingredient'
+      handleActionError(err, 'Failed to remove ingredient')
     } finally {
       removing = false
     }

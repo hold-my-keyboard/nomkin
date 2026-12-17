@@ -1077,12 +1077,15 @@ export async function persistSolidifiedMealLog(params: {
             }
           }
 
-          // Delete unconfirmed surplus siblings when split count shrinks
+          // Only delete unconfirmed surplus siblings when forceReset is explicitly requested
+          // so background re-solidify never silently deletes a sibling row the user may have open.
           const maxKeepIndex = siblingEntries.length
-          for (const sib of existingSiblings) {
-            const idx = sib.captureGroupIndex ?? 0
-            if (idx > maxKeepIndex && (forceReset || sib.enrichmentStatus !== 'verified')) {
-              await tx.delete(foodLogs).where(eq(foodLogs.id, sib.id))
+          if (forceReset) {
+            for (const sib of existingSiblings) {
+              const idx = sib.captureGroupIndex ?? 0
+              if (idx > maxKeepIndex) {
+                await tx.delete(foodLogs).where(eq(foodLogs.id, sib.id))
+              }
             }
           }
         }
@@ -1348,9 +1351,11 @@ export async function persistSolidifiedMealLog(params: {
         }
 
         const maxKeepIndex = siblingEntries.length
-        for (const sib of existingSiblings) {
-          if ((sib.captureGroupIndex ?? 0) > maxKeepIndex && (forceReset || sib.enrichmentStatus !== 'verified')) {
-            dbRuntime.memory.foodLogs.delete(sib.id)
+        if (forceReset) {
+          for (const sib of existingSiblings) {
+            if ((sib.captureGroupIndex ?? 0) > maxKeepIndex) {
+              dbRuntime.memory.foodLogs.delete(sib.id)
+            }
           }
         }
       }
@@ -1599,8 +1604,8 @@ const LogMealCaptureArgsSchema = z.object({
   captureMethod: z
     .enum(['manual', 'db_search', 'barcode', 'photo', 'voice', 'planned_meal', 'routine'])
     .default('manual'),
-  /** When true (e.g. Voice Mode!), completes Stage 0 + heuristic split + fast local match (<2s) and queues Stage B asynchronously. */
-  asyncResearch: z.boolean().default(false),
+  /** When true (default), runs fast local match + split and automatically queues background Stage B nutrition lookup for any unmatched items. */
+  asyncResearch: z.boolean().default(true),
   /** Optional pre-structured entries (e.g. from Vision or caller). */
   entries: z.array(EntryArgSchema).optional(),
 })
@@ -2315,7 +2320,8 @@ export function buildFoodLogTools(deps?: BuildFoodLogToolsDeps): Record<string, 
       properties: {
         rawInputText: {
           type: 'string',
-          description: 'Natural meal capture describing one or more foods, ingredients, user-stated calories, and/or drinks',
+          description:
+            'Natural meal capture describing one or more foods, ingredients, user-stated per-item calories, and/or drinks (do NOT append "Meal total (...)" summaries — pass clean ingredients).',
         },
         eatenTime: {
           type: 'string',
@@ -2338,7 +2344,8 @@ export function buildFoodLogTools(deps?: BuildFoodLogToolsDeps): Record<string, 
         },
         asyncResearch: {
           type: 'boolean',
-          description: 'When true (Voice Mode!), runs fast <2s local match + split and queues full nutrition research asynchronously',
+          description:
+            'Defaults to true: runs fast local catalog matching and automatically queues full nutrition research in the background for unmatched items.',
         },
       },
       required: ['rawInputText'],

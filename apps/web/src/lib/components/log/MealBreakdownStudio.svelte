@@ -27,6 +27,8 @@
     fmtMacro1,
     formatEstimatedCost,
     getLogOverrideBanner,
+    isFoodLogItemNotFoundError,
+    isFoodLogNotFoundError,
     patchFoodLog,
     reResearchMealLog,
     searchCatalogProductsRanked,
@@ -48,6 +50,7 @@
     canSaveToCookbook?: boolean
     recipeHrefBase?: string
     onUpdated: (log: FoodLogWithItemsDTO) => void
+    onStaleLog?: (kind: 'log' | 'item') => void
     onSaveToCookbook?: (log: FoodLogWithItemsDTO) => void
     onClose?: () => void
     onToast?: (msg: string, tone?: 'info' | 'success' | 'warning' | 'danger') => void
@@ -59,6 +62,7 @@
     canSaveToCookbook = true,
     recipeHrefBase = '/meals/recipes',
     onUpdated,
+    onStaleLog,
     onSaveToCookbook,
     onClose,
     onToast,
@@ -174,6 +178,20 @@
 
   const liveTotals = $derived(computeLiveMealTotals(log, log.items))
 
+  function handleStudioError(err: unknown, fallback: string) {
+    if (isFoodLogNotFoundError(err)) {
+      errorMsg = null
+      onStaleLog?.('log')
+      return
+    }
+    if (isFoodLogItemNotFoundError(err)) {
+      errorMsg = null
+      onStaleLog?.('item')
+      return
+    }
+    errorMsg = err instanceof Error ? err.message : fallback
+  }
+
   async function saveHeaderChanges() {
     if (!headerDirty || savingHeader) return
     savingHeader = true
@@ -190,7 +208,7 @@
       onUpdated(res.log)
       onToast?.('Updated meal details', 'success')
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Failed to update meal details'
+      handleStudioError(err, 'Failed to update meal details')
     } finally {
       savingHeader = false
     }
@@ -207,7 +225,7 @@
       onUpdated(res.log)
       onToast?.('Updated meal to official nutrition values', 'success')
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Failed to apply official nutrition'
+      handleStudioError(err, 'Failed to apply official nutrition')
     } finally {
       applyingLabel = false
     }
@@ -230,7 +248,7 @@
       onUpdated(res.log)
       onToast?.(`Added ${displayName}`, 'success')
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Failed to add ingredient'
+      handleStudioError(err, 'Failed to add ingredient')
     } finally {
       addingItem = false
     }
@@ -283,7 +301,7 @@
       onUpdated(res.log)
       onToast?.(`Added ${cleanName}`, 'success')
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Failed to add manual ingredient'
+      handleStudioError(err, 'Failed to add manual ingredient')
     } finally {
       addingItem = false
     }
@@ -302,7 +320,7 @@
       onUpdated(res.log)
       onToast?.('Meal confirmed and verified', 'success')
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Failed to confirm meal'
+      handleStudioError(err, 'Failed to confirm meal')
     } finally {
       confirming = false
     }
@@ -318,7 +336,7 @@
       if (res.log) onUpdated(res.log)
       onToast?.(res.note ?? 'Miso is re-analyzing this meal from scratch…', 'info')
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Could not start re-research'
+      handleStudioError(err, 'Could not start re-research')
     } finally {
       reResearching = false
     }
@@ -461,6 +479,7 @@
           variant="desktop"
           {isPediatric}
           {onUpdated}
+          {onStaleLog}
           {onToast}
         />
       {/each}

@@ -1781,7 +1781,7 @@ const logFoodTool: RegisteredTool = {
             logDate: args.logDate,
             memberId: args.memberId,
             captureMethod: args.captureMethod,
-            asyncResearch: false,
+            asyncResearch: true,
           },
           ctx,
           { enqueueSolidify: ctx.enqueueSolidify },

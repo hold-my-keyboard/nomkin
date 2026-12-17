@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { and, asc, eq, isNull, or, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, isNull, or, type SQL } from 'drizzle-orm'
 import type {
   Context as PiContext,
   ImageContent,
@@ -656,12 +656,14 @@ export function createAgentRunner(params: {
     return await dbRuntime.runSafe(
       async (db) => {
         if (!isUuid(conversationId)) return []
-        const rows = await db
-          .select()
-          .from(agentMessages)
-          .where(eq(agentMessages.conversationId, conversationId))
-          .orderBy(asc(agentMessages.createdAt))
-          .limit(30)
+        const rows = (
+          await db
+            .select()
+            .from(agentMessages)
+            .where(eq(agentMessages.conversationId, conversationId))
+            .orderBy(desc(agentMessages.createdAt))
+            .limit(30)
+        ).reverse()
 
         return rows.map<PiMessage>((row) => {
           const ts = row.createdAt.getTime()
@@ -988,10 +990,10 @@ export function createAgentRunner(params: {
     }
 
     let resolved = await providers.resolveChatExecution(providerId, effectiveModelId, scope)
-    if (!resolved.ok && !overrides.providerId && scope !== 'site') {
-      const householdChatRows = await providers.listProviderRecords('chat', scope)
-      const candidateRows = householdChatRows.filter(
-        (r) => r.enabled && !isResearchProviderId(r.id) && r.id !== providerId,
+    const tryFallbackInScope = async (targetScope: SecretScope, excludeId?: string) => {
+      const scopedRows = await providers.listProviderRecords('chat', targetScope)
+      const candidateRows = scopedRows.filter(
+        (r) => r.enabled && !isResearchProviderId(r.id) && r.id !== excludeId,
       )
       candidateRows.sort((a, b) => {
         if (agentConfig.requiresVision) {
@@ -1002,23 +1004,65 @@ export function createAgentRunner(params: {
         return (b.verified ? 1 : 0) - (a.verified ? 1 : 0)
       })
       for (const candidate of candidateRows) {
-        const builtin = BUILTIN_CHAT_PROVIDERS.find((p) => p.id === candidate.id)
+        const builtin = BUILTIN_CHAT_PROVIDERS.find(
+          (p) => p.id === (candidate.id === 'openai-codex' ? 'openai' : candidate.id),
+        )
         const candidateModel =
           candidate.configJson?.defaultModel ||
           candidate.configJson?.modelIds?.[0] ||
           builtin?.fallbackModels[0]?.id ||
           modelId
-        const attempt = await providers.resolveChatExecution(candidate.id, candidateModel, scope)
-        if (attempt.ok) {
-          resolved = attempt
-          break
+        const attempt = await providers.resolveChatExecution(candidate.id, candidateModel, targetScope)
+        if (attempt.ok) return attempt
+      }
+      return null
+    }
+
+    if (!resolved.ok && !overrides.providerId) {
+      const sameScopeFallback = await tryFallbackInScope(scope, providerId)
+      if (sameScopeFallback) {
+        resolved = sameScopeFallback
+      } else if (
+        normalizedAgentId === 'product-researcher' &&
+        scope === 'site' &&
+        isUuid(req.householdId)
+      ) {
+        // If Site Admin hasn't connected a site-wide chat provider yet, let Product Researcher
+        // fall back cleanly to the caller's Family AI provider instead of failing!
+        const hhScope = parseProviderScope(`household:${req.householdId}`)
+        const hhDirect = await providers.resolveChatExecution(providerId, effectiveModelId, hhScope)
+        if (hhDirect.ok) {
+          resolved = hhDirect
+        } else {
+          const hhFallback = await tryFallbackInScope(hhScope, providerId)
+          if (hhFallback) resolved = hhFallback
         }
       }
     }
     const clampedEffort = clampEffort(resolved.supportedEfforts, wantedEffort)
     const estimatedInputTokens = estimateTokens(systemPrompt + req.message)
+    const conversationKind = defaultConversationKind(req.agentId, req.conversationKind)
 
     if (!resolved.ok) {
+      const providerErr = resolved.error ?? `Provider "${providerId}" is not configured.`
+      if (conversationKind === 'user_chat') {
+        await persistTurn({
+          conversationId,
+          agentId: req.agentId,
+          householdId: req.householdId,
+          userId: req.userId ?? null,
+          userMessage: req.message,
+          attachments: req.attachments,
+          assistantMessage: `I couldn't connect to an AI provider right now (${providerErr}). Check **Family Settings › Family AI Providers** and try again.`,
+          providerId: resolved.providerId,
+          modelId: resolved.modelId,
+          effort: clampedEffort,
+          reasoning: '',
+          trace: [],
+          sessionOverrides: req.sessionOverrides,
+          kind: conversationKind,
+        })
+      }
       return {
         ok: false,
         conversationId,
@@ -1033,7 +1077,7 @@ export function createAgentRunner(params: {
         loggedItems: [],
         contextTokens: estimatedInputTokens,
         contextWindow: resolved.contextWindow,
-        error: resolved.error ?? `Provider "${providerId}" is not configured.`,
+        error: providerErr,
       }
     }
 
@@ -1496,10 +1540,37 @@ export function createAgentRunner(params: {
     const combinedReasoning = reasoningParts.join('\n\n')
 
     if (lastError) {
+      const partialActionNote =
+        collectedLoggedItems.length > 0 || collectedFamilyMessages.length > 0 || lastSuccessfulTool
+          ? buildDeterministicToolFallback(lastSuccessfulTool, collectedLoggedItems, collectedFamilyMessages)
+          : ''
+      const persistedErrReply = finalResponseText.trim()
+        ? `${finalResponseText.trim()}\n\n*(Interrupted: ${lastError})*`
+        : partialActionNote
+          ? `${partialActionNote}\n\n*(Hit an issue finishing my reply: ${lastError})*`
+          : `I ran into an issue answering that (${lastError}). Try sending another message or check your provider connection.`
+      if (conversationKind === 'user_chat') {
+        await persistTurn({
+          conversationId,
+          agentId: req.agentId,
+          householdId: req.householdId,
+          userId: req.userId ?? null,
+          userMessage: req.message,
+          attachments: req.attachments,
+          assistantMessage: persistedErrReply,
+          providerId: resolved.providerId,
+          modelId: resolved.modelId,
+          effort: clampedEffort,
+          reasoning: combinedReasoning,
+          trace,
+          sessionOverrides: req.sessionOverrides,
+          kind: conversationKind,
+        })
+      }
       return {
         ok: false,
         conversationId,
-        response: finalResponseText,
+        response: finalResponseText || partialActionNote,
         reasoning: combinedReasoning,
         provider: resolved.providerId,
         model: resolved.modelId,
@@ -1533,7 +1604,7 @@ export function createAgentRunner(params: {
       reasoning: combinedReasoning,
       trace,
       sessionOverrides: req.sessionOverrides,
-      kind: defaultConversationKind(req.agentId, req.conversationKind),
+      kind: conversationKind,
     })
 
     return {

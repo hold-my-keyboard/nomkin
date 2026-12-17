@@ -13,6 +13,7 @@
   import { api } from '$lib/client/api'
   import {
     fetchDayLogsWithItems,
+    fetchSingleFoodLog,
     type FoodLogWithItemsDTO,
     type HydratedDayLogsResponse,
   } from '$lib/client/meal-breakdown-api'
@@ -87,14 +88,19 @@
   )
 
   let loadSeq = 0
+  let lastLoadedAt = 0
   async function loadDay(silent = false) {
     const seq = ++loadSeq
     if (!silent) loading = true
     try {
       const res = await fetchDayLogsWithItems(selectedDate, appState.activeMemberId)
       if (seq !== loadSeq) return
+      lastLoadedAt = Date.now()
       dayData = res
       appState.pendingSolidifyCount = res.pendingQueueCount
+      if (selectedLogId && !res.logs.some((l) => l.id === selectedLogId)) {
+        selectedLogId = null
+      }
       if (pendingFocusId) {
         const hit = res.logs.find((l) => l.id === pendingFocusId)
         if (hit) {
@@ -108,6 +114,27 @@
       }
     } finally {
       if (seq === loadSeq) loading = false
+    }
+  }
+
+  async function handleStaleLog(logId: string, kind: 'log' | 'item') {
+    if (kind === 'item') {
+      try {
+        const fresh = await fetchSingleFoodLog(logId)
+        applyUpdatedLog(fresh)
+        appState.pushToast('Refreshed meal breakdown with latest items.', 'info')
+        return
+      } catch {
+        // Fall through to full day reload if parent log is also gone
+      }
+    }
+    await loadDay(true)
+    const stillExists = Boolean(dayData?.logs.some((l) => l.id === logId))
+    if (!stillExists) {
+      if (selectedLogId === logId) selectedLogId = null
+      appState.pushToast('That food log entry was updated or removed — refreshed your timeline.', 'info')
+    } else {
+      appState.pushToast('Refreshed your food log.', 'info')
     }
   }
 
@@ -137,8 +164,19 @@
         void loadDay(true)
       }
     }
+    const onTabReturn = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastLoadedAt > 4000) {
+        void loadDay(true)
+      }
+    }
     window.addEventListener('mealplan:job-finished', onJobFinished)
-    return () => window.removeEventListener('mealplan:job-finished', onJobFinished)
+    window.addEventListener('focus', onTabReturn)
+    document.addEventListener('visibilitychange', onTabReturn)
+    return () => {
+      window.removeEventListener('mealplan:job-finished', onJobFinished)
+      window.removeEventListener('focus', onTabReturn)
+      document.removeEventListener('visibilitychange', onTabReturn)
+    }
   })
 
   onDestroy(() => {
@@ -323,6 +361,7 @@
     selectedLogId = null
     void loadDay(true)
   }}
+  onstalelog={(logId, kind) => void handleStaleLog(logId, kind)}
   onsavetocookbook={openSaveToCookbook}
   ontoast={(msg, tone) => appState.pushToast(msg, tone)}
 />

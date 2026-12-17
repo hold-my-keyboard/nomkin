@@ -855,6 +855,16 @@ export function createAgentsApp(options?: CreateAgentsAppOptions) {
     return c.json({ ...res, ...res.status }, oauthHttpCode(res))
   })
 
+  app.post('/api/oauth/:providerId/refresh', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { scope?: string } | null
+    const scopeCheck = resolveHttpScope(body?.scope, c.req.query('scope'))
+    if (!scopeCheck.ok) {
+      return c.json({ ok: false, error: scopeCheck.error }, 400)
+    }
+    const res = await providers.refreshOAuthToken(c.req.param('providerId'), scopeCheck.scope)
+    return c.json(res, res.ok ? 200 : 400)
+  })
+
   /* ==========================================================================
    * VOICE LANES: STT, TTS & REALTIME/MODULAR VOICE SESSIONS
    * ========================================================================== */

@@ -548,8 +548,16 @@ export function createLogSolidifier(params: {
    * -------------------------------------------------------------------------- */
 
   async function runStage0(log: StoredFoodLogRecord, rawText: string): Promise<Stage0Context> {
-    const userConstraints = extractUserStatedConstraints(rawText)
-    const tokens = tokenize(rawText).slice(0, 6)
+    // Strip trailing synthetic "Meal total (...)" summary before extracting per-item constraints
+    // so Stage A doesn't lock the entire meal to an AI-guessed summary instead of component totals.
+    const constraintSourceText = rawText
+      .replace(
+        /(?:^|[\s.;,]+)\(?\s*(?:meal\s+total|total\s+meal|overall\s+total|total\s+macros?|total\s+nutrition|nutrition\s+total|estimated\s+total)\s*(?:[:=–—-]|\()\s*[\s\S]+?\)?\s*\.?$/i,
+        '',
+      )
+      .trim()
+    const userConstraints = extractUserStatedConstraints(constraintSourceText || rawText)
+    const tokens = tokenize(constraintSourceText || rawText).slice(0, 6)
 
     const defaultsByKey = new Map<string, StoredProductRecord>()
     const recipeCandidates: Stage0RecipeCandidate[] = []
@@ -1951,16 +1959,23 @@ export function createLogSolidifier(params: {
       if (await canceled()) return await canceledResult()
 
       // SPECIAL CASE: Re-researching an already-split `meal` log WITHOUT `forceReset`:
-      // If existing items look broken (macro-only names like "calories"/"fiber" or "with ..." unsplit clauses),
+      // If existing items look broken (macro-only names like "calories"/"fiber", "with ..." unsplit clauses,
+      // colon-glued headers, or majority 0-kcal unresolved heuristic items from a colon/meal-total capture),
       // force a full fresh Stage A+B+C re-decomposition from `rawText`!
       const existingItems = await loadLogItems(logId)
-      const hasCorruptedHeuristicItems = existingItems.some((it) => {
-        const n = it.name.trim().toLowerCase()
-        return (
-          /^(?:calories|kcal|fiber|protein|carbs?|fat|sugar|sodium)$/.test(n) ||
-          /^with\s+/.test(n)
-        )
-      })
+      const zeroCalUnlinkedCount = existingItems.filter((it) => !it.productId && (it.calories ?? 0) <= 0).length
+      const hasCorruptedHeuristicItems =
+        existingItems.some((it) => {
+          const n = it.name.trim().toLowerCase()
+          return (
+            /^(?:calories|kcal|fiber|protein|carbs?|fat|sugar|sodium)$/.test(n) ||
+            /^with\s+/.test(n) ||
+            /\bmeal\s+total\b/i.test(n)
+          )
+        }) ||
+        (existingItems.length >= 2 &&
+          zeroCalUnlinkedCount >= Math.ceil(existingItems.length / 2) &&
+          (/:/.test(rawText) || /\bmeal\s+total\b/i.test(rawText)))
       if (!options?.forceReset && !hasCorruptedHeuristicItems && log.entryKind === 'meal' && existingItems.length > 0) {
         const unresolvedIndices = existingItems
           .map((item, idx) => ({ item, idx }))

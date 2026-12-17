@@ -322,6 +322,10 @@ export interface ProviderManager {
     scope?: SecretScope
   }): Promise<void>
   clearOAuthCredential(providerId: string, scope?: SecretScope): Promise<void>
+  refreshOAuthToken(
+    providerId: string,
+    scope?: SecretScope,
+  ): Promise<{ ok: boolean; refreshed: boolean; expiresAt: number | null; error?: string }>
   /**
    * Resolves the app's own OAuth client for PKCE flows (Google AI Ultra): the scoped provider row's
    * `configJson.oauthClientId` + encrypted `oauthClientSecretEncrypted`, else the
@@ -358,6 +362,7 @@ export function createProviderManager(
 ): ProviderManager {
   const models: MutableModels = createModels()
   const runtimeOverrides = new Map<string, Provider>()
+  const oauthRefreshInFlight = new Map<string, Promise<{ blob: StoredOAuthBlob; refreshError?: string }>>()
 
   function registerRuntimeProvider(provider: Provider, rawScope: SecretScope = 'site'): void {
     const scope = parseProviderScope(rawScope)
@@ -730,12 +735,22 @@ export function createProviderManager(
       ? safeDecrypt(cfg.oauthClientSecretEncrypted, getSecretsMasterKey(), scope)
       : null
     // The Google client identifies this app (Google approves each app's client), not a user, so the
-    // deployment-wide env client is a valid fallback for household scopes too.
+    // deployment-wide site record or env client is a valid fallback for household scopes too.
+    let siteClientId: string | null = null
+    let siteClientSecret: string | null = null
+    if (scope !== 'site' && (!cfg.oauthClientId || !storedSecret?.trim())) {
+      const siteRecord = await getProviderRecord(providerId, 'site').catch(() => null)
+      const siteCfg = readOAuthClientConfig(siteRecord?.configJson)
+      siteClientId = siteCfg.oauthClientId ?? null
+      siteClientSecret = siteCfg.oauthClientSecretEncrypted
+        ? safeDecrypt(siteCfg.oauthClientSecretEncrypted, getSecretsMasterKey(), 'site')?.trim() || null
+        : null
+    }
     const envId = providerId === 'google-ai-ultra' ? process.env.GOOGLE_AI_ULTRA_CLIENT_ID?.trim() || null : null
     const envSecret =
       providerId === 'google-ai-ultra' ? process.env.GOOGLE_AI_ULTRA_CLIENT_SECRET?.trim() || null : null
-    const clientId = cfg.oauthClientId ?? envId
-    const clientSecret = storedSecret?.trim() || envSecret
+    const clientId = cfg.oauthClientId ?? siteClientId ?? envId
+    const clientSecret = storedSecret?.trim() || siteClientSecret || envSecret
     if (!clientId || !clientSecret) return null
     return { clientId, clientSecret }
   }
@@ -938,47 +953,95 @@ export function createProviderManager(
     providerId: string,
     blob: StoredOAuthBlob,
     scope: SecretScope,
-  ): Promise<StoredOAuthBlob> {
-    if (!blob.refresh || blob.expires > Date.now() + 60_000) return blob
-    try {
-      const { impl: oauthImpl } = await resolveOAuthImpl(providerId, scope)
-      if (!oauthImpl) return blob
-      const refreshed = await oauthImpl.refresh(
-        {
-          // Extras first so the canonical fields below always win (e.g. Google AI Ultra dpopKey / dpopNonce).
-          ...(blob.extra ?? {}),
-          type: 'oauth',
-          access: blob.access,
-          refresh: blob.refresh,
-          expires: blob.expires,
-          ...(blob.accountId ? { accountId: blob.accountId } : {}),
-        } as OAuthCredential,
-        AbortSignal.timeout(15_000),
-      )
-      const merged: OAuthCredential = {
-        ...(blob.extra ?? {}),
-        ...refreshed,
-        refresh: refreshed.refresh || blob.refresh,
-      } as OAuthCredential
-      await saveOAuthCredential({
-        providerId,
-        credential: merged,
-        accountEmail: blob.accountEmail,
-        resetVerification: false,
-        scope,
-      })
-      const extra = extractCredentialExtras(merged)
-      return {
-        access: merged.access,
-        refresh: merged.refresh,
-        expires: merged.expires,
-        accountEmail: blob.accountEmail,
-        accountId: typeof merged.accountId === 'string' ? merged.accountId : blob.accountId,
-        ...(extra ? { extra } : {}),
-      }
-    } catch {
-      return blob
+  ): Promise<{ blob: StoredOAuthBlob; refreshError?: string }> {
+    if (!blob.refresh || blob.expires > Date.now() + 60_000) return { blob }
+    const flightKey = scopeMemoryKey(scope, normalizeOAuthProviderId(providerId) ?? providerId)
+    const existingFlight = oauthRefreshInFlight.get(flightKey)
+    if (existingFlight) {
+      return await existingFlight
     }
+    const task = (async (): Promise<{ blob: StoredOAuthBlob; refreshError?: string }> => {
+      try {
+        const { impl: oauthImpl, error: implError } = await resolveOAuthImpl(providerId, scope)
+        if (!oauthImpl) {
+          return { blob, refreshError: implError ?? 'OAuth refresh handler unavailable.' }
+        }
+        const refreshed = await oauthImpl.refresh(
+          {
+            // Extras first so the canonical fields below always win (e.g. Google AI Ultra dpopKey / dpopNonce).
+            ...(blob.extra ?? {}),
+            type: 'oauth',
+            access: blob.access,
+            refresh: blob.refresh,
+            expires: blob.expires,
+            ...(blob.accountId ? { accountId: blob.accountId } : {}),
+          } as OAuthCredential,
+          AbortSignal.timeout(15_000),
+        )
+        const merged: OAuthCredential = {
+          ...(blob.extra ?? {}),
+          ...refreshed,
+          refresh: refreshed.refresh || blob.refresh,
+        } as OAuthCredential
+        await saveOAuthCredential({
+          providerId,
+          credential: merged,
+          accountEmail: blob.accountEmail,
+          resetVerification: false,
+          scope,
+        })
+        const extra = extractCredentialExtras(merged)
+        return {
+          blob: {
+            access: merged.access,
+            refresh: merged.refresh,
+            expires: merged.expires,
+            accountEmail: blob.accountEmail,
+            accountId: typeof merged.accountId === 'string' ? merged.accountId : blob.accountId,
+            ...(extra ? { extra } : {}),
+          },
+        }
+      } catch (err) {
+        return {
+          blob,
+          refreshError: err instanceof Error ? err.message : String(err),
+        }
+      }
+    })()
+    oauthRefreshInFlight.set(flightKey, task)
+    try {
+      return await task
+    } finally {
+      oauthRefreshInFlight.delete(flightKey)
+    }
+  }
+
+  async function refreshOAuthToken(
+    providerId: string,
+    rawScope: SecretScope = 'site',
+  ): Promise<{ ok: boolean; refreshed: boolean; expiresAt: number | null; error?: string }> {
+    const scope = parseProviderScope(rawScope)
+    const dbRecord = await getProviderRecord(providerId, scope)
+    if (!dbRecord || dbRecord.authMode !== 'oauth' || !dbRecord.encryptedSecret) {
+      return { ok: false, refreshed: false, expiresAt: null, error: 'OAuth session is not connected.' }
+    }
+    const decrypted = safeDecrypt(dbRecord.encryptedSecret, getSecretsMasterKey(), scope)
+    const blob = decrypted ? parseOAuthBlob(decrypted) : null
+    if (!blob) {
+      return { ok: false, refreshed: false, expiresAt: null, error: 'Stored OAuth credential could not be decoded.' }
+    }
+    const { blob: fresh, refreshError } = await maybeRefreshOAuthToken(providerId, blob, scope)
+    const validNow = Boolean(fresh.access?.trim()) && fresh.expires > Date.now()
+    const didRefresh = fresh.expires !== blob.expires || fresh.access !== blob.access
+    if (!validNow) {
+      return {
+        ok: false,
+        refreshed: false,
+        expiresAt: Number.isFinite(fresh.expires) ? fresh.expires : null,
+        error: refreshError ?? 'OAuth token refresh failed. Please sign in again.',
+      }
+    }
+    return { ok: true, refreshed: didRefresh, expiresAt: fresh.expires }
   }
 
   async function resolveChatExecution(
@@ -1096,13 +1159,15 @@ export function createProviderManager(
       if (!blob) {
         oauthError = `OAuth session for "${label}" (${providerId}) is missing or invalid. Sign in again under AI Providers.`
       } else {
-        const fresh = await maybeRefreshOAuthToken(providerId, blob, scope)
+        const { blob: fresh, refreshError } = await maybeRefreshOAuthToken(providerId, blob, scope)
         const refreshed =
           fresh.expires > Date.now() && (fresh.expires !== blob.expires || fresh.access !== blob.access)
         const dbExpired =
           !refreshed && Boolean(dbRecord.oauthExpiresAt && dbRecord.oauthExpiresAt.getTime() <= Date.now())
         if (!fresh.access?.trim() || fresh.expires <= Date.now() || dbExpired) {
-          oauthError = `OAuth session for "${label}" (${providerId}) has expired. Sign in again under AI Providers.`
+          oauthError = refreshError
+            ? `OAuth token refresh failed for "${label}" (${providerId}): ${refreshError}. Sign in again under AI Providers.`
+            : `OAuth session for "${label}" (${providerId}) has expired. Sign in again under AI Providers.`
         } else {
           resolvedKey = fresh.access
           authSource = 'db-oauth'
@@ -1358,8 +1423,9 @@ export function createProviderManager(
         const oauthExpiredAt = row.oauthExpiresAt ? row.oauthExpiresAt.getTime() <= Date.now() : false
         const blobExpired = blob ? blob.expires <= Date.now() : false
         const oauthExpired = oauthExpiredAt || blobExpired
-        const oauthActive = Boolean(row.oauthAccountEmail && secret && blob) && !oauthExpired
-        if (oauthActive || (!oauthExpired && Boolean(secret && blob))) {
+        const hasRefresh = Boolean(blob?.refresh?.trim())
+        const oauthUsable = Boolean(secret && blob) && (!oauthExpired || hasRefresh)
+        if (oauthUsable) {
           return true
         }
         continue
@@ -1964,6 +2030,7 @@ export function createProviderManager(
     saveProviderRecord,
     saveOAuthCredential,
     clearOAuthCredential,
+    refreshOAuthToken,
     resolveOAuthClient,
     resolveOAuthImpl,
     discoverOAuthModels,

@@ -287,6 +287,8 @@
   let openTraceByMsgId = $state<Record<string, boolean>>({})
   let photoInputEl = $state<HTMLInputElement | null>(null)
   let loadingThread = $state(false)
+  let threadLoadError = $state<string | null>(null)
+  let threadLoadSeq = 0
   let loadingList = $state(true)
   let sidebarOpen = $state(true)
   let mobileHistoryOpen = $state(false)
@@ -297,6 +299,9 @@
   let loadedUserId: string | null = null
 
   const assistant = $derived(assistantFor(selectedAgentId))
+  const activeConversation = $derived(
+    activeConversationId ? (conversations.find((c) => c.id === activeConversationId) ?? null) : null,
+  )
   const currentAgentConfig = $derived(agentConfigs.find((a) => a.agentId === selectedAgentId) ?? null)
   const modelState = $derived(
     resolveSessionModelState({
@@ -719,28 +724,38 @@
     }
   })
 
-  async function selectConversation(conv: AgentConversationDTO) {
+  async function selectConversation(conv: AgentConversationDTO, forceReload = false) {
     mobileHistoryOpen = false
-    if (conv.id === activeConversationId) return
+    if (!forceReload && conv.id === activeConversationId && messages.length > 0 && !threadLoadError) return
+    const seq = ++threadLoadSeq
     activeConversationId = conv.id
     selectedAgentId = assistantFor(conv.agentId).id
     sessionOverrides = conv.sessionOverrides ?? {}
+    threadLoadError = null
     loadingThread = true
     try {
       const res = await api.getConversation(conv.id)
+      if (seq !== threadLoadSeq) return
       messages = (res.messages ?? []).map(hydrateFromTrace)
       void scrollToBottom(false)
     } catch (err) {
-      appState.pushToast(err instanceof Error ? err.message : 'Could not load conversation', 'danger')
+      if (seq !== threadLoadSeq) return
+      const msg = err instanceof Error ? err.message : 'Could not load conversation'
+      threadLoadError = msg
+      messages = []
+      appState.pushToast(msg, 'danger')
     } finally {
-      loadingThread = false
+      if (seq === threadLoadSeq) loadingThread = false
     }
   }
 
   function startNewChat(agentId: AssistantDef['id'] = selectedAgentId) {
+    threadLoadSeq++
     selectedAgentId = assistantFor(agentId).id
     activeConversationId = null
     messages = []
+    threadLoadError = null
+    loadingThread = false
     sessionOverrides = {}
     pendingPhotos = []
     queuedPhotosForVisionSwitch = []
@@ -1672,6 +1687,51 @@
       {#if loadingThread}
         <div class="flex h-full items-center justify-center gap-2 py-12 text-xs text-muted">
           <Loader2 class="h-4 w-4 animate-spin text-primary" /> Loading conversation…
+        </div>
+      {:else if threadLoadError && activeConversationId}
+        <div class="mx-auto flex min-h-full w-full max-w-xl flex-col items-center justify-center px-4 py-10 text-center space-y-3">
+          <p class="text-sm font-bold text-fg">Couldn’t load this conversation</p>
+          <p class="text-xs text-muted">{threadLoadError}</p>
+          <div class="flex flex-wrap items-center justify-center gap-2">
+            {#if activeConversation}
+              <Button size="sm" variant="primary" onclick={() => void selectConversation(activeConversation, true)}>
+                Retry
+              </Button>
+            {/if}
+            <Button size="sm" variant="secondary" onclick={() => startNewChat()}>
+              Start New Chat
+            </Button>
+          </div>
+        </div>
+      {:else if activeConversationId && messages.length === 0}
+        <div class="mx-auto flex min-h-full w-full max-w-xl flex-col items-center justify-center px-4 py-10 text-center space-y-3">
+          <NomkinActor staff={assistant.staffId} mood="idle" size="md" />
+          <div class="space-y-1">
+            <p class="text-sm font-bold text-fg">
+              {activeConversation?.title || 'Saved conversation'}
+            </p>
+            <p class="text-xs text-muted">
+              The earlier turn in this session didn’t finish saving messages. Type below to continue right here, or start a fresh chat.
+            </p>
+          </div>
+          {#if !appState.chatReady && appState.user && !appState.loadingCapabilities}
+            <a
+              href="/settings/providers"
+              class="inline-flex items-center gap-1.5 rounded-full border border-warning/40 bg-warning/10 px-3.5 py-1.5 text-xs font-medium text-warning hover:brightness-105"
+            >
+              Check Family AI Providers →
+            </a>
+          {/if}
+          <div class="flex flex-wrap items-center justify-center gap-2 pt-1">
+            {#if activeConversation}
+              <Button size="sm" variant="ghost" onclick={() => void selectConversation(activeConversation, true)}>
+                Refresh thread
+              </Button>
+            {/if}
+            <Button size="sm" variant="secondary" onclick={() => startNewChat()}>
+              Start New Chat
+            </Button>
+          </div>
         </div>
       {:else if messages.length === 0}
         <!-- Alive Interactive RPG-Party Empty State -->

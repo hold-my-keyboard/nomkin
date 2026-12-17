@@ -445,7 +445,14 @@ export function sanitizeProviderRecord(
   const hasValidUrl = isValidProviderUrl(baseUrl, allowWs)
   const oauthExpired =
     authMode === 'oauth' && row?.oauthExpiresAt ? row.oauthExpiresAt.getTime() <= Date.now() : false
-  const oauthActive = Boolean(row?.oauthAccountEmail) && !oauthExpired
+  let oauthHasRefresh = false
+  if (authMode === 'oauth' && hasSecret) {
+    const dec = decryptProviderSecret(row?.encryptedSecret, scope)
+    const extracted = extractUsableToken(dec, 'oauth')
+    oauthHasRefresh = extracted.isOAuthBlob && extracted.hasRefresh
+  }
+  const oauthUsable = !oauthExpired || oauthHasRefresh
+  const oauthActive = Boolean(row?.oauthAccountEmail) && oauthUsable
   const hasCustomHeaders = hasValidCustomHeaders(config.customHeaders)
 
   let configured = false
@@ -454,7 +461,7 @@ export function sanitizeProviderRecord(
   } else if (authMode === 'none' || apiKeyReq === 'optional') {
     configured = hasValidUrl && (Boolean(row) || hasEnvConfig)
   } else if (authMode === 'oauth') {
-    configured = hasValidUrl && (oauthActive || (!oauthExpired && hasSecret))
+    configured = hasValidUrl && (oauthActive || (oauthUsable && hasSecret))
   } else if (authMode === 'custom-header') {
     configured = hasValidUrl && (hasSecret || hasEnvKey || hasCustomHeaders)
   } else {
@@ -732,24 +739,25 @@ export function decryptProviderSecret(
 export function extractUsableToken(
   decryptedSecret: string | null | undefined,
   authMode?: string | null,
-): { token: string | null; isOAuthBlob: boolean; expired: boolean; accountId: string | null } {
-  if (!decryptedSecret) return { token: null, isOAuthBlob: false, expired: false, accountId: null }
+): { token: string | null; isOAuthBlob: boolean; expired: boolean; hasRefresh: boolean; accountId: string | null } {
+  if (!decryptedSecret) return { token: null, isOAuthBlob: false, expired: false, hasRefresh: false, accountId: null }
   const trimmed = decryptedSecret.trim()
-  if (!trimmed) return { token: null, isOAuthBlob: false, expired: false, accountId: null }
+  if (!trimmed) return { token: null, isOAuthBlob: false, expired: false, hasRefresh: false, accountId: null }
 
   if (authMode === 'oauth' || trimmed.startsWith('{')) {
     try {
-      const parsed = JSON.parse(trimmed) as { access?: unknown; expires?: unknown; accountId?: unknown }
+      const parsed = JSON.parse(trimmed) as { access?: unknown; refresh?: unknown; expires?: unknown; accountId?: unknown }
       if (typeof parsed.access === 'string' && parsed.access.trim().length > 0) {
         const expired = typeof parsed.expires === 'number' && Number.isFinite(parsed.expires) && parsed.expires <= Date.now()
+        const hasRefresh = typeof parsed.refresh === 'string' && parsed.refresh.trim().length > 0
         const accountId = typeof parsed.accountId === 'string' && parsed.accountId.trim() ? parsed.accountId.trim() : null
-        return { token: parsed.access.trim(), isOAuthBlob: true, expired, accountId }
+        return { token: parsed.access.trim(), isOAuthBlob: true, expired, hasRefresh, accountId }
       }
     } catch {
       // Fall through to treat as plain API key string
     }
   }
-  return { token: trimmed, isOAuthBlob: false, expired: false, accountId: null }
+  return { token: trimmed, isOAuthBlob: false, expired: false, hasRefresh: false, accountId: null }
 }
 
 export async function resolveProviderCredentials(
@@ -765,6 +773,7 @@ export async function resolveProviderCredentials(
   authMode: AuthMode
   apiKeyRequirement: 'required' | 'optional'
   expired: boolean
+  hasRefresh: boolean
   oauthAccountId: string | null
   customHeaders?: Record<string, string>
   defaultModel?: string
@@ -834,6 +843,7 @@ export async function resolveProviderCredentials(
 
   const lane: ProviderLane = row?.lane ?? builtin?.lane ?? 'chat'
   const expired = !overrideKey && authMode === 'oauth' && extracted.expired
+  const hasRefresh = !overrideKey && authMode === 'oauth' && extracted.hasRefresh
 
   return {
     id: providerId,
@@ -844,6 +854,7 @@ export async function resolveProviderCredentials(
     authMode,
     apiKeyRequirement,
     expired,
+    hasRefresh,
     oauthAccountId: extracted.accountId,
     customHeaders: row?.configJson?.customHeaders,
     defaultModel: row?.configJson?.defaultModel,

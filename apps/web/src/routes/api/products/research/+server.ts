@@ -167,6 +167,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
       timeoutMs: 165_000,
     })
 
+    let agentFailureReason: string | null = null
     if (agentRes.ok && agentRes.data) {
       let rawCards = Array.isArray(agentRes.data.productCards)
         ? [...(agentRes.data.productCards as Array<Record<string, unknown>>)]
@@ -177,8 +178,9 @@ export const POST: RequestHandler = async ({ locals, request }) => {
           ? agentRes.data.conversationId
           : null
 
-      // Mandatory finalization wrap-up turn if the research turn exhausted its step budget before calling save_product_card.
-      const needsWrapUp = rawCards.length === 0 || (discovery && rawCards.length < 2)
+      // Mandatory finalization wrap-up turn if the research turn ran cleanly but exhausted steps before calling save_product_card.
+      const needsWrapUp =
+        agentRes.data.ok !== false && (rawCards.length === 0 || (discovery && rawCards.length < 2))
       if (needsWrapUp && conversationId) {
         const wrapRes = await callAgentsJson<Record<string, unknown>>('/api/agents/product-researcher/turn', {
           method: 'POST',
@@ -210,29 +212,36 @@ export const POST: RequestHandler = async ({ locals, request }) => {
       }
 
       const productCards = await hydrateProductCards(rawCards)
-      const agentOk = agentRes.data.ok !== false && productCards.length > 0
-      await finishResearchJob(jobId, {
-        ok: agentOk,
-        summary: responseText || `Saved ${productCards.length} product card(s)`,
-        productIds: productCards.map((p) => String((p as { id?: unknown }).id ?? '')).filter(Boolean),
-        conversationId,
-        error: agentOk
-          ? null
-          : typeof agentRes.data.error === 'string'
-            ? agentRes.data.error
-            : 'No product cards were saved',
-      })
-      return apiOk({
-        ...agentRes.data,
-        response: responseText,
-        productCards,
-        discovery,
-        jobId,
-        via: 'product-researcher',
-      })
+      if (productCards.length > 0 || agentRes.data.ok !== false) {
+        const agentOk = agentRes.data.ok !== false && productCards.length > 0
+        await finishResearchJob(jobId, {
+          ok: agentOk,
+          summary: responseText || `Saved ${productCards.length} product card(s)`,
+          productIds: productCards.map((p) => String((p as { id?: unknown }).id ?? '')).filter(Boolean),
+          conversationId,
+          error: agentOk
+            ? null
+            : typeof agentRes.data.error === 'string'
+              ? agentRes.data.error
+              : 'No product cards were saved',
+        })
+        return apiOk({
+          ...agentRes.data,
+          response: responseText,
+          productCards,
+          discovery,
+          jobId,
+          via: 'product-researcher',
+        })
+      }
+
+      agentFailureReason =
+        typeof agentRes.data.error === 'string' && agentRes.data.error.trim()
+          ? agentRes.data.error.trim()
+          : 'AI product-researcher could not complete lookup'
     }
 
-    // Graceful fallback when agents service is offline: combine active local catalog + USDA FoodData Central
+    // Graceful fallback when agents service is offline or failed: combine active local catalog + USDA FoodData Central
     const [localHits, usdaHits] = await Promise.all([
       searchProductsCatalog({ q: body.query, householdId: householdId ?? null, limit: 8 }).catch(() => ({
         products: [] as ProductWithListings[],
@@ -241,7 +250,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
       searchUsdaFoodDataCentral(body.query, undefined, 6).catch(() => []),
     ])
 
-    const warning = agentRes.error ?? 'AI product-researcher agent is currently unavailable'
+    const warning = agentFailureReason ?? agentRes.error ?? 'AI product-researcher agent is currently unavailable'
     await finishResearchJob(jobId, {
       ok: false,
       summary: `Agent unavailable — returned ${localHits.products.length} catalog matches`,

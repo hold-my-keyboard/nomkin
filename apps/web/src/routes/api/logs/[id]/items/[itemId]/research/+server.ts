@@ -1,11 +1,13 @@
 import type { RequestHandler } from './$types'
 import { foodLogItems, foodLogs, products as productsTable } from '@meal-plan/db'
 import {
+  checkAtomicProductCandidate,
   multiplyServingMacros,
   normalizeCanonicalIngredientKey,
   reconcileComponentMacros,
   resolveProductServingMultiplier,
 } from '@meal-plan/domain'
+import { searchUsdaFoodDataCentral } from '@meal-plan/nutrition'
 import { and, eq, inArray } from 'drizzle-orm'
 import { z } from 'zod'
 import { callAgentsJson } from '$lib/server/agents-proxy'
@@ -83,6 +85,83 @@ function formatProductTitle(brand: string | null | undefined, name: string | nul
   if (!n) return b
   if (n.toLowerCase().startsWith(b.toLowerCase())) return n
   return `${b} ${n}`
+}
+
+async function tryUsdaFallbackProduct(
+  db: ReturnType<typeof getDb>,
+  householdId: string,
+  searchQuery: string,
+): Promise<typeof productsTable.$inferSelect | null> {
+  const cleanQ = searchQuery.trim()
+  if (cleanQ.length < 2) return null
+  try {
+    const usdaHits = await searchUsdaFoodDataCentral(cleanQ, process.env.USDA_FDC_API_KEY ?? 'DEMO_KEY', 6, {
+      dataTypes: ['Foundation', 'SR Legacy', 'Survey (FNDDS)', 'Branded'],
+    })
+    const queryTokens = cleanQ
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .split(' ')
+      .filter((w) => w.length >= 3)
+
+    let bestHit: (typeof usdaHits)[number] | null = null
+    let bestScore = 0
+    for (const hit of usdaHits) {
+      if (!hit || hit.calories <= 0) continue
+      if (!checkAtomicProductCandidate({ name: hit.name, brand: hit.brand, calories: hit.calories }).ok) continue
+      const hay = `${hit.brand ?? ''} ${hit.name}`.toLowerCase()
+      const overlap = queryTokens.length > 0 ? queryTokens.filter((t) => hay.includes(t)).length / queryTokens.length : 0
+      const wholeBonus = hit.brand ? 0 : 0.1
+      const score = overlap + wholeBonus
+      if (overlap >= 0.4 && score > bestScore) {
+        bestScore = score
+        bestHit = hit
+      }
+    }
+    if (!bestHit) return null
+
+    if (bestHit.externalId) {
+      const [existing] = await db
+        .select()
+        .from(productsTable)
+        .where(and(eq(productsTable.externalId, bestHit.externalId), eq(productsTable.status, 'active')))
+        .limit(1)
+      if (existing) return existing
+    }
+
+    const [created] = await db
+      .insert(productsTable)
+      .values({
+        householdId: null,
+        externalId: bestHit.externalId ?? null,
+        source: 'usda',
+        status: 'active',
+        productKind: bestHit.brand ? 'packaged_sku' : 'whole_food',
+        canonicalKey: normalizeCanonicalIngredientKey(bestHit.name) || null,
+        name: bestHit.name,
+        brand: bestHit.brand ?? null,
+        category: bestHit.category ?? null,
+        servingSizeText: bestHit.servingSizeText || '100g',
+        servingWeightGrams: bestHit.servingWeightGrams > 0 ? bestHit.servingWeightGrams : 100,
+        calories: bestHit.calories,
+        proteinG: bestHit.proteinG,
+        carbsG: bestHit.carbsG,
+        fatG: bestHit.fatG,
+        fiberG: bestHit.fiberG ?? 0,
+        sugarG: bestHit.sugarG ?? 0,
+        addedSugarG: bestHit.addedSugarG ?? 0,
+        saturatedFatG: bestHit.saturatedFatG ?? 0,
+        sodiumMg: bestHit.sodiumMg ?? 0,
+        cholesterolMg: bestHit.cholesterolMg ?? 0,
+        ingredientsText: bestHit.ingredientsText ?? null,
+        verified: true,
+        updatedAt: new Date(),
+      })
+      .returning()
+    return created ?? null
+  } catch {
+    return null
+  }
 }
 
 function describeToolStart(name: string, args: Record<string, unknown> | undefined): {
@@ -519,6 +598,10 @@ export const POST: RequestHandler = async ({ locals, params, request, url }) => 
                     for (const c of rawCards) {
                       if (typeof c.id === 'string' && isUuid(c.id)) collectedCardIds.add(c.id)
                     }
+                    if (payload.ok === false && typeof payload.error === 'string' && payload.error.trim()) {
+                      warning = payload.error.trim()
+                      emitActivity('error', 'AI research returned an error', warning.slice(0, 180))
+                    }
                   } else if (evName === 'error') {
                     warning = typeof payload.message === 'string' ? payload.message : 'Research stream error'
                     emitActivity('error', 'Research encountered an issue', warning)
@@ -557,19 +640,41 @@ export const POST: RequestHandler = async ({ locals, params, request, url }) => 
           }
 
           // Fallback to active catalog if agent didn't produce a card (only if query tokens actually match!)
-          if (!matchedProduct && localCat.products[0]) {
-            const candidate = localCat.products[0]
-            const hay = `${candidate.brand ?? ''} ${candidate.name}`.toLowerCase()
-            const firstToken = searchQuery
+          if (!matchedProduct && localCat.products.length > 0) {
+            const qTokens = searchQuery
               .toLowerCase()
               .replace(/[^a-z0-9]+/g, ' ')
               .split(' ')
-              .find((w) => w.length >= 3)
-            if (firstToken && hay.includes(firstToken)) {
+              .filter((w) => w.length >= 3)
+            const candidate = localCat.products.find((p) => {
+              const hay = `${p.brand ?? ''} ${p.name}`.toLowerCase()
+              if (qTokens.length === 0) return false
+              const hits = qTokens.filter((t) => hay.includes(t)).length
+              return hits / qTokens.length >= 0.5
+            })
+            if (candidate) {
               matchedProduct = candidate
               via = 'catalog'
               emitStep('search', 'Searching Nutrition Labels & Stores', 'done', 'Used best catalog match')
               emitStep('verify', 'Verifying Product Card & Photo', 'done', `${candidate.brand ? `${candidate.brand} ` : ''}${candidate.name}`)
+            }
+          }
+
+          // Fallback to USDA FoodData Central if AI researcher didn't save a card (fast & reliable for common foods!)
+          if (!matchedProduct && !signal.aborted) {
+            emitActivity('search', 'Checking USDA FoodData Central', `Searching USDA database for "${searchQuery}"`)
+            const usdaProd = await tryUsdaFallbackProduct(db, householdId, searchQuery)
+            if (usdaProd) {
+              matchedProduct = usdaProd
+              via = 'catalog'
+              warning = undefined
+              emitStep('search', 'Searching Nutrition Labels & Stores', 'done', 'Matched USDA FoodData Central')
+              emitStep(
+                'verify',
+                'Verifying Product Card & Photo',
+                'done',
+                `${formatProductTitle(usdaProd.brand, usdaProd.name)} (${usdaProd.calories} kcal / ${usdaProd.servingSizeText})`,
+              )
             }
           }
         }
@@ -661,6 +766,15 @@ export const POST: RequestHandler = async ({ locals, params, request, url }) => 
       if (cat.products[0]) {
         matchedProduct = cat.products[0]
         via = 'catalog'
+      }
+    }
+
+    if (!matchedProduct) {
+      const usdaProd = await tryUsdaFallbackProduct(db, householdId, searchQuery)
+      if (usdaProd) {
+        matchedProduct = usdaProd
+        via = 'catalog'
+        warning = undefined
       }
     }
 
