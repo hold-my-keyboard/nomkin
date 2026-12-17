@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte'
+  import { onDestroy, onMount, tick } from 'svelte'
+  import { page } from '$app/state'
+  import { sanitizeHref } from '$lib/client/markdown'
   import type { AgentEffort, AgentSessionOverrides, AgentTraceEntry } from '@meal-plan/ai'
   import { formatCents } from '@meal-plan/domain'
   import { Badge, Button, ProductCard, Sheet, VoiceInput } from '@meal-plan/ui'
@@ -8,11 +10,14 @@
     ArrowUpRight,
     AudioWaveform,
     BookMarked,
+    Brain,
     CalendarDays,
     Camera,
     CheckCircle2,
+    CheckSquare,
     Clock,
     Download,
+    Dumbbell,
     ExternalLink,
     Eye,
     Flame,
@@ -25,6 +30,7 @@
     MessageSquarePlus,
     PanelLeft,
     PanelLeftClose,
+    Plus,
     ShoppingBag,
     Sprout,
     Store,
@@ -58,6 +64,7 @@
   } from '$lib/components/AgentSessionHeader.svelte'
   import MarkdownView from '$lib/components/MarkdownView.svelte'
   import NomkinActor from '$lib/components/nomkin/NomkinActor.svelte'
+  import NomkinPixelSprite from '$lib/components/nomkin/NomkinPixelSprite.svelte'
   import TurnTracePanel from '$lib/components/TurnTracePanel.svelte'
 
   interface StarterActionCard {
@@ -69,10 +76,10 @@
   }
 
   interface AssistantDef {
-    id: 'kitchen-chat' | 'meal-planner' | 'store-scout'
+    id: 'kitchen-chat' | 'meal-planner' | 'store-scout' | 'fitness-coach' | 'quest-keeper'
     name: string
     role: string
-    staffId: 'chat' | 'chef' | 'shopper'
+    staffId: 'chat' | 'chef' | 'shopper' | 'coach' | 'keeper'
     cards: readonly StarterActionCard[]
   }
 
@@ -186,6 +193,78 @@
         },
       ],
     },
+    {
+      id: 'fitness-coach',
+      name: 'Bolt',
+      role: 'Movement Coach',
+      staffId: 'coach',
+      cards: [
+        {
+          title: 'Suggest a 20m Session',
+          preview: 'Give me a fun workout matching my equipment today',
+          prompt: 'Suggest a 20-minute workout I can do today based on my recent sessions.',
+          icon: Dumbbell,
+          iconTone: 'bg-streak/12 text-streak',
+        },
+        {
+          title: 'Log Today’s Movement',
+          preview: 'Record strength sets, a walk, run, or sports play',
+          prompt: 'I want to log a workout or active movement session for today.',
+          icon: Flame,
+          iconTone: 'bg-primary/12 text-primary',
+        },
+        {
+          title: 'Weekly Movement Pulse',
+          preview: 'How have my sessions, hydration & PRs looked?',
+          prompt: 'Check my workouts and hydration from the past 7 days.',
+          icon: CheckCircle2,
+          iconTone: 'bg-xp/12 text-xp',
+        },
+        {
+          title: 'Recovery & Mobility',
+          preview: 'Easy stretch or recovery routine after sitting/training',
+          prompt: 'Give me a 10-minute gentle mobility reset and check my recovery.',
+          icon: Sprout,
+          iconTone: 'bg-success/12 text-success',
+        },
+      ],
+    },
+    {
+      id: 'quest-keeper',
+      name: 'Tally',
+      role: 'Quest Keeper',
+      staffId: 'keeper',
+      cards: [
+        {
+          title: 'Today’s Habits & Streaks',
+          preview: 'See what habits are left today and check them off',
+          prompt: 'Check my habits today and tell me which ones are left.',
+          icon: CheckSquare,
+          iconTone: 'bg-level/12 text-level',
+        },
+        {
+          title: 'Build a Routine Board',
+          preview: 'Create a morning, evening, or Sunday meal prep checklist',
+          prompt: 'Help me build a practical 5-step morning or Sunday meal prep routine checklist.',
+          icon: CalendarDays,
+          iconTone: 'bg-primary/12 text-primary',
+        },
+        {
+          title: 'Prep From This Week’s Meals',
+          preview: 'Turn our weekly meal plan into a Sunday prep checklist',
+          prompt: 'Look at our meal plan for this week and create a prep checklist for it.',
+          icon: UtensilsCrossed,
+          iconTone: 'bg-xp/12 text-xp',
+        },
+        {
+          title: 'Family Chore Board',
+          preview: 'Make a cheerful daily checklist the household can share',
+          prompt: 'Create a fun shared household checklist for evening reset.',
+          icon: Sprout,
+          iconTone: 'bg-success/12 text-success',
+        },
+      ],
+    },
   ]
 
   type LoggedItem = NonNullable<AgentMessageDTO['loggedItems']>[number] & {
@@ -284,6 +363,36 @@
   let liveMood = $state<NomkinMood>('dance')
   let liveSpeech = $state('Listening carefully…')
   let liveStreamedText = $state('')
+  let activeStreamAbort: AbortController | null = null
+  let pendingStreamBuffer = ''
+  let streamFlushTimer: ReturnType<typeof setTimeout> | null = null
+
+  function flushStreamBuffer() {
+    if (streamFlushTimer) {
+      clearTimeout(streamFlushTimer)
+      streamFlushTimer = null
+    }
+    if (pendingStreamBuffer !== liveStreamedText) {
+      liveStreamedText = pendingStreamBuffer
+    }
+  }
+
+  function scheduleStreamFlush() {
+    if (streamFlushTimer) return
+    streamFlushTimer = setTimeout(() => {
+      streamFlushTimer = null
+      liveStreamedText = pendingStreamBuffer
+    }, 55)
+  }
+
+  onDestroy(() => {
+    activeStreamAbort?.abort()
+    activeStreamAbort = null
+    if (streamFlushTimer) {
+      clearTimeout(streamFlushTimer)
+      streamFlushTimer = null
+    }
+  })
   let openTraceByMsgId = $state<Record<string, boolean>>({})
   let photoInputEl = $state<HTMLInputElement | null>(null)
   let loadingThread = $state(false)
@@ -357,15 +466,52 @@
     return 'Private to you · Ask anything or drop a photo'
   })
 
-  // 3-Buddy Party Lineup: selected buddy stands center stage, other two flank left & right
+  // 3-Buddy Party Lineup: selected buddy stands center stage flanked cleanly by 2 crewmates
   const partyLineup = $derived.by(() => {
-    const pip = ASSISTANTS[0]!
-    const miso = ASSISTANTS[1]!
-    const dash = ASSISTANTS[2]!
-    if (selectedAgentId === 'meal-planner') return [pip, miso, dash] as const
-    if (selectedAgentId === 'store-scout') return [miso, dash, pip] as const
-    return [miso, pip, dash] as const
+    const selected = assistantFor(selectedAgentId)
+    const others = ASSISTANTS.filter((a) => a.id !== selected.id)
+    return [others[0] ?? ASSISTANTS[1]!, selected, others[1] ?? ASSISTANTS[2]!] as const
   })
+
+  // Household AI Memories Popover
+  let memoriesOpen = $state(false)
+  let chatMemories = $state<Array<{ id: string; category: string; fact: string }>>([])
+  let chatMemoryDraft = $state('')
+
+  async function loadChatMemories() {
+    const mid = appState.activeMemberId
+    const qs = mid ? `?memberId=${encodeURIComponent(mid)}` : ''
+    try {
+      const res = await fetch(`/api/memories${qs}`)
+      if (res.ok) {
+        const d = await res.json()
+        chatMemories = d.memories ?? []
+      }
+    } catch {
+      // non-fatal
+    }
+  }
+
+  async function addChatMemory(e: Event) {
+    e.preventDefault()
+    if (!chatMemoryDraft.trim()) return
+    const res = await fetch('/api/memories', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ memberId: appState.activeMemberId ?? null, category: 'preference', fact: chatMemoryDraft.trim() }),
+    })
+    if (res.ok) {
+      chatMemoryDraft = ''
+      await loadChatMemories()
+    }
+  }
+
+  async function deleteChatMemory(id: string) {
+    const res = await fetch(`/api/memories/${encodeURIComponent(id)}`, { method: 'DELETE' })
+    if (res.ok) {
+      chatMemories = chatMemories.filter((m) => m.id !== id)
+    }
+  }
 
   const showVisionNotice = $derived(
     providersLoaded &&
@@ -686,7 +832,12 @@
   }
 
   onMount(() => {
+    const agentParam = page.url.searchParams.get('agent')
+    if (agentParam) {
+      selectedAgentId = assistantFor(agentParam).id
+    }
     void loadBootstrap()
+    void loadChatMemories()
     const resetDrag = () => {
       dragDepth = 0
     }
@@ -1050,7 +1201,11 @@
     queuedPhotosForVisionSwitch = []
     visionNoticeOpen = false
     sending = true
+    pendingStreamBuffer = ''
     liveStreamedText = ''
+    activeStreamAbort?.abort()
+    const streamCtrl = new AbortController()
+    activeStreamAbort = streamCtrl
 
     const baseStaff = staffForAgentId(selectedAgentId)
     if (attachedNow.length > 0) {
@@ -1110,6 +1265,7 @@
         },
         credentials: 'include',
         body: JSON.stringify(payload),
+        signal: streamCtrl.signal,
       })
 
       if (!res.ok || !res.body) {
@@ -1185,15 +1341,18 @@
           const delta = typeof data.delta === 'string' ? data.delta : typeof data.text === 'string' ? data.text : ''
           if (delta) {
             const pinned = isNearBottom()
-            liveStreamedText += delta
+            pendingStreamBuffer += delta
+            scheduleStreamFlush()
             liveActor = baseStaff
             liveMood = 'dance'
             liveSpeech = 'Writing back…'
             if (pinned) void scrollToBottom(false)
           }
         } else if (eventType === 'done') {
+          flushStreamBuffer()
           finalTurn = data
         } else if (eventType === 'error') {
+          flushStreamBuffer()
           streamError = typeof data.message === 'string' ? data.message : 'Chat stream failed'
         }
       }
@@ -1667,7 +1826,7 @@
                 : 'text-muted hover:bg-hover hover:text-fg font-medium'
             }`}
           >
-            <img src={st.sprite} alt="" class="h-5 w-5 shrink-0 pixel-art" />
+            <NomkinPixelSprite staff={a.staffId} mood={active ? 'dance' : 'idle'} size="xs" />
             <span>{a.name}</span>
           </button>
         {/each}
@@ -1684,6 +1843,22 @@
             onchange={(next) => (sessionOverrides = next)}
           />
         </div>
+        <button
+          type="button"
+          onclick={() => {
+            memoriesOpen = !memoriesOpen
+            if (memoriesOpen) void loadChatMemories()
+          }}
+          title="View & manage remembered preferences"
+          class={`inline-flex h-8 shrink-0 items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition cursor-pointer ${
+            memoriesOpen
+              ? 'border-primary bg-sidebar-accent text-sidebar-accent-fg'
+              : 'border-border text-muted hover:bg-hover hover:text-fg'
+          }`}
+        >
+          <Brain class="h-3.5 w-3.5" />
+          <span class="hidden md:inline">Memories ({chatMemories.length})</span>
+        </button>
         <Button
           size="sm"
           variant={appState.voiceReady ? 'primary' : 'outline'}
@@ -1723,6 +1898,50 @@
         onchange={(next) => (sessionOverrides = next)}
       />
     </div>
+
+    {#if memoriesOpen}
+      <div class="shrink-0 border-b border-border bg-surface-raised px-3.5 py-2.5 space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <p class="text-[11px] font-bold text-fg flex items-center gap-1.5">
+            <Brain class="h-3.5 w-3.5 text-primary" /> Crew AI Memories (automatically shared across chats)
+          </p>
+          <button
+            type="button"
+            onclick={() => (memoriesOpen = false)}
+            aria-label="Close memories"
+            class="text-muted hover:text-fg cursor-pointer"
+          >
+            <X class="h-3.5 w-3.5" />
+          </button>
+        </div>
+        <form onsubmit={addChatMemory} class="flex gap-1.5">
+          <input
+            type="text"
+            bind:value={chatMemoryDraft}
+            placeholder="Teach crew a preference (e.g. No dairy in smoothies, Prefer dumbbell workouts)"
+            class="h-8 flex-1 rounded-lg border border-input bg-surface px-2.5 text-xs text-fg"
+          />
+          <Button type="submit" size="sm" variant="primary"><Plus class="h-3.5 w-3.5" /> Save</Button>
+        </form>
+        {#if chatMemories.length > 0}
+          <div class="flex flex-wrap gap-1.5">
+            {#each chatMemories as m (m.id)}
+              <span class="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2.5 py-0.5 text-[11px] text-fg">
+                <span>{m.fact}</span>
+                <button
+                  type="button"
+                  onclick={() => void deleteChatMemory(m.id)}
+                  aria-label="Delete memory"
+                  class="text-muted hover:text-danger cursor-pointer"
+                >
+                  <X class="h-3 w-3" />
+                </button>
+              </span>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    {/if}
 
     <!-- Scrollable Message Stream (min-h-0 flex-1 keeps bottom composer always in viewport) -->
     <div bind:this={streamEl} class="min-h-0 flex-1 overflow-y-auto">
@@ -2005,14 +2224,18 @@
                             </div>
 
                             <div class="flex items-center justify-between gap-2 pt-1.5 border-t border-border/50">
-                              <a
-                                href={card.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                class="inline-flex items-center gap-1 text-[11px] text-muted hover:text-fg"
-                              >
-                                Source <ExternalLink class="h-3 w-3" />
-                              </a>
+                              {#if sanitizeHref(card.url)}
+                                <a
+                                  href={sanitizeHref(card.url)}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  class="inline-flex items-center gap-1 text-[11px] text-muted hover:text-fg"
+                                >
+                                  Source <ExternalLink class="h-3 w-3" />
+                                </a>
+                              {:else}
+                                <span class="text-[11px] text-muted">Source</span>
+                              {/if}
                               {#if savedId}
                                 <a
                                   href={`/meals/recipes/${encodeURIComponent(savedId)}`}

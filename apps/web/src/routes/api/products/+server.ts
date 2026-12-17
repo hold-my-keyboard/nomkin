@@ -8,7 +8,7 @@ import {
   normalizeCanonicalIngredientKey,
   proteinPer100Kcal,
 } from '@meal-plan/domain'
-import { and, desc, eq, isNull, or, type SQL } from 'drizzle-orm'
+import { and, desc, eq, isNull, or, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireUser } from '$lib/server/auth'
 import { getDb, syncProductsToMeili } from '$lib/server/db'
@@ -164,10 +164,17 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     const canonicalKey =
       body.canonicalKey?.trim().toLowerCase() || normalizeCanonicalIngredientKey(body.name) || null
 
+    const targetHouseholdId =
+      locals.user?.isAdmin && !isUuid(locals.householdId)
+        ? null
+        : isUuid(locals.householdId)
+          ? locals.householdId
+          : null
+
     const values: typeof products.$inferInsert = {
       externalId: body.externalId ?? null,
       source: body.source,
-      householdId: locals.householdId ?? null,
+      householdId: targetHouseholdId,
       productKind: body.productKind,
       status: 'active',
       canonicalKey,
@@ -202,18 +209,37 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 
     let saved: typeof products.$inferSelect
     if (body.externalId) {
-      const [upserted] = await db
-        .insert(products)
-        .values(values)
-        .onConflictDoUpdate({
-          target: products.externalId,
-          set: {
-            ...values,
-            updatedAt: new Date(),
-          },
-        })
-        .returning()
-      saved = upserted!
+      if (targetHouseholdId) {
+        const [upserted] = await db
+          .insert(products)
+          .values(values)
+          .onConflictDoUpdate({
+            target: [products.householdId, products.externalId],
+            targetWhere: sql`household_id IS NOT NULL AND external_id IS NOT NULL`,
+            set: {
+              ...values,
+              householdId: targetHouseholdId,
+              updatedAt: new Date(),
+            },
+          })
+          .returning()
+        saved = upserted!
+      } else {
+        const [upserted] = await db
+          .insert(products)
+          .values(values)
+          .onConflictDoUpdate({
+            target: products.externalId,
+            targetWhere: sql`household_id IS NULL AND external_id IS NOT NULL`,
+            set: {
+              ...values,
+              householdId: null,
+              updatedAt: new Date(),
+            },
+          })
+          .returning()
+        saved = upserted!
+      }
     } else {
       const [inserted] = await db.insert(products).values(values).returning()
       saved = inserted!

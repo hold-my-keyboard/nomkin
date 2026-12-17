@@ -11,11 +11,21 @@ import {
   type WalmartPayloadItem,
 } from './shared'
 
+const CART_RESUME_ALARM = 'nomkin-walmart-cart-resume'
 let processingLoopActive = false
 let cancelRequested = false
+let ensureTabPromise: Promise<chrome.tabs.Tab> | null = null
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function scheduleCartResumeAlarm(delayMs = 1500): void {
+  try {
+    chrome.alarms.create(CART_RESUME_ALARM, { when: Date.now() + delayMs })
+  } catch {
+    // ignore if alarms API unavailable in test harness
+  }
 }
 
 async function readJobState(): Promise<CartLoadJobState | null> {
@@ -29,32 +39,38 @@ async function saveJobState(state: CartLoadJobState): Promise<void> {
 }
 
 async function ensureWalmartTab(preferredTabId?: number | null): Promise<chrome.tabs.Tab> {
-  if (typeof preferredTabId === 'number') {
-    try {
-      const existing = await chrome.tabs.get(preferredTabId)
-      if (existing.id != null) {
-        await chrome.tabs.update(existing.id, { active: true })
-        if (existing.windowId != null) {
-          await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {})
+  if (ensureTabPromise) return ensureTabPromise
+  ensureTabPromise = (async () => {
+    if (typeof preferredTabId === 'number') {
+      try {
+        const existing = await chrome.tabs.get(preferredTabId)
+        if (existing.id != null) {
+          await chrome.tabs.update(existing.id, { active: true })
+          if (existing.windowId != null) {
+            await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {})
+          }
+          return existing
         }
-        return existing
+      } catch {
+        // Tab was closed; fall through
       }
-    } catch {
-      // Tab was closed; fall through
     }
-  }
 
-  const walmartTabs = await chrome.tabs.query({ url: 'https://www.walmart.com/*' })
-  const reusable = walmartTabs.find((t) => t.id != null)
-  if (reusable && reusable.id != null) {
-    await chrome.tabs.update(reusable.id, { active: true })
-    if (reusable.windowId != null) {
-      await chrome.windows.update(reusable.windowId, { focused: true }).catch(() => {})
+    const walmartTabs = await chrome.tabs.query({ url: 'https://www.walmart.com/*' })
+    const reusable = walmartTabs.find((t) => t.id != null)
+    if (reusable && reusable.id != null) {
+      await chrome.tabs.update(reusable.id, { active: true })
+      if (reusable.windowId != null) {
+        await chrome.windows.update(reusable.windowId, { focused: true }).catch(() => {})
+      }
+      return reusable
     }
-    return reusable
-  }
 
-  return await chrome.tabs.create({ url: 'https://www.walmart.com/', active: true })
+    return await chrome.tabs.create({ url: 'https://www.walmart.com/', active: true })
+  })().finally(() => {
+    ensureTabPromise = null
+  })
+  return ensureTabPromise
 }
 
 function waitForTabComplete(tabId: number, timeoutMs = 25000): Promise<void> {
@@ -209,11 +225,13 @@ async function runJobLoop(): Promise<void> {
       state.currentIndex = idx + 1
       await saveJobState(state)
 
-      // Gentle human-paced delay between items inside user session
+      // Schedule MV3 alarm backup so sleeping service workers resume deterministically
+      scheduleCartResumeAlarm(1500)
       await sleep(800)
     }
   } finally {
     processingLoopActive = false
+    await chrome.alarms.clear(CART_RESUME_ALARM).catch(() => {})
   }
 }
 
@@ -300,6 +318,12 @@ async function handleMessage(msg: BackgroundMessage): Promise<unknown> {
     }
   }
 }
+
+chrome.alarms?.onAlarm?.addListener((alarm) => {
+  if (alarm.name === CART_RESUME_ALARM) {
+    void runJobLoop()
+  }
+})
 
 chrome.runtime.onMessage.addListener((rawMsg, _sender, sendResponse) => {
   const msg = rawMsg as BackgroundMessage | undefined

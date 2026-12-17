@@ -19,7 +19,7 @@
     groupLogsByQuarterHour,
     type TimelineLogLike,
   } from '$lib/client/time-slots'
-  import ProductThumb from '../../../routes/m/_components/ProductThumb.svelte'
+  import ProductThumb from '$lib/components/ProductThumb.svelte'
 
   export type TimelineEntry = TimelineLogLike & {
     title: string
@@ -43,6 +43,20 @@
     isPediatric?: boolean
     compact?: boolean
     selectedLogId?: string | null
+    workouts?: readonly {
+      id: string
+      title: string
+      category: string
+      durationMinutes: number
+      caloriesBurnedEst?: number | null
+    }[]
+    habits?: readonly {
+      id: string
+      title: string
+      category: string
+      completedToday: boolean
+      xpValue?: number
+    }[]
     onAddAtTime: (timeHHMM: string) => void
     onSelectLog: (log: TimelineEntry) => void
   }
@@ -53,9 +67,13 @@
     isPediatric = false,
     compact = false,
     selectedLogId = null,
+    workouts = [],
+    habits = [],
     onAddAtTime,
     onSelectLog,
   }: Props = $props()
+
+  let timelineFilter = $state<'all' | 'meals' | 'workouts' | 'habits'>('all')
 
   let scrollEl = $state<HTMLDivElement | null>(null)
   let lastAutoScrolledDate = ''
@@ -133,6 +151,73 @@
 </script>
 
 <div data-crew-target="timeline" class="relative overflow-hidden rounded-2xl border border-border bg-surface nk-card">
+  <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 bg-surface-raised/60 px-3.5 py-2">
+    <div class="flex flex-wrap items-center gap-1.5">
+      {#each [
+        { id: 'all', label: 'All Activity' },
+        { id: 'meals', label: `Meals (${logs.length})` },
+        { id: 'workouts', label: `Workouts (${workouts.length})` },
+        { id: 'habits', label: `Habits & Tasks (${habits.filter((h) => h.completedToday).length}/${habits.length})` },
+      ] as tab (tab.id)}
+        <button
+          type="button"
+          onclick={() => (timelineFilter = tab.id as typeof timelineFilter)}
+          class={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+            timelineFilter === tab.id
+              ? 'bg-primary text-primary-fg shadow-2xs'
+              : 'bg-surface text-muted hover:text-fg hover:bg-hover border border-border'
+          }`}
+        >
+          {tab.label}
+        </button>
+      {/each}
+    </div>
+  </div>
+
+  {#if (timelineFilter === 'all' || timelineFilter === 'workouts') && workouts.length > 0}
+    <div class="border-b border-border/70 bg-streak/5 px-3.5 py-2 space-y-1.5">
+      <div class="flex items-center justify-between">
+        <span class="text-[10px] font-bold uppercase tracking-wider text-streak">Movement Today (Bolt)</span>
+        <a href="/move" class="text-[10px] font-semibold text-primary hover:underline">Open Move →</a>
+      </div>
+      <div class="flex flex-wrap gap-1.5">
+        {#each workouts as w (w.id)}
+          <span class="inline-flex items-center gap-1.5 rounded-xl border border-streak/30 bg-surface px-2.5 py-1 text-xs font-semibold text-fg">
+            <span>{w.title}</span>
+            <span class="text-[10px] text-muted tabular-nums">· {w.durationMinutes}m</span>
+            {#if !isPediatric && w.caloriesBurnedEst}
+              <span class="text-[10px] text-streak tabular-nums">~{w.caloriesBurnedEst} kcal</span>
+            {/if}
+          </span>
+        {/each}
+      </div>
+    </div>
+  {/if}
+
+  {#if (timelineFilter === 'all' || timelineFilter === 'habits') && habits.length > 0}
+    <div class="border-b border-border/70 bg-level/5 px-3.5 py-2 space-y-1.5">
+      <div class="flex items-center justify-between">
+        <span class="text-[10px] font-bold uppercase tracking-wider text-level">Habits & Quests (Tally)</span>
+        <a href="/quests" class="text-[10px] font-semibold text-primary hover:underline">Open Quests →</a>
+      </div>
+      <div class="flex flex-wrap gap-1.5">
+        {#each habits as h (h.id)}
+          <span
+            class={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-xs font-medium ${
+              h.completedToday
+                ? 'border-success/40 bg-success/10 text-success'
+                : 'border-border bg-surface text-muted'
+            }`}
+          >
+            <span>{h.completedToday ? '✓' : '○'}</span>
+            <span>{h.title}</span>
+          </span>
+        {/each}
+      </div>
+    </div>
+  {/if}
+
+  {#if timelineFilter === 'all' || timelineFilter === 'meals'}
   <!-- Subtle Top Strip: Scrollable 15-min Scale + Jump to Now -->
   <div class="flex items-center justify-between gap-2 border-b border-border bg-surface-raised/85 px-3 py-1.5 text-[11px]">
     <span class="font-mono text-muted">15-min timeline · tap any slot to add</span>
@@ -326,4 +411,5 @@
       {/each}
     </div>
   </div>
+  {/if}
 </div>

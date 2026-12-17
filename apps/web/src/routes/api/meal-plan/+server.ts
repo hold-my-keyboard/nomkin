@@ -1,5 +1,5 @@
 import type { RequestHandler } from './$types'
-import { mealPlanEntries, mealPlanItems, recipes } from '@meal-plan/db'
+import { households, mealPlanEntries, mealPlanItems, recipes } from '@meal-plan/db'
 import { classifyGroceryAisle, normalizeCanonicalIngredientKey } from '@meal-plan/domain'
 import { and, asc, eq, gte, inArray, lte } from 'drizzle-orm'
 import { z } from 'zod'
@@ -42,7 +42,18 @@ const CreateMealPlanEntrySchema = z.object({
 export const GET: RequestHandler = async ({ locals, url }) => {
   try {
     const { householdId } = await requireHousehold(locals)
-    const weekStart = url.searchParams.get('weekStart')?.trim() || getCurrentMondayIso()
+    const db = getDb()
+    const explicitWeekStart = url.searchParams.get('weekStart')?.trim()
+    let tz: string | null = null
+    if (!explicitWeekStart) {
+      const [hh] = await db
+        .select({ timezone: households.timezone })
+        .from(households)
+        .where(eq(households.id, householdId))
+        .limit(1)
+      tz = hh?.timezone ?? null
+    }
+    const weekStart = explicitWeekStart || getCurrentMondayIso(new Date(), tz)
     if (!ISO_DATE_RE.test(weekStart)) {
       throw new ApiError(400, 'weekStart must be formatted as YYYY-MM-DD')
     }
@@ -52,7 +63,6 @@ export const GET: RequestHandler = async ({ locals, url }) => {
     }
     const weekEnd = endDateParam || addDaysIso(weekStart, 6)
 
-    const db = getDb()
     const entries = await db
       .select()
       .from(mealPlanEntries)

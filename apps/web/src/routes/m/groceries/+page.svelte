@@ -187,28 +187,109 @@
     return buildStoreSearchDeepLink(storeInfo.chainSlug, item.name, item.storeSku)
   }
 
+  const GROCERY_CACHE_KEY = 'nomkin:m-groceries-cache:v1'
+  const GROCERY_PENDING_KEY = 'nomkin:m-groceries-pending:v1'
+
+  interface PendingCheckOp {
+    listId: string
+    itemId: string
+    checked: boolean
+  }
+
+  function readCachedGroceries(): { lists: MobileShoppingList[]; stores: MobileStore[] } | null {
+    if (typeof window === 'undefined') return null
+    try {
+      const raw = window.localStorage.getItem(GROCERY_CACHE_KEY)
+      return raw ? (JSON.parse(raw) as { lists: MobileShoppingList[]; stores: MobileStore[] }) : null
+    } catch {
+      return null
+    }
+  }
+
+  function writeCachedGroceries(nextLists: MobileShoppingList[], nextStores: MobileStore[]) {
+    if (typeof window === 'undefined') return
+    try {
+      window.localStorage.setItem(GROCERY_CACHE_KEY, JSON.stringify({ lists: nextLists, stores: nextStores }))
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  function readPendingOps(): PendingCheckOp[] {
+    if (typeof window === 'undefined') return []
+    try {
+      const raw = window.localStorage.getItem(GROCERY_PENDING_KEY)
+      return raw ? (JSON.parse(raw) as PendingCheckOp[]) : []
+    } catch {
+      return []
+    }
+  }
+
+  function writePendingOps(ops: PendingCheckOp[]) {
+    if (typeof window === 'undefined') return
+    try {
+      window.localStorage.setItem(GROCERY_PENDING_KEY, JSON.stringify(ops))
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  async function flushPendingChecks() {
+    if (!shell.online) return
+    const pending = readPendingOps()
+    if (pending.length === 0) return
+    const remaining: PendingCheckOp[] = []
+    for (const op of pending) {
+      const res = await updateShoppingListItem(op.listId, op.itemId, { checked: op.checked })
+      if (!res.item) remaining.push(op)
+    }
+    writePendingOps(remaining)
+  }
+
   async function loadAll(preferredListId?: string) {
     loading = true
     errorMsg = null
+    const cached = readCachedGroceries()
+    if (cached && lists.length === 0) {
+      lists = cached.lists
+      stores = cached.stores
+    }
+    if (!shell.online) {
+      loading = false
+      if (lists.length > 0 && !activeListId) {
+        activeListId = lists[0]!.id
+      }
+      return
+    }
+    await flushPendingChecks()
     const [storesRes, listsRes] = await Promise.all([fetchStores(), fetchShoppingLists()])
     loading = false
-    stores = storesRes.stores
-    lists = listsRes.lists
+    if (listsRes.lists.length > 0 || storesRes.stores.length > 0) {
+      stores = storesRes.stores
+      lists = listsRes.lists
+      writeCachedGroceries(listsRes.lists, storesRes.stores)
+    }
     const targetId =
       preferredListId ||
-      (urlListParam && listsRes.lists.some((l) => l.id === urlListParam) ? urlListParam : '') ||
-      (activeListId && listsRes.lists.some((l) => l.id === activeListId) ? activeListId : '') ||
-      listsRes.lists.find((l) => l.status === 'active')?.id ||
-      listsRes.lists[0]?.id ||
+      (urlListParam && lists.some((l) => l.id === urlListParam) ? urlListParam : '') ||
+      (activeListId && lists.some((l) => l.id === activeListId) ? activeListId : '') ||
+      lists.find((l) => l.status === 'active')?.id ||
+      lists[0]?.id ||
       ''
     if (targetId) activeListId = targetId
-    if (listsRes.error && listsRes.lists.length === 0) {
+    if (listsRes.error && lists.length === 0) {
       errorMsg = listsRes.error
     }
   }
 
   onMount(() => {
     void loadAll()
+  })
+
+  $effect(() => {
+    if (shell.online && readPendingOps().length > 0) {
+      void flushPendingChecks().then(() => loadAll())
+    }
   })
 
   $effect(() => {
@@ -231,17 +312,23 @@
             items: l.items.map((i) => (i.id === item.id ? { ...i, checked: nextChecked } : i)),
           },
     )
+    writeCachedGroceries(lists, stores)
+    if (!shell.online) {
+      const nextOps = [
+        ...readPendingOps().filter((op) => !(op.listId === activeList.id && op.itemId === item.id)),
+        { listId: activeList.id, itemId: item.id, checked: nextChecked },
+      ]
+      writePendingOps(nextOps)
+      return
+    }
     const res = await updateShoppingListItem(activeList.id, item.id, { checked: nextChecked })
     if (!res.item) {
-      lists = lists.map((l) =>
-        l.id !== activeList.id
-          ? l
-          : {
-              ...l,
-              items: l.items.map((i) => (i.id === item.id ? { ...i, checked: !nextChecked } : i)),
-            },
-      )
-      errorMsg = res.error ?? 'Failed to update item'
+      const nextOps = [
+        ...readPendingOps().filter((op) => !(op.listId === activeList.id && op.itemId === item.id)),
+        { listId: activeList.id, itemId: item.id, checked: nextChecked },
+      ]
+      writePendingOps(nextOps)
+      errorMsg = 'Offline — queued toggle for sync'
     }
   }
 

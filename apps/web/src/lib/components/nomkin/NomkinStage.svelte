@@ -6,15 +6,12 @@
     Ban,
     CheckCircle2,
     ListChecks,
-    MessageCircle,
-    Moon,
     RotateCcw,
-    Sparkles,
     X,
   } from '@lucide/svelte'
   import type { AiJobDTO } from '$lib/client/jobs-api'
+  import { playSfx } from '$lib/client/nomkin-sfx'
   import {
-    NOMKIN_STAFF,
     friendlyJobError,
     humanizeJobTitle,
     routeIdleTips,
@@ -22,6 +19,8 @@
     type NomkinMood,
     type NomkinStaffMember,
   } from '$lib/client/nomkin-staff'
+  import NomkinHearthDock from './NomkinHearthDock.svelte'
+  import NomkinPixelSprite from './NomkinPixelSprite.svelte'
 
   interface Props {
     activeJobs: readonly AiJobDTO[]
@@ -47,8 +46,8 @@
 
   const SNOOZE_KEY = 'nomkin:crew-idle-snoozed:v1'
   const SPRITE_SIZE = 56
+  const CELEBRATE_DURATION_MS = 2500
 
-  /** Portal directly to document.body so sticky headers with backdrop-blur can NEVER trap or clip us! */
   function portalToBody(node: HTMLElement) {
     if (typeof document !== 'undefined') {
       document.body.appendChild(node)
@@ -63,10 +62,7 @@
   let vw = $state(typeof window !== 'undefined' ? window.innerWidth : 1280)
   let vh = $state(typeof window !== 'undefined' ? window.innerHeight : 800)
   let now = $state(Date.now())
-  let quipTick = $state(0)
   let idleSnoozed = $state(false)
-  let idleBubbleOpen = $state(false)
-  let idleTipIndex = $state(0)
   let dismissedActiveSig = $state('')
   let dismissedFailedIds = $state<Set<string>>(new Set())
 
@@ -112,61 +108,76 @@
     }
   }
 
-  function defaultHomePoint(slotIdx = 0): { x: number; y: number } {
+  function dockOriginPoint(slotIdx = 0): { x: number; y: number } {
     const b = safeBounds()
-    const offset = slotIdx * 84
-    return clampPoint(b.maxX - 18 - offset, b.maxY - 6)
+    return clampPoint(b.maxX - 18 - slotIdx * 84, b.maxY - 6)
   }
 
-  /** Finds a visible DOM anchor for a job (exact food pill, timeline, or main content margin). */
-  function findTargetPointForJob(job: AiJobDTO, slotIdx: number, patrolStep: number): { x: number; y: number } {
-    const b = safeBounds()
-    if (typeof document !== 'undefined') {
-      // 1. Exact food log pill on the timeline or dashboard rollup!
-      if (job.entityId) {
-        const escapedId =
-          typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-            ? CSS.escape(job.entityId)
-            : job.entityId.replace(/["\\]/g, '\\$&')
-        const exactEl = document.querySelector<HTMLElement>(`[data-log-id="${escapedId}"]`)
-        if (exactEl) {
-          const rect = exactEl.getBoundingClientRect()
-          const visible = rect.width > 0 && rect.height > 0 && rect.bottom > b.minY && rect.top < b.maxY
-          if (visible) {
-            const paceShift = patrolStep % 2 === 0 ? 12 : -18
-            const preferRight = rect.right + SPRITE_SIZE + 28 < vw
-            const tx = preferRight ? rect.right + 10 + paceShift : rect.left - SPRITE_SIZE - 10 + paceShift
-            const ty = rect.top + rect.height / 2 - SPRITE_SIZE / 2
-            return clampPoint(tx, ty)
-          }
-        }
-      }
+  function anchorNamesForJob(job: AiJobDTO): readonly string[] {
+    const kind = (job.jobType ?? '').toLowerCase()
+    if (kind === 'solidify_log' || kind === 'analyze_meal_photo') {
+      return ['timeline', 'macros']
+    }
+    if (kind === 'generate_meal_plan' || kind === 'plan_week' || kind === 'hunt_recipes' || kind === 'import_recipe') {
+      return ['recipes', 'timeline']
+    }
+    if (kind === 'scout_stores' || kind === 'scout_deals' || kind === 'discover_stores' || kind === 'match_recipe_stores') {
+      return ['stores', 'groceries', 'recipes']
+    }
+    if (kind === 'research_product') {
+      return ['catalog', 'groceries', 'timeline']
+    }
+    return ['timeline', 'macros']
+  }
 
-      // 2. Active page landmark (timeline / macros / main container edges)
-      const landmark =
-        document.querySelector<HTMLElement>('[data-crew-target="timeline"]') ??
-        document.querySelector<HTMLElement>('[data-crew-target="macros"]') ??
-        document.querySelector<HTMLElement>('main')
-      if (landmark) {
-        const rect = landmark.getBoundingClientRect()
-        if (rect.width > 120) {
-          const waypointsDesktop = [
-            { x: Math.min(b.maxX - 24, rect.right - 72), y: b.maxY - 12 },
-            { x: Math.min(b.maxX - 24, rect.right - 220), y: b.maxY - 10 },
-            { x: Math.min(b.maxX - 16, rect.right + 14), y: Math.min(b.maxY - 40, Math.max(b.minY + 120, vh * 0.56)) },
-            { x: Math.max(b.minX + 20, rect.left + 32), y: b.maxY - 12 },
-          ]
-          const waypointsMobile = [
-            { x: b.maxX - 10, y: b.maxY - 4 },
-            { x: Math.max(b.minX + 12, b.maxX - 120), y: b.maxY - 4 },
-          ]
-          const pts = b.isMobile ? waypointsMobile : waypointsDesktop
-          const chosen = pts[(patrolStep + slotIdx * 2) % pts.length]!
-          return clampPoint(chosen.x - slotIdx * 76, chosen.y)
-        }
+  /**
+   * Resolves a purposeful visible DOM anchor for an active/completed job.
+   * When no relevant card/timeline anchor exists on the current page (e.g. `/chat`),
+   * returns `{ anchored: false }` so the bot rests cleanly inside the Hearth Dock
+   * instead of floating randomly over UI controls.
+   */
+  function findAnchorPointForJob(
+    job: AiJobDTO,
+    slotIdx: number,
+  ): { anchored: true; x: number; y: number } | { anchored: false } {
+    if (typeof document === 'undefined') return { anchored: false }
+    const b = safeBounds()
+
+    const fitRectEdge = (rect: DOMRect): { anchored: true; x: number; y: number } | null => {
+      const visible = rect.width > 0 && rect.height > 0 && rect.bottom > b.minY + 12 && rect.top < b.maxY - 12
+      if (!visible) return null
+      const preferRight = rect.right + SPRITE_SIZE + 28 < vw
+      const tx = preferRight ? rect.right + 10 : Math.max(b.minX, rect.right - SPRITE_SIZE - 14 - slotIdx * 72)
+      const ty = Math.min(b.maxY, Math.max(b.minY, rect.top + 12))
+      const clamped = clampPoint(tx, ty)
+      return { anchored: true, x: clamped.x, y: clamped.y }
+    }
+
+    // 1. Exact logged food pill or entity anchor
+    if (job.entityId) {
+      const escapedId =
+        typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+          ? CSS.escape(job.entityId)
+          : job.entityId.replace(/["\\]/g, '\\$&')
+      const exactEl = document.querySelector<HTMLElement>(`[data-log-id="${escapedId}"]`)
+      if (exactEl) {
+        const hit = fitRectEdge(exactEl.getBoundingClientRect())
+        if (hit) return hit
       }
     }
-    return defaultHomePoint(slotIdx)
+
+    // 2. Semantic page landmark (`data-crew-anchor` or legacy `data-crew-target`)
+    for (const anchor of anchorNamesForJob(job)) {
+      const el =
+        document.querySelector<HTMLElement>(`[data-crew-anchor="${anchor}"]`) ??
+        document.querySelector<HTMLElement>(`[data-crew-target="${anchor}"]`)
+      if (el) {
+        const hit = fitRectEdge(el.getBoundingClientRect())
+        if (hit) return hit
+      }
+    }
+
+    return { anchored: false }
   }
 
   function moveActor(key: string, target: { x: number; y: number }, animateWalk = true) {
@@ -182,8 +193,7 @@
     if (prev.pinnedByUser) return
     const dx = clamped.x - prev.x
     const dy = clamped.y - prev.y
-    const dist = Math.hypot(dx, dy)
-    if (dist < 6) return
+    if (Math.hypot(dx, dy) < 6) return
 
     const nextFacing: 'left' | 'right' = dx < -4 ? 'left' : dx > 4 ? 'right' : prev.facing
     positions = {
@@ -207,49 +217,103 @@
           if (cur && cur.walking) {
             positions = { ...positions, [key]: { ...cur, walking: false } }
           }
-        }, 1150),
+        }, 950),
       )
     }
   }
 
-  // Visible failed alerts (newest un-dismissed failures)
+  const currentPath = $derived(page.url.pathname)
+  const isChatRoute = $derived(currentPath === '/chat' || currentPath.startsWith('/chat/'))
+  const currentTips = $derived(routeIdleTips(currentPath))
+
+  // Deduplicate active jobs by ID and collapse duplicate jobs per staff role into one sprite + badge!
+  const dedupedActiveJobs = $derived.by(() => {
+    const byId = new Map<string, AiJobDTO>()
+    for (const j of activeJobs) {
+      if (j?.id && !byId.has(j.id)) byId.set(j.id, j)
+    }
+    return [...byId.values()]
+  })
+
+  const collapsedActiveGroups = $derived.by(() => {
+    const byStaff = new Map<string, { primary: AiJobDTO; extraCount: number; staff: NomkinStaffMember }>()
+    for (const job of dedupedActiveJobs) {
+      const staff = staffForJobType(job.jobType)
+      const existing = byStaff.get(staff.id)
+      if (!existing) {
+        byStaff.set(staff.id, { primary: job, extraCount: 0, staff })
+      } else {
+        existing.extraCount += 1
+      }
+    }
+    return [...byStaff.values()]
+  })
+
+  const activeSig = $derived(dedupedActiveJobs.map((j) => j.id).sort().join(','))
+
+  // Split collapsed active jobs into:
+  // - anchoredActiveGroups (max 2 visible on-page beside their target anchor)
+  // - dockedActiveJobs (when hidden/dismissed OR when current page has no anchor for that job!)
+  const splitActive = $derived.by(() => {
+    const anchored: Array<{
+      primary: AiJobDTO
+      extraCount: number
+      staff: NomkinStaffMember
+      anchor: { x: number; y: number }
+    }> = []
+    const docked: AiJobDTO[] = []
+
+    const suppressed = idleSnoozed || (activeSig.length > 0 && dismissedActiveSig === activeSig)
+    // Read `currentPath`, `vw`, `vh` so anchor detection recalculates cleanly on route/resize
+    void currentPath
+    void vw
+    void vh
+
+    for (let i = 0; i < collapsedActiveGroups.length; i++) {
+      const g = collapsedActiveGroups[i]!
+      if (suppressed || anchored.length >= 2) {
+        docked.push(g.primary)
+        continue
+      }
+      const target = findAnchorPointForJob(g.primary, i)
+      if (target.anchored) {
+        anchored.push({ ...g, anchor: { x: target.x, y: target.y } })
+      } else {
+        docked.push(g.primary)
+      }
+    }
+    return { anchored, docked }
+  })
+
   const visibleFailedJobs = $derived(
     failedJobs.filter((j) => !dismissedFailedIds.has(j.id)).slice(0, 1),
   )
 
-  const activeSig = $derived(activeJobs.map((j) => j.id).sort().join(','))
-  const visibleActiveJobs = $derived(
-    activeSig.length > 0 && dismissedActiveSig === activeSig ? [] : activeJobs.slice(0, 2),
-  )
+  const celebrateAnchor = $derived.by(() => {
+    if (visibleFailedJobs.length > 0 || !celebrateJob || idleSnoozed) return null
+    void currentPath
+    const target = findAnchorPointForJob(celebrateJob, 0)
+    return target.anchored ? { job: celebrateJob, x: target.x, y: target.y } : null
+  })
 
-  const showCelebrate = $derived(
-    visibleFailedJobs.length === 0 && visibleActiveJobs.length === 0 && celebrateJob !== null,
-  )
-
-  const showIdlePip = $derived(
-    visibleFailedJobs.length === 0 && visibleActiveJobs.length === 0 && !showCelebrate,
-  )
-
-  // Trigger celebration when a watched job finishes cleanly
+  // Celebrate briefly (2.5s) then clear back into calm Hearth Dock resting state
   $effect(() => {
     if (recentCompletedJob && recentCompletedJob.id !== lastCelebratedId) {
       lastCelebratedId = recentCompletedJob.id
       celebrateJob = recentCompletedJob
+      playSfx('complete')
       if (celebrateTimer) clearTimeout(celebrateTimer)
       celebrateTimer = setTimeout(() => {
         celebrateJob = null
-      }, 5500)
+      }, CELEBRATE_DURATION_MS)
     }
   })
 
-  // Ensure actors spawn at smart targets immediately when jobs / failures appear.
-  // IMPORTANT: Read `positions`, viewport, and `quipTick` inside `untrack(...)` so mutating
-  // `positions` never feeds back into this effect as a self-dependency cycle.
+  // Move anchored actors only when anchored targets appear or change
   $effect(() => {
     const failed = visibleFailedJobs
-    const running = visibleActiveJobs
-    const celeb = showCelebrate ? celebrateJob : null
-    const idle = showIdlePip
+    const anchored = splitActive.anchored
+    const celeb = celebrateAnchor
 
     untrack(() => {
       let nextPositions: Record<string, ActorMotion> | null = null
@@ -257,52 +321,48 @@
         if (!nextPositions) nextPositions = { ...positions }
         return nextPositions
       }
-      const pendingMoves: Array<{ key: string; job: AiJobDTO; idx: number; step: number }> = []
+      const moves: Array<{ key: string; target: { x: number; y: number } }> = []
 
       for (let i = 0; i < failed.length; i++) {
         const j = failed[i]!
         const key = `fail:${j.id}`
+        const anchor = findAnchorPointForJob(j, i)
+        const target = anchor.anchored ? anchor : dockOriginPoint(i)
         if (!positions[key] && !nextPositions?.[key]) {
-          const start = defaultHomePoint(i)
-          ensure()[key] = { x: start.x, y: start.y, facing: 'left', walking: false, pinnedByUser: false }
-          pendingMoves.push({ key, job: j, idx: i, step: 0 })
+          const origin = dockOriginPoint(i)
+          ensure()[key] = { x: origin.x, y: origin.y, facing: 'left', walking: false, pinnedByUser: false }
+          moves.push({ key, target })
         }
       }
 
-      for (let i = 0; i < running.length; i++) {
-        const j = running[i]!
-        const key = `job:${j.id}`
+      for (let i = 0; i < anchored.length; i++) {
+        const item = anchored[i]!
+        const key = `job:${item.primary.id}`
         if (!positions[key] && !nextPositions?.[key]) {
-          const start = defaultHomePoint(i)
-          ensure()[key] = { x: start.x, y: start.y, facing: 'left', walking: false, pinnedByUser: false }
-          pendingMoves.push({ key, job: j, idx: i, step: quipTick })
+          const origin = dockOriginPoint(i)
+          ensure()[key] = { x: origin.x, y: origin.y, facing: 'left', walking: false, pinnedByUser: false }
         }
+        moves.push({ key, target: item.anchor })
       }
 
       if (celeb) {
-        const key = `done:${celeb.id}`
+        const key = `done:${celeb.job.id}`
         if (!positions[key] && !nextPositions?.[key]) {
-          const inherited = positions[`job:${celeb.id}`]
-          const pt = inherited ? { x: inherited.x, y: inherited.y } : findTargetPointForJob(celeb, 0, 0)
+          const inherited = positions[`job:${celeb.job.id}`]
+          const pt = inherited ? { x: inherited.x, y: inherited.y } : { x: celeb.x, y: celeb.y }
           ensure()[key] = { x: pt.x, y: pt.y, facing: 'left', walking: false, pinnedByUser: false }
         }
-      }
-
-      if (idle && !positions['idle:pip'] && !nextPositions?.['idle:pip']) {
-        const home = defaultHomePoint(0)
-        ensure()['idle:pip'] = { x: home.x, y: home.y, facing: 'left', walking: false, pinnedByUser: false }
       }
 
       if (nextPositions) {
         positions = nextPositions
       }
-      for (const m of pendingMoves) {
-        queueMicrotask(() => moveActor(m.key, findTargetPointForJob(m.job, m.idx, m.step), true))
+      for (const m of moves) {
+        queueMicrotask(() => moveActor(m.key, m.target, true))
       }
     })
   })
 
-  // Live clock + roaming patrol loop + idle Pip strolls
   onMount(() => {
     try {
       idleSnoozed = window.localStorage.getItem(SNOOZE_KEY) === '1'
@@ -313,7 +373,6 @@
     const onResize = () => {
       vw = window.innerWidth
       vh = window.innerHeight
-      // Re-clamp all sprites inside viewport on resize
       const next: Record<string, ActorMotion> = {}
       for (const [k, m] of Object.entries(positions)) {
         const c = clampPoint(m.x, m.y)
@@ -327,31 +386,9 @@
       now = Date.now()
     }, 1000)
 
-    const patrolTimer = setInterval(() => {
-      quipTick += 1
-      // Active jobs roam toward their target element or patrol the page!
-      visibleActiveJobs.forEach((job, idx) => {
-        const key = `job:${job.id}`
-        if (dragState?.key === key) return
-        moveActor(key, findTargetPointForJob(job, idx, quipTick), true)
-      })
-    }, 3600)
-
-    const idleStrollTimer = setInterval(() => {
-      if (!showIdlePip || idleSnoozed || idleBubbleOpen || dragState?.key === 'idle:pip') return
-      const cur = positions['idle:pip']
-      if (!cur || cur.pinnedByUser) return
-      const b = safeBounds()
-      const delta = (Math.random() > 0.5 ? 1 : -1) * (90 + Math.random() * 140)
-      const nextX = Math.max(b.minX + 16, Math.min(b.maxX - 12, cur.x + delta))
-      moveActor('idle:pip', { x: nextX, y: b.maxY - 6 }, true)
-    }, 10_500)
-
     return () => {
       window.removeEventListener('resize', onResize)
       clearInterval(tickTimer)
-      clearInterval(patrolTimer)
-      clearInterval(idleStrollTimer)
     }
   })
 
@@ -361,11 +398,10 @@
     walkStopTimers.clear()
   })
 
-  function setSnooze(next: boolean) {
-    idleSnoozed = next
-    idleBubbleOpen = false
+  function toggleSnooze() {
+    idleSnoozed = !idleSnoozed
     try {
-      window.localStorage.setItem(SNOOZE_KEY, next ? '1' : '0')
+      window.localStorage.setItem(SNOOZE_KEY, idleSnoozed ? '1' : '0')
     } catch {
       // ignore storage errors
     }
@@ -373,8 +409,12 @@
 
   function startDrag(key: string, e: PointerEvent) {
     if (e.button !== 0) return
-    const cur = positions[key] ?? { ...defaultHomePoint(0), facing: 'left' as const, walking: false, pinnedByUser: false }
-    ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+    const cur = positions[key] ?? { ...dockOriginPoint(0), facing: 'left' as const, walking: false, pinnedByUser: false }
+    try {
+      ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+    } catch {
+      // ignore pointer capture failure
+    }
     dragState = {
       key,
       pointerId: e.pointerId,
@@ -425,7 +465,7 @@
     if (step && !/^queued$/i.test(step) && !/^starting research$/i.test(step)) {
       return step
     }
-    return staff.quips[quipTick % staff.quips.length] ?? staff.quips[0]
+    return staff.quips[0] ?? 'Working cleanly on your task…'
   }
 
   function spriteAnimClass(mood: NomkinMood, isDragged: boolean): string {
@@ -443,6 +483,14 @@
         return 'nomkin-anim-celebrate'
       case 'oops':
         return 'nomkin-anim-oops'
+      case 'workout':
+        return 'nomkin-anim-workout'
+      case 'eating':
+        return 'nomkin-anim-eating'
+      case 'petted':
+        return 'nomkin-anim-petted'
+      case 'sleep':
+        return 'nomkin-anim-sleep'
       case 'idle':
         return 'nomkin-anim-idle'
       default:
@@ -460,29 +508,26 @@
     dismissedFailedIds = new Set([...dismissedFailedIds, job.id])
     onDismissJob?.(job)
   }
-
-  const currentTips = $derived(routeIdleTips(page.url.pathname))
 </script>
 
-<!-- Full-Viewport Portaled Companion Layer (NEVER clipped by headers or scroll containers!) -->
+<!-- Full-Viewport Portaled Companion Layer (NEVER wanders aimlessly or covers inputs) -->
 <div
   use:portalToBody
   aria-live="polite"
-  aria-label="Kitchen crew live activity"
+  aria-label="Nomkin crew live activity"
   class="pointer-events-none fixed inset-0 z-[45] overflow-hidden"
 >
-  <!-- 1. FAILED JOB ALERT (Unmissable, Plain-English Reason + Retry / Details / Dismiss) -->
-  {#each visibleFailedJobs as job, idx (`${job.id}-${idx}`)}
+  <!-- 1. FAILED JOB ALERT (Plain-English Reason + Retry / Details / Dismiss) -->
+  {#each visibleFailedJobs as job, idx (job.id)}
     {@const staff = staffForJobType(job.jobType)}
     {@const key = `fail:${job.id}`}
-    {@const motion = positions[key] ?? { ...defaultHomePoint(idx), facing: 'left', walking: false, pinnedByUser: false }}
+    {@const motion = positions[key] ?? { ...dockOriginPoint(idx), facing: 'left', walking: false, pinnedByUser: false }}
     {@const isDragged = dragState?.key === key && dragState.moved}
     {@const mood: NomkinMood = motion.walking ? 'walk' : 'oops'}
     <div
       class="pointer-events-auto fixed"
-      style={`left:${motion.x}px;top:${motion.y}px;${isDragged ? '' : 'transition:left 1.1s cubic-bezier(0.34,1.15,0.64,1),top 1.1s cubic-bezier(0.34,1.15,0.64,1);'}`}
+      style={`left:${motion.x}px;top:${motion.y}px;${isDragged ? '' : 'transition:left 0.9s cubic-bezier(0.34,1.15,0.64,1),top 0.9s cubic-bezier(0.34,1.15,0.64,1);'}`}
     >
-      <!-- Error Speech Bubble (auto-flips inside viewport!) -->
       <div
         class={`absolute w-[min(20rem,calc(100vw-2rem))] rounded-2xl border-2 border-danger/60 bg-surface/98 p-3 shadow-2xl backdrop-blur-md ${bubblePlacementClasses(motion)}`}
       >
@@ -504,12 +549,8 @@
           </button>
         </div>
 
-        <p class="mt-1 text-[11px] font-semibold text-fg truncate">
-          {humanizeJobTitle(job.title)}
-        </p>
-        <p class="mt-0.5 text-[11px] leading-snug text-danger break-words">
-          {friendlyJobError(job.errorText)}
-        </p>
+        <p class="mt-1 text-[11px] font-semibold text-fg truncate">{humanizeJobTitle(job.title)}</p>
+        <p class="mt-0.5 text-[11px] leading-snug text-danger break-words">{friendlyJobError(job.errorText)}</p>
 
         <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
           {#if onRetryJob}
@@ -543,7 +584,6 @@
         </div>
       </div>
 
-      <!-- Draggable Pixel Sprite -->
       <div
         role="button"
         tabindex="0"
@@ -551,44 +591,33 @@
         onpointerdown={(e) => startDrag(key, e)}
         onpointermove={(e) => onDragMove(key, e)}
         onpointerup={(e) => endDrag(key, e, onOpenQueue)}
+        onpointercancel={(e) => endDrag(key, e)}
         onkeydown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') onOpenQueue?.()
         }}
         class="relative flex flex-col items-center select-none touch-none cursor-grab active:cursor-grabbing"
       >
-        <span
-          aria-hidden="true"
-          class="pointer-events-none absolute -top-2 -right-0.5 inline-flex h-4.5 w-4.5 items-center justify-center rounded-full bg-danger text-[10px] font-black text-white shadow-sm animate-bounce"
-        >
-          !
-        </span>
-        <div class={motion.facing === 'left' ? '-scale-x-100' : ''}>
-          <img
-            src={staff.sprite}
-            alt={staff.name}
-            draggable="false"
-            class={`h-14 w-14 pixel-art drop-shadow-md ${spriteAnimClass(mood, isDragged)}`}
-          />
+        <div class={spriteAnimClass(mood, isDragged)}>
+          <NomkinPixelSprite staff={staff.id} {mood} facing={motion.facing} size="md" class="drop-shadow-md" />
         </div>
-        <span aria-hidden="true" class="mt-0.5 h-2 w-9 rounded-full bg-black/45 blur-[1px] opacity-35"></span>
       </div>
     </div>
   {/each}
 
-  <!-- 2. ACTIVE RUNNING / QUEUED JOBS (Roaming & Interacting with Page Elements!) -->
-  {#each visibleActiveJobs as job, idx (`${job.id}-${idx}`)}
-    {@const staff = staffForJobType(job.jobType)}
+  <!-- 2. ANCHORED ACTIVE JOBS (Perching beside exact food pills / timelines when visible!) -->
+  {#each splitActive.anchored as item (item.primary.id)}
+    {@const job = item.primary}
+    {@const staff = item.staff}
     {@const key = `job:${job.id}`}
-    {@const motion = positions[key] ?? { ...defaultHomePoint(idx), facing: 'left', walking: false, pinnedByUser: false }}
+    {@const motion = positions[key] ?? { ...item.anchor, facing: 'left', walking: false, pinnedByUser: false }}
     {@const isDragged = dragState?.key === key && dragState.moved}
     {@const sec = elapsedSec(job)}
     {@const isSlow = sec >= 45}
     {@const mood: NomkinMood = motion.walking ? 'walk' : job.status === 'queued' ? 'think' : staff.defaultMood}
     <div
       class="pointer-events-auto fixed"
-      style={`left:${motion.x}px;top:${motion.y}px;${isDragged ? '' : 'transition:left 1.15s cubic-bezier(0.34,1.15,0.64,1),top 1.15s cubic-bezier(0.34,1.15,0.64,1);'}`}
+      style={`left:${motion.x}px;top:${motion.y}px;${isDragged ? '' : 'transition:left 0.9s cubic-bezier(0.34,1.15,0.64,1),top 0.9s cubic-bezier(0.34,1.15,0.64,1);'}`}
     >
-      <!-- Live Commentary Bubble -->
       <div
         class={`absolute w-[min(18.5rem,calc(100vw-2rem))] rounded-2xl border bg-surface/96 p-2.5 shadow-xl backdrop-blur-md ${
           isSlow ? 'border-warning/60' : staff.bubbleAccent
@@ -597,6 +626,11 @@
         <div class="flex items-center justify-between gap-2">
           <div class="flex items-center gap-1.5 min-w-0">
             <span class="text-xs font-extrabold text-fg">{staff.name}</span>
+            {#if item.extraCount > 0}
+              <span class="rounded-full bg-primary/15 px-1.5 py-0.25 text-[9px] font-bold text-primary">
+                ×{item.extraCount + 1}
+              </span>
+            {/if}
             <span class="text-[10px] font-medium text-muted truncate">· {staff.role}</span>
           </div>
           <div class="flex items-center gap-1 shrink-0">
@@ -604,7 +638,7 @@
             <button
               type="button"
               onclick={() => (dismissedActiveSig = activeSig)}
-              aria-label="Hide live bubble"
+              aria-label="Minimize to Hearth Dock"
               class="inline-flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-hover hover:text-fg cursor-pointer"
             >
               <X class="h-3 w-3" />
@@ -615,15 +649,12 @@
         <p class="mt-0.5 text-xs font-medium leading-snug text-fg/95 break-words">
           {activeSpeechFor(job, staff)}
         </p>
-        <p class="mt-0.5 text-[10px] text-muted truncate">
-          {humanizeJobTitle(job.title)}
-        </p>
+        <p class="mt-0.5 text-[10px] text-muted truncate">{humanizeJobTitle(job.title)}</p>
 
-        <!-- Compact Live Progress Bar -->
         <div class="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-border/60">
           <div
             class={`h-full rounded-full bg-primary transition-[width] duration-700 ${job.status === 'queued' ? 'animate-pulse' : ''}`}
-            style={`width:${Math.max(job.status === 'queued' ? 8 : 14, job.progressPct)}%`}
+            style={`width:${Math.max(job.status === 'queued' ? 10 : 16, job.progressPct)}%`}
           ></div>
         </div>
 
@@ -632,7 +663,7 @@
             <span class="text-warning font-medium">
               {connectionStatus === 'reconnecting'
                 ? 'Reconnecting to worker…'
-                : 'Taking longer than usual — still working'}
+                : 'Still working — feel free to browse'}
             </span>
             <div class="flex items-center gap-1 shrink-0">
               {#if onCancelJob}
@@ -655,59 +686,37 @@
               {/if}
             </div>
           </div>
-        {:else if activeJobs.length > 2 && idx === 0 && onOpenQueue}
-          <button
-            type="button"
-            onclick={onOpenQueue}
-              class="mt-1.5 text-[10px] font-bold text-primary hover:underline cursor-pointer"
-            >
-              +{activeJobs.length - 2} more running · Open Activity
-            </button>
         {/if}
       </div>
 
-      <!-- Roaming Draggable Pixel Sprite -->
       <div
         role="button"
         tabindex="0"
-        title={`${staff.name} is working — click for Job Queue or drag to move`}
+        title={`${staff.name} is working — click for Queue or drag to reposition`}
         onpointerdown={(e) => startDrag(key, e)}
         onpointermove={(e) => onDragMove(key, e)}
         onpointerup={(e) => endDrag(key, e, onOpenQueue)}
+        onpointercancel={(e) => endDrag(key, e)}
         onkeydown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') onOpenQueue?.()
         }}
         class="relative flex flex-col items-center select-none touch-none cursor-grab active:cursor-grabbing"
       >
-        <span
-          aria-hidden="true"
-          class="pointer-events-none absolute -top-1.5 -right-1 flex gap-0.5 rounded-full bg-surface border border-border px-1.5 py-0.5 shadow-xs"
-        >
-          <span class="h-1 w-1 rounded-full bg-primary animate-bounce" style="animation-delay:0ms"></span>
-          <span class="h-1 w-1 rounded-full bg-gold animate-bounce" style="animation-delay:140ms"></span>
-          <span class="h-1 w-1 rounded-full bg-xp animate-bounce" style="animation-delay:280ms"></span>
-        </span>
-        <div class={motion.facing === 'left' ? '-scale-x-100' : ''}>
-          <img
-            src={staff.sprite}
-            alt={staff.name}
-            draggable="false"
-            class={`h-14 w-14 pixel-art drop-shadow-md ${spriteAnimClass(mood, isDragged)}`}
-          />
+        <div class={spriteAnimClass(mood, isDragged)}>
+          <NomkinPixelSprite staff={staff.id} {mood} facing={motion.facing} size="md" class="drop-shadow-md" />
         </div>
-        <span aria-hidden="true" class="mt-0.5 h-2 w-9 rounded-full bg-black/45 blur-[1px] nomkin-shadow"></span>
       </div>
     </div>
   {/each}
 
-  <!-- 3. CELEBRATION ON COMPLETION -->
-  {#if showCelebrate && celebrateJob}
-    {@const doneStaff = staffForJobType(celebrateJob.jobType)}
-    {@const key = `done:${celebrateJob.id}`}
-    {@const motion = positions[key] ?? { ...defaultHomePoint(0), facing: 'left', walking: false, pinnedByUser: false }}
+  <!-- 3. BRIEF 2.5s CELEBRATION AT ANCHOR ON COMPLETION -->
+  {#if celebrateAnchor}
+    {@const doneStaff = staffForJobType(celebrateAnchor.job.jobType)}
+    {@const key = `done:${celebrateAnchor.job.id}`}
+    {@const motion = positions[key] ?? { x: celebrateAnchor.x, y: celebrateAnchor.y, facing: 'left', walking: false, pinnedByUser: false }}
     <div
       class="pointer-events-auto fixed"
-      style={`left:${motion.x}px;top:${motion.y}px;transition:left 0.8s ease,top 0.8s ease;`}
+      style={`left:${motion.x}px;top:${motion.y}px;transition:left 0.6s ease,top 0.6s ease;`}
     >
       <div
         class={`absolute w-[min(18rem,calc(100vw-2rem))] rounded-2xl border-2 border-gold/60 bg-surface/96 p-2.5 shadow-xl backdrop-blur-md ${bubblePlacementClasses(motion)}`}
@@ -726,9 +735,8 @@
           </button>
         </div>
         <p class="mt-0.5 text-xs font-medium text-fg/95 leading-snug break-words">
-          {celebrateJob.currentStep?.trim() || celebrateJob.summary?.trim() || 'All verified!'}
+          {celebrateAnchor.job.currentStep?.trim() || celebrateAnchor.job.summary?.trim() || 'All verified!'}
         </p>
-        <p class="mt-0.5 text-[10px] text-muted truncate">{humanizeJobTitle(celebrateJob.title)}</p>
       </div>
 
       <button
@@ -737,132 +745,23 @@
           celebrateJob = null
           onOpenQueue?.()
         }}
-        class="relative flex flex-col items-center select-none cursor-pointer"
+        class="relative flex flex-col items-center select-none cursor-pointer nomkin-anim-celebrate"
       >
-        <span aria-hidden="true" class="pointer-events-none absolute -top-2 -right-1 text-sm animate-bounce text-gold">
-          ★
-        </span>
-        <img
-          src={doneStaff.sprite}
-          alt={doneStaff.name}
-          draggable="false"
-          class="h-14 w-14 pixel-art drop-shadow-md nomkin-anim-celebrate"
-        />
-        <span aria-hidden="true" class="mt-0.5 h-2 w-9 rounded-full bg-black/45 blur-[1px] nomkin-shadow"></span>
+        <NomkinPixelSprite staff={doneStaff.id} mood="celebrate" size="md" class="drop-shadow-md" />
       </button>
     </div>
   {/if}
 
-  <!-- 4. IDLE ROAMING BUDDY (Pip chilling & strolling along the bottom floor; draggable & snoozable!) -->
-  {#if showIdlePip}
-    {#if idleSnoozed}
-      <button
-        type="button"
-        onclick={() => setSnooze(false)}
-        title="Wake Pip"
-        class="pointer-events-auto fixed bottom-24 right-3 sm:bottom-4 sm:right-4 inline-flex items-center gap-1.5 rounded-full border border-border bg-surface/90 px-2.5 py-1.5 text-[11px] font-semibold text-muted shadow-md backdrop-blur hover:border-primary/50 hover:text-fg transition cursor-pointer"
-      >
-        <img src={NOMKIN_STAFF.chat.sprite} alt="Pip sleeping" class="h-5 w-5 pixel-art opacity-75" />
-        <span class="font-mono text-[10px]">zzz</span>
-      </button>
-    {:else}
-      {@const pip = NOMKIN_STAFF.chat}
-      {@const key = 'idle:pip'}
-      {@const motion = positions[key] ?? { ...defaultHomePoint(0), facing: 'left', walking: false, pinnedByUser: false }}
-      {@const isDragged = dragState?.key === key && dragState.moved}
-      {@const mood: NomkinMood = motion.walking ? 'walk' : idleBubbleOpen ? 'dance' : 'idle'}
-      <div
-        class="pointer-events-auto fixed"
-        style={`left:${motion.x}px;top:${motion.y}px;${isDragged ? '' : 'transition:left 1.8s cubic-bezier(0.37,0,0.63,1),top 1.4s cubic-bezier(0.37,0,0.63,1);'}`}
-      >
-        {#if idleBubbleOpen}
-          <div
-            class={`absolute w-[min(17.5rem,calc(100vw-2rem))] rounded-2xl border border-primary/45 bg-surface/96 p-3 shadow-xl backdrop-blur-md ${bubblePlacementClasses(motion)}`}
-          >
-            <div class="flex items-center justify-between gap-2">
-              <span class="inline-flex items-center gap-1 text-xs font-extrabold text-fg">
-                <Sparkles class="h-3 w-3 text-primary" /> {pip.name}
-                <span class="font-medium text-[10px] text-muted">· {pip.role}</span>
-              </span>
-              <button
-                type="button"
-                onclick={() => (idleBubbleOpen = false)}
-                aria-label="Close bubble"
-                class="inline-flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-hover hover:text-fg cursor-pointer"
-              >
-                <X class="h-3 w-3" />
-              </button>
-            </div>
-            <p class="mt-1 text-xs leading-snug text-fg/95">
-              {currentTips[idleTipIndex % currentTips.length]}
-            </p>
-            <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
-              <a
-                href="/chat"
-                onclick={() => (idleBubbleOpen = false)}
-                class="inline-flex h-7 items-center gap-1 rounded-lg bg-primary px-2.5 text-[11px] font-bold text-primary-fg hover:brightness-110 transition"
-              >
-                <MessageCircle class="h-3 w-3" /> Chat with Pip
-              </a>
-              {#if onOpenQueue}
-                <button
-                  type="button"
-                  onclick={() => {
-                    idleBubbleOpen = false
-                    onOpenQueue()
-                  }}
-                  class="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-surface-raised px-2 text-[11px] font-semibold text-fg hover:bg-hover cursor-pointer"
-                >
-                  <ListChecks class="h-3 w-3" /> Activity
-                </button>
-              {/if}
-              <button
-                type="button"
-                onclick={() => setSnooze(true)}
-                title="Snooze Pip while idle (active jobs & errors still wake the crew)"
-                class="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-muted hover:text-fg cursor-pointer"
-              >
-                <Moon class="h-3 w-3" /> Snooze
-              </button>
-            </div>
-          </div>
-        {/if}
-
-        <div
-          role="button"
-          tabindex="0"
-          title="Pip — click to chat or drag me anywhere!"
-          onpointerdown={(e) => startDrag(key, e)}
-          onpointermove={(e) => onDragMove(key, e)}
-          onpointerup={(e) =>
-            endDrag(key, e, () => {
-              idleBubbleOpen = !idleBubbleOpen
-              if (idleBubbleOpen) idleTipIndex = (idleTipIndex + 1) % currentTips.length
-            })}
-          onkeydown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              idleBubbleOpen = !idleBubbleOpen
-              if (idleBubbleOpen) idleTipIndex = (idleTipIndex + 1) % currentTips.length
-            }
-          }}
-          class="group relative flex flex-col items-center select-none touch-none cursor-grab active:cursor-grabbing"
-        >
-          <div class={motion.facing === 'left' ? '-scale-x-100' : ''}>
-            <img
-              src={pip.sprite}
-              alt={pip.name}
-              draggable="false"
-              class={`h-12 w-12 pixel-art drop-shadow-md transition-transform group-hover:scale-110 ${spriteAnimClass(mood, isDragged)}`}
-            />
-          </div>
-          <span
-            aria-hidden="true"
-            class={`mt-0.5 h-1.5 w-8 rounded-full bg-black/40 blur-[1px] ${
-              motion.walking || idleBubbleOpen ? 'nomkin-shadow' : 'opacity-25'
-            }`}
-          ></span>
-        </div>
-      </div>
-    {/if}
-  {/if}
+  <!-- 4. CALM HEARTH DOCK (Hosts resting crew + unanchored background jobs cleanly out of the way!) -->
+  <NomkinHearthDock
+    dockedJobs={splitActive.docked}
+    totalActiveCount={dedupedActiveJobs.length}
+    snoozed={idleSnoozed}
+    {isChatRoute}
+    {now}
+    tips={currentTips}
+    onToggleSnooze={toggleSnooze}
+    {onOpenQueue}
+    {onCancelJob}
+  />
 </div>

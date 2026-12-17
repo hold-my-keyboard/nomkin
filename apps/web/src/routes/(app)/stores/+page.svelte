@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from 'svelte'
   import { page } from '$app/state'
   import { formatCents } from '@meal-plan/domain'
+  import { sanitizeHref } from '$lib/client/markdown'
   import { buildStoreSearchDeepLink, getSeasonalProduceForMonth, isWithinShoppingBoundary } from '@meal-plan/stores'
   import { Badge, Button, Card, Dialog, Select, Switch, Tabs, type SelectOption, type TabItem } from '@meal-plan/ui'
   import {
@@ -890,6 +891,7 @@
 
   {#if activeTab === 'map'}
     <!-- Interactive Geo Boundary Toolbar -->
+    <div data-crew-anchor="stores">
     <Card>
       <div class="space-y-3">
         <!-- Row 1: Location Autocomplete + GPS + Scan CTAs -->
@@ -1077,6 +1079,7 @@
         </div>
       </div>
     </Card>
+    </div>
 
     <!-- Main Split Workspace: Interactive Map (Left) + Store IntelliSense & Cards (Right) -->
     <div class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
@@ -1696,15 +1699,18 @@
                     </button>
                   {/if}
                   {#if deal.dealUrl && host}
-                    <a
-                      href={deal.dealUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      class="inline-flex min-w-0 items-center gap-1 text-[11px] text-primary hover:underline"
-                      title={deal.dealUrl}
-                    >
-                      <span class="truncate max-w-28">{host}</span> <ExternalLink class="h-3 w-3 shrink-0" />
-                    </a>
+                    {@const safeDealUrl = sanitizeHref(deal.dealUrl)}
+                    {#if safeDealUrl}
+                      <a
+                        href={safeDealUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="inline-flex min-w-0 items-center gap-1 text-[11px] text-primary hover:underline"
+                        title={deal.dealUrl}
+                      >
+                        <span class="truncate max-w-28">{host}</span> <ExternalLink class="h-3 w-3 shrink-0" />
+                      </a>
+                    {/if}
                   {/if}
                 </div>
               </div>
@@ -1768,10 +1774,11 @@
       {#if extPayload.walmartItems.length > 0}
         <div class="max-h-52 overflow-y-auto divide-y divide-border rounded-xl border border-border bg-surface-raised px-3">
           {#each extPayload.walmartItems as item (item.itemId)}
+            {@const safeStoreUrl = sanitizeHref(item.storeItemUrl)}
             <div class="flex items-center justify-between gap-2 py-2">
               <span class="min-w-0 truncate font-medium text-fg">{item.quantity}× {item.name}</span>
-              {#if item.storeItemUrl}
-                <a href={item.storeItemUrl} target="_blank" rel="noopener noreferrer" class="text-primary hover:underline inline-flex items-center gap-1 shrink-0">
+              {#if safeStoreUrl}
+                <a href={safeStoreUrl} target="_blank" rel="noopener noreferrer" class="text-primary hover:underline inline-flex items-center gap-1 shrink-0">
                   Open <ExternalLink class="h-3 w-3" />
                 </a>
               {/if}

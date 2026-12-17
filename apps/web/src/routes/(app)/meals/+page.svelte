@@ -505,7 +505,7 @@
 
     <!-- TAB 1 (DEFAULT): WEEKLY MEAL PLAN & WHAT'S NEEDED -->
     <TabsContent value="plan">
-      <div class="space-y-5">
+      <div data-crew-anchor="recipes" class="space-y-5">
         <Card>
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div class="flex flex-wrap items-center gap-2">

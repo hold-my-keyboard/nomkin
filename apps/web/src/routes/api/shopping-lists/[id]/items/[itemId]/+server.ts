@@ -1,5 +1,5 @@
 import type { RequestHandler } from './$types'
-import { shoppingListItems, shoppingLists } from '@meal-plan/db'
+import { localStores, shoppingListItems, shoppingLists } from '@meal-plan/db'
 import { and, eq } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireHousehold } from '$lib/server/auth'
@@ -36,6 +36,17 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
     }
     await assertListOwnership(params.id, householdId)
     const body = await parseJsonBody(request, UpdateListItemSchema)
+
+    if (body.assignedStoreId) {
+      const [ownedStore] = await getDb()
+        .select({ id: localStores.id })
+        .from(localStores)
+        .where(and(eq(localStores.id, body.assignedStoreId), eq(localStores.householdId, householdId)))
+        .limit(1)
+      if (!ownedStore) {
+        throw new ApiError(404, 'Referenced local store not found in your household')
+      }
+    }
 
     const [updated] = await getDb()
       .update(shoppingListItems)

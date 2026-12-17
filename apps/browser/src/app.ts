@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import { extractJsonLdBlocks, validatePublicHttpUrl } from '@meal-plan/crawler'
+import { extractJsonLdBlocks, validatePublicHttpUrl, validatePublicHttpUrlWithDns } from '@meal-plan/crawler'
 import type { Browser, BrowserContext, Page } from 'playwright'
 
 interface ManagedSession {
@@ -92,13 +92,13 @@ export function createBrowserApp(options?: { apiToken?: string; maxSessions?: nu
     const context = await b.newContext({ acceptDownloads: false })
     const page = await context.newPage()
 
-    // Enforce SSRF URL policy on every subresource request inside the browser context
-    await page.route('**/*', (route) => {
+    // Enforce SSRF URL + DNS rebinding policy on every subresource request inside the browser context
+    await page.route('**/*', async (route) => {
       const reqUrl = route.request().url()
       if (reqUrl === 'about:blank' || reqUrl.startsWith('data:')) {
         return route.continue()
       }
-      const check = validatePublicHttpUrl(reqUrl)
+      const check = await validatePublicHttpUrlWithDns(reqUrl)
       if (!check.ok) {
         return route.abort('blockedbyclient')
       }
@@ -145,13 +145,16 @@ export function createBrowserApp(options?: { apiToken?: string; maxSessions?: nu
     }),
   )
 
-  app.use('/sessions/*', async (c, next) => {
+  const requireSessionAuth = async (c: Parameters<Parameters<typeof app.use>[1]>[0], next: Parameters<Parameters<typeof app.use>[1]>[1]) => {
     const auth = c.req.header('authorization')
     if (auth !== `Bearer ${apiToken}`) {
       return c.json({ ok: false, error: 'Unauthorized' }, 401)
     }
     return next()
-  })
+  }
+
+  app.use('/sessions', requireSessionAuth)
+  app.use('/sessions/*', requireSessionAuth)
 
   app.get('/sessions', (c) =>
     c.json({

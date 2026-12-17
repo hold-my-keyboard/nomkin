@@ -136,10 +136,11 @@
   })
 
   $effect(() => {
-    if (open && !clock) {
+    const needsClock = open || stageFailedJobs.length > 0
+    if (needsClock && !clock) {
       now = Date.now()
-      clock = setInterval(() => (now = Date.now()), 5000)
-    } else if (!open && clock) {
+      clock = setInterval(() => (now = Date.now()), open ? 5000 : 15000)
+    } else if (!needsClock && clock) {
       clearInterval(clock)
       clock = null
     }

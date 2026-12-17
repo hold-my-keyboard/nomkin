@@ -6,4 +6,7 @@ if [ -r /run/secrets/homelab_ca ] && [ -w /usr/local/share/ca-certificates ]; th
   update-ca-certificates >/dev/null 2>&1 || true
 fi
 
+if [ "$(id -u)" = "0" ] && command -v gosu >/dev/null 2>&1; then
+  exec gosu bun bun /app/apps/web/build/index.js
+fi
 exec bun /app/apps/web/build/index.js

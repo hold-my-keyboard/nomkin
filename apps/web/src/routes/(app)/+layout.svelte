@@ -14,8 +14,10 @@
   import {
     AlertTriangle,
     AudioWaveform,
+    CheckSquare,
     ChefHat,
     ChevronDown,
+    Dumbbell,
     LayoutDashboard,
     LogIn,
     LogOut,
@@ -71,30 +73,53 @@
     }
   })
 
-  const primaryNav: Array<{
+  interface NavItem {
     href: string
     label: string
     icon: typeof LayoutDashboard
     sprites?: readonly [string, string]
-  }> = [
-    { href: '/', label: 'Dashboard', icon: LayoutDashboard },
-    { href: '/meals', label: 'Meal Planner', icon: ChefHat },
-    { href: '/groceries', label: 'Grocery Lists', icon: ShoppingBasket },
-    { href: '/log', label: 'Food Log', icon: UtensilsCrossed },
-    { href: '/catalog', label: 'Product Catalog', icon: PackageSearch },
-    { href: '/stores', label: 'Local Stores', icon: Store },
-    { href: '/chat', label: 'Crew', icon: Sparkles, sprites: ['/brand/staff/chat.png', '/brand/staff/chef.png'] },
+  }
+
+  const navGroups: Array<{ group: string; items: NavItem[] }> = [
+    {
+      group: 'Daily',
+      items: [
+        { href: '/', label: 'Today HQ', icon: LayoutDashboard },
+        { href: '/log', label: 'Food Log', icon: UtensilsCrossed },
+        { href: '/move', label: 'Move', icon: Dumbbell },
+        { href: '/quests', label: 'Quests & Habits', icon: CheckSquare },
+      ],
+    },
+    {
+      group: 'Kitchen',
+      items: [
+        { href: '/meals', label: 'Meal Planner', icon: ChefHat },
+        { href: '/groceries', label: 'Grocery Lists', icon: ShoppingBasket },
+        { href: '/catalog', label: 'Product Catalog', icon: PackageSearch },
+        { href: '/stores', label: 'Local Stores', icon: Store },
+      ],
+    },
+    {
+      group: 'Crew',
+      items: [
+        { href: '/chat', label: 'Crew Chat', icon: Sparkles, sprites: ['/brand/staff/chat.png', '/brand/staff/chef.png'] },
+      ],
+    },
   ]
+
+  const allNavItems = navGroups.flatMap((g) => g.items)
 
   const currentPath = $derived(page.url.pathname)
   const isChatRoute = $derived(currentPath === '/chat' || currentPath.startsWith('/chat/'))
 
   const pageTitle = $derived.by(() => {
-    if (isChatRoute) return 'Crew'
-    const exact = primaryNav.find((n) => n.href === currentPath)
+    if (isChatRoute) return 'Crew Chat'
+    if (currentPath.startsWith('/move')) return 'Move & Exercise'
+    if (currentPath.startsWith('/quests')) return 'Quests & Habits'
+    const exact = allNavItems.find((n) => n.href === currentPath)
     if (exact) return exact.label
     if (currentPath.startsWith('/meals/recipes/')) return 'Meal Planner'
-    const prefix = primaryNav.find((n) => n.href !== '/' && currentPath.startsWith(`${n.href}/`))
+    const prefix = allNavItems.find((n) => n.href !== '/' && currentPath.startsWith(`${n.href}/`))
     return prefix?.label ?? 'Nomkin'
   })
 
@@ -239,30 +264,36 @@
   </div>
 
   <!-- Everyday Family Workspace Nav -->
-  <nav aria-label="Workspace navigation" class="flex-1 overflow-y-auto px-3 py-3 space-y-1">
-    <p class="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted">Workspace</p>
-    {#each primaryNav as item (item.href)}
-      {@const active = isActiveRoute(item.href)}
-      {@const Icon = item.icon}
-      <a
-        href={item.href}
-        onclick={() => (mobileDrawerOpen = false)}
-        class={`flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition ${
-          active
-            ? 'bg-sidebar-accent text-sidebar-accent-fg font-semibold shadow-2xs'
-            : 'text-fg/85 hover:bg-hover hover:text-fg'
-        }`}
-      >
-        {#if item.sprites}
-          <span class="relative inline-flex h-5 w-7 shrink-0 items-center" aria-hidden="true">
-            <img src={item.sprites[1]} alt="" class="absolute right-0 top-0.5 h-[18px] w-[18px] pixel-art opacity-90" />
-            <img src={item.sprites[0]} alt="" class="relative z-10 h-[18px] w-[18px] pixel-art drop-shadow-2xs" />
-          </span>
-        {:else}
-          <Icon class={`h-4 w-4 shrink-0 ${active ? 'text-primary' : 'text-muted'}`} />
-        {/if}
-        <span class="truncate">{item.label}</span>
-      </a>
+  <nav aria-label="Workspace navigation" class="flex-1 overflow-y-auto px-3 py-3 space-y-3">
+    {#each navGroups as section (section.group)}
+      <div class="space-y-1">
+        <p class="px-2.5 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted">
+          {section.group}
+        </p>
+        {#each section.items as item (item.href)}
+          {@const active = isActiveRoute(item.href)}
+          {@const Icon = item.icon}
+          <a
+            href={item.href}
+            onclick={() => (mobileDrawerOpen = false)}
+            class={`flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition ${
+              active
+                ? 'bg-sidebar-accent text-sidebar-accent-fg font-semibold shadow-2xs'
+                : 'text-fg/85 hover:bg-hover hover:text-fg'
+            }`}
+          >
+            {#if item.sprites}
+              <span class="relative inline-flex h-5 w-7 shrink-0 items-center" aria-hidden="true">
+                <img src={item.sprites[1]} alt="" class="absolute right-0 top-0.5 h-[18px] w-[18px] pixel-art opacity-90" />
+                <img src={item.sprites[0]} alt="" class="relative z-10 h-[18px] w-[18px] pixel-art drop-shadow-2xs" />
+              </span>
+            {:else}
+              <Icon class={`h-4 w-4 shrink-0 ${active ? 'text-primary' : 'text-muted'}`} />
+            {/if}
+            <span class="truncate">{item.label}</span>
+          </a>
+        {/each}
+      </div>
     {/each}
   </nav>
 

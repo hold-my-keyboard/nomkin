@@ -1,10 +1,10 @@
 import type { RequestHandler } from './$types'
 import { householdMembers, users } from '@meal-plan/db'
-import { calculateDailyTargets, type ActivityLevel, type GoalKind } from '@meal-plan/domain'
 import { and, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireHousehold, requireHouseholdAdmin } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
+import { computeMemberTargets } from '$lib/server/family'
 import { ApiError, apiOk, handleApiError, isUuid, parseJsonBody } from '$lib/server/http'
 
 const CustomTargetOverridesSchema = z.object({
@@ -21,6 +21,7 @@ const UpdateMemberSchema = z.object({
   role: z.enum(['owner', 'adult', 'child']).optional(),
   isManagedProfile: z.boolean().optional(),
   birthYear: z.number().int().min(1900).max(new Date().getFullYear()).nullable().optional(),
+  birthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'birthDate must be YYYY-MM-DD').nullable().optional(),
   sex: z.enum(['male', 'female', 'unspecified']).optional(),
   heightCm: z.number().positive().max(260).nullable().optional(),
   weightKg: z.number().positive().max(400).nullable().optional(),
@@ -42,89 +43,6 @@ const UpdateMemberSchema = z.object({
   recalculateTargets: z.boolean().optional(),
 })
 
-function computeClinicalMemberTargets(
-  draft: {
-    role: 'owner' | 'adult' | 'child'
-    birthYear?: number | null
-    sex?: 'male' | 'female' | 'unspecified' | null
-    heightCm?: number | null
-    weightKg?: number | null
-    bodyFatPct?: number | null
-    activityLevel?: ActivityLevel | null
-    goalKind?: GoalKind | null
-    dailyCalorieTarget?: number | null
-    dailyProteinTargetG?: number | null
-    dailyCarbsTargetG?: number | null
-    dailyFatTargetG?: number | null
-    dailyFiberTargetG?: number | null
-  },
-  opts?: { preserveExplicitAdultTargets?: boolean },
-) {
-  const currentYear = new Date().getFullYear()
-  const rawAge =
-    typeof draft.birthYear === 'number' && draft.birthYear > 1900 && draft.birthYear <= currentYear
-      ? currentYear - draft.birthYear
-      : null
-
-  const isPediatric =
-    draft.role === 'child' ||
-    draft.goalKind === 'child_growth' ||
-    (rawAge !== null && rawAge < 18)
-
-  const effectiveRole: 'owner' | 'adult' | 'child' =
-    isPediatric && draft.role !== 'owner' ? 'child' : draft.role
-
-  const effectiveGoalKind: GoalKind = isPediatric
-    ? 'child_growth'
-    : (draft.goalKind ?? 'maintain')
-
-  const ageYears = rawAge ?? (isPediatric ? 8 : 34)
-  const heightCm = draft.heightCm && draft.heightCm > 40 ? draft.heightCm : isPediatric ? 128 : 172
-  const weightKg = draft.weightKg && draft.weightKg > 8 ? draft.weightKg : isPediatric ? 27 : 75
-  const sex = draft.sex ?? 'unspecified'
-  const activityLevel: ActivityLevel = draft.activityLevel ?? 'moderate'
-
-  const targetCalculation = calculateDailyTargets({
-    ageYears,
-    sex,
-    heightCm,
-    weightKg,
-    bodyFatPct: draft.bodyFatPct ?? null,
-    activityLevel,
-    goal: effectiveGoalKind,
-    isChild: isPediatric,
-  })
-
-  const preserveAdult = Boolean(opts?.preserveExplicitAdultTargets) && !isPediatric
-
-  return {
-    effectiveRole,
-    effectiveGoalKind,
-    isPediatric,
-    targetCalculation,
-    dailyCalorieTarget:
-      preserveAdult && typeof draft.dailyCalorieTarget === 'number' && draft.dailyCalorieTarget >= 1200
-        ? Math.round(draft.dailyCalorieTarget)
-        : targetCalculation.dailyCalories,
-    dailyProteinTargetG:
-      preserveAdult && typeof draft.dailyProteinTargetG === 'number' && draft.dailyProteinTargetG > 0
-        ? Math.round(draft.dailyProteinTargetG)
-        : targetCalculation.proteinG,
-    dailyCarbsTargetG:
-      preserveAdult && typeof draft.dailyCarbsTargetG === 'number' && draft.dailyCarbsTargetG > 0
-        ? Math.round(draft.dailyCarbsTargetG)
-        : targetCalculation.carbsG,
-    dailyFatTargetG:
-      preserveAdult && typeof draft.dailyFatTargetG === 'number' && draft.dailyFatTargetG > 0
-        ? Math.round(draft.dailyFatTargetG)
-        : targetCalculation.fatG,
-    dailyFiberTargetG:
-      preserveAdult && typeof draft.dailyFiberTargetG === 'number' && draft.dailyFiberTargetG > 0
-        ? Math.round(draft.dailyFiberTargetG)
-        : targetCalculation.fiberG,
-  }
-}
-
 export const GET: RequestHandler = async ({ locals, params }) => {
   try {
     const { householdId } = await requireHousehold(locals)
@@ -137,7 +55,11 @@ export const GET: RequestHandler = async ({ locals, params }) => {
       .limit(1)
 
     if (!member) throw new ApiError(404, 'Member not found')
-    const computed = computeClinicalMemberTargets(member)
+    const computed = computeMemberTargets({
+      ...member,
+      bodyFatPct: member.bodyFatPct,
+      birthDate: member.birthDate,
+    })
     return apiOk({ member, targetCalculation: computed.targetCalculation })
   } catch (err) {
     return handleApiError(err, 'GET /api/household/members/[id]')
@@ -165,6 +87,7 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
     const biometricsChanged =
       body.role !== undefined ||
       body.birthYear !== undefined ||
+      body.birthDate !== undefined ||
       body.sex !== undefined ||
       body.heightCm !== undefined ||
       body.weightKg !== undefined ||
@@ -200,14 +123,15 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
         explicitFat !== undefined ||
         explicitFiber !== undefined)
 
-    const computed = computeClinicalMemberTargets(
+    const computed = computeMemberTargets(
       {
         role: body.role ?? existing.role,
         birthYear: body.birthYear !== undefined ? body.birthYear : existing.birthYear,
+        birthDate: body.birthDate !== undefined ? body.birthDate : existing.birthDate,
         sex: body.sex ?? existing.sex,
         heightCm: body.heightCm !== undefined ? body.heightCm : existing.heightCm,
         weightKg: body.weightKg !== undefined ? body.weightKg : existing.weightKg,
-        bodyFatPct: body.bodyFatPct ?? null,
+        bodyFatPct: body.bodyFatPct !== undefined ? body.bodyFatPct : existing.bodyFatPct,
         activityLevel: body.activityLevel ?? existing.activityLevel,
         goalKind: body.goalKind ?? existing.goalKind,
         dailyCalorieTarget:
@@ -235,9 +159,15 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
     if (body.displayName !== undefined) updates.displayName = body.displayName
     if (body.isManagedProfile !== undefined) updates.isManagedProfile = body.isManagedProfile
     if (body.birthYear !== undefined) updates.birthYear = body.birthYear
+    if (body.birthDate !== undefined) updates.birthDate = body.birthDate
     if (body.sex !== undefined) updates.sex = body.sex
     if (body.heightCm !== undefined) updates.heightCm = body.heightCm
     if (body.weightKg !== undefined) updates.weightKg = body.weightKg
+    if (computed.isPediatric) {
+      updates.bodyFatPct = null
+    } else if (body.bodyFatPct !== undefined) {
+      updates.bodyFatPct = body.bodyFatPct
+    }
     if (body.activityLevel !== undefined) updates.activityLevel = body.activityLevel
     if (body.allergies !== undefined) updates.allergies = body.allergies
     if (body.dislikes !== undefined) updates.dislikes = body.dislikes
@@ -256,11 +186,11 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
       const normalized = body.pendingEmail ? body.pendingEmail.toLowerCase() : null
       if (normalized) {
         const [matchingUser] = await db
-          .select({ id: users.id })
+          .select({ id: users.id, emailVerified: users.emailVerified })
           .from(users)
           .where(sql`lower(${users.email}) = ${normalized}`)
           .limit(1)
-        if (matchingUser) {
+        if (matchingUser && matchingUser.emailVerified) {
           updates.userId = matchingUser.id
           updates.pendingEmail = null
         } else {

@@ -41,7 +41,7 @@
     extractTimeHHMM,
     legacyMealSlotForTime,
   } from '$lib/client/time-slots'
-  import ProductThumb from '../../../routes/m/_components/ProductThumb.svelte'
+  import ProductThumb from '$lib/components/ProductThumb.svelte'
   import MealComponentRow from './MealComponentRow.svelte'
 
   interface Props {

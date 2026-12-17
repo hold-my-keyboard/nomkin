@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte'
+  import { sanitizeHref } from '$lib/client/markdown'
   import {
     computeSwapSavings,
     computeUnitPricing,
@@ -269,8 +270,9 @@
       })
       .catch(() => {})
     const onJobFinished = (event: Event) => {
-      const detail = (event as CustomEvent<{ kind?: string }>).detail
-      if (!detail?.kind || detail.kind === 'product_research' || detail.kind === 'log_solidify') {
+      const detail = (event as CustomEvent<{ jobType?: string; kind?: string }>).detail
+      const jt = detail?.jobType ?? detail?.kind
+      if (!jt || jt === 'product_research' || jt === 'log_solidify') {
         void runSearch()
       }
     }
@@ -599,7 +601,7 @@
 
 <div class="space-y-5">
   <!-- AI Product Discovery -->
-  <section class="relative overflow-hidden rounded-2xl border border-border bg-surface p-5 shadow-xs">
+  <section data-crew-anchor="catalog" class="relative overflow-hidden rounded-2xl border border-border bg-surface p-5 shadow-xs">
     <div class="pointer-events-none absolute -right-16 -top-16 h-56 w-56 rounded-full bg-primary/10 blur-3xl"></div>
     <div class="pointer-events-none absolute -bottom-20 left-10 h-48 w-48 rounded-full bg-emerald-400/10 blur-3xl"></div>
 
@@ -985,9 +987,12 @@
                       <span class="font-semibold tabular-nums text-primary">{formatCents(store.priceCents)}</span>
                     {/if}
                     {#if store.url}
-                      <a href={store.url} target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-0.5 text-muted hover:text-primary">
-                        Open <ExternalLink class="h-3 w-3" />
-                      </a>
+                      {@const safeStoreUrl = sanitizeHref(store.url)}
+                      {#if safeStoreUrl}
+                        <a href={safeStoreUrl} target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-0.5 text-muted hover:text-primary">
+                          Open <ExternalLink class="h-3 w-3" />
+                        </a>
+                      {/if}
                     {/if}
                   </span>
                 </div>

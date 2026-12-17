@@ -13,7 +13,7 @@ import {
   type AiJobStep,
   type AiJobType,
 } from '@meal-plan/db'
-import { and, desc, eq, gt, inArray, lt, sql, type SQL } from 'drizzle-orm'
+import { and, desc, eq, gt, inArray, lt, notInArray, sql, type SQL } from 'drizzle-orm'
 import { callAgentsJson } from './agents-proxy'
 import { getDb } from './db'
 import { ApiError, isUuid } from './http'
@@ -39,7 +39,7 @@ export const AI_JOB_STATUSES = ['queued', 'running', 'completed', 'failed', 'can
 export const ACTIVE_JOB_STATUSES: AiJobStatus[] = ['queued', 'running']
 
 /** Jobs that stop reporting progress for this long are marked interrupted (e.g. agents service restarted). */
-export const STALE_JOB_MS = 20 * 60 * 1000
+export const STALE_JOB_MS = 3 * 60 * 1000
 
 export type AiJobRow = typeof aiJobs.$inferSelect
 
@@ -322,17 +322,27 @@ export async function createJob(input: CreateJobInput): Promise<AiJobRow> {
   return row
 }
 
-async function patchJob(id: string, mutate: (row: AiJobRow) => Partial<typeof aiJobs.$inferInsert> | null): Promise<AiJobRow | null> {
-  const row = await getJobRow(id, null)
-  if (!row) return null
-  const patch = mutate(row)
-  if (!patch) return row
-  const [updated] = await getDb()
-    .update(aiJobs)
-    .set({ ...patch, updatedAt: new Date() })
-    .where(eq(aiJobs.id, id))
-    .returning()
-  return updated ?? row
+async function patchJob(
+  id: string,
+  mutate: (row: AiJobRow) => Partial<typeof aiJobs.$inferInsert> | null,
+  options?: { allowFromTerminal?: boolean },
+): Promise<AiJobRow | null> {
+  return await getDb().transaction(async (tx) => {
+    const [row] = await tx.select().from(aiJobs).where(eq(aiJobs.id, id)).for('update').limit(1)
+    if (!row) return null
+    const patch = mutate(row)
+    if (!patch) return row
+    const conds: SQL[] = [eq(aiJobs.id, id)]
+    if (!options?.allowFromTerminal) {
+      conds.push(notInArray(aiJobs.status, ['canceled', 'completed', 'failed']))
+    }
+    const [updated] = await tx
+      .update(aiJobs)
+      .set({ ...patch, updatedAt: new Date() })
+      .where(and(...conds))
+      .returning()
+    return updated ?? row
+  })
 }
 
 export async function appendJobStep(
@@ -462,16 +472,20 @@ export async function retryJob(id: string, householdId: string): Promise<AiJobRo
   if (row.jobType === 'solidify_log') {
     const logId = row.entityId ?? (typeof row.payloadJson?.logId === 'string' ? row.payloadJson.logId : null)
     if (!logId) throw new ApiError(400, 'This job has no linked food log to re-research')
-    const reset = await patchJob(row.id, (r) => ({
-      status: 'queued',
-      progressPct: 0,
-      currentStep: 'Queued for retry',
-      stepsJson: applyJobStep(r.stepsJson ?? [], { label: `Retry #${r.attempts + 1} queued`, status: 'done' }),
-      errorText: null,
-      resultJson: null,
-      completedAt: null,
-      payloadJson: Object.fromEntries(Object.entries(r.payloadJson ?? {}).filter(([k]) => k !== 'dismissedAt')),
-    }))
+    const reset = await patchJob(
+      row.id,
+      (r) => ({
+        status: 'queued',
+        progressPct: 0,
+        currentStep: 'Queued for retry',
+        stepsJson: applyJobStep(r.stepsJson ?? [], { label: `Retry #${r.attempts + 1} queued`, status: 'done' }),
+        errorText: null,
+        resultJson: null,
+        completedAt: null,
+        payloadJson: Object.fromEntries(Object.entries(r.payloadJson ?? {}).filter(([k]) => k !== 'dismissedAt')),
+      }),
+      { allowFromTerminal: true },
+    )
     const dispatched = await triggerSolidify(householdId, logId)
     if (!dispatched.ok) {
       return (await failJob(row.id, dispatched.error ?? 'AI Agents service is unavailable')) ?? reset ?? row

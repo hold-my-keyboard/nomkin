@@ -167,6 +167,25 @@ describe('extractUserStatedConstraints, heuristicDecomposeCapture & reconcileCom
     expect(plan.entries.every((e) => e.productKind === 'restaurant_menu')).toBe(true)
   })
 
+  test('heuristicDecomposeCapture attaches standalone size/volume segments ("16 fluid ounces") to preceding drink without phantom entries', () => {
+    const plan = heuristicDecomposeCapture(
+      'Celsius Essentials Sparkling Dragonberry energy drink, 16 fluid ounces, 10 cal',
+    )
+    expect(plan.entries).toHaveLength(1)
+    const drink = plan.entries[0]!
+    expect(drink.entryKind).toBe('product')
+    expect(drink.title.toLowerCase()).toContain('celsius')
+    expect(drink.title.toLowerCase()).not.toContain('fluid ounces')
+    expect(drink.components).toHaveLength(1)
+    expect(drink.components[0]?.unit).toBe('fl_oz')
+    expect(drink.components[0]?.quantity).toBe(16)
+    expect(drink.userConstraints.find((c) => c.field === 'calories')?.value).toBe(10)
+
+    const tunaLine = parseTypedIngredientLine('2 cans (142g) StarKist Chunk Light Tuna')
+    expect(tunaLine.quantity).toBe(2)
+    expect(tunaLine.grams).toBe(284)
+  })
+
   test('reconcileComponentMacros preserves locks, clamps scaling to [0.5, 2.0], and guards 0 kcal division', () => {
     // Normal divergence: official Pepsi 150 kcal vs user locked 160 kcal
     const pepsiRes = reconcileComponentMacros(

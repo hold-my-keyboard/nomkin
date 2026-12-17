@@ -30,6 +30,8 @@
   let pendingFocusId = $state<string | null>(page.url.searchParams.get('focus'))
 
   let dayData = $state<HydratedDayLogsResponse | null>(null)
+  let dayWorkouts = $state<Array<{ id: string; title: string; category: string; durationMinutes: number; caloriesBurnedEst?: number | null }>>([])
+  let dayHabits = $state<Array<{ id: string; title: string; category: string; completedToday: boolean; xpValue?: number }>>([])
   let loading = $state(true)
 
   // Add Food Modal state
@@ -98,6 +100,23 @@
       lastLoadedAt = Date.now()
       dayData = res
       appState.pendingSolidifyCount = res.pendingQueueCount
+      const mid = appState.activeMemberId ?? res.memberId
+      if (mid) {
+        const qs = `memberId=${encodeURIComponent(mid)}&date=${encodeURIComponent(selectedDate)}`
+        Promise.all([fetch(`/api/workouts?${qs}`), fetch(`/api/habits?${qs}`)])
+          .then(async ([wR, hR]) => {
+            if (seq !== loadSeq) return
+            if (wR.ok) {
+              const wd = await wR.json()
+              dayWorkouts = wd.sessions ?? []
+            }
+            if (hR.ok) {
+              const hd = await hR.json()
+              dayHabits = hd.habits ?? []
+            }
+          })
+          .catch(() => {})
+      }
       if (selectedLogId && !res.logs.some((l) => l.id === selectedLogId)) {
         selectedLogId = null
       }
@@ -326,6 +345,8 @@
       {selectedDate}
       isPediatric={appState.isKidProfile}
       {selectedLogId}
+      workouts={dayWorkouts}
+      habits={dayHabits}
       onAddAtTime={(hhmm) => openAddModal(hhmm, 'describe')}
       onSelectLog={handleSelectTimelineLog}
     />

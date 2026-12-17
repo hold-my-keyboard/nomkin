@@ -1,11 +1,12 @@
 import type { RequestHandler } from './$types'
-import { foodLogItems, foodLogs, products } from '@meal-plan/db'
+import { foodLogItems, foodLogs, households, products } from '@meal-plan/db'
 import {
   UserMacroLocksSchema,
   computeTotalsFromPerServing,
   constraintsToUserMacroLocks,
   exponentialMovingAverage,
   extractUserStatedConstraints,
+  formatLocalDateKey,
   heuristicDecomposeCapture,
   multiplyServingMacros,
   normalizeCanonicalIngredientKey,
@@ -21,6 +22,7 @@ import { z } from 'zod'
 import { triggerSolidifyAsync } from '$lib/server/agents-proxy'
 import { requireHousehold } from '$lib/server/auth'
 import { assertActiveProduct, assertRecipeReadable } from '$lib/server/auth-guards'
+import { awardMemberXp } from '$lib/server/companion'
 import { getDb } from '$lib/server/db'
 import {
   hydrateFoodLogsWithItems,
@@ -33,8 +35,20 @@ import { householdScope } from '$lib/server/providers'
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
-function getTodayDateString(): string {
-  return new Date().toISOString().slice(0, 10)
+function getTodayDateString(timeZone?: string | null): string {
+  return formatLocalDateKey(new Date(), timeZone)
+}
+
+async function resolveHouseholdTimeZone(
+  db: ReturnType<typeof getDb>,
+  householdId: string,
+): Promise<string | null> {
+  const [row] = await db
+    .select({ timezone: households.timezone })
+    .from(households)
+    .where(eq(households.id, householdId))
+    .limit(1)
+  return row?.timezone ?? null
 }
 
 function buildTrailingDates(endDate: string, count: number): string[] {
@@ -122,7 +136,10 @@ const CreateFoodLogSchema = z.object({
 export const GET: RequestHandler = async ({ locals, url }) => {
   try {
     const { user, householdId } = await requireHousehold(locals)
-    const dateParam = url.searchParams.get('date')?.trim() || getTodayDateString()
+    const db = getDb()
+    const explicitDate = url.searchParams.get('date')?.trim()
+    const tz = explicitDate ? null : await resolveHouseholdTimeZone(db, householdId)
+    const dateParam = explicitDate || getTodayDateString(tz)
     if (!ISO_DATE_RE.test(dateParam)) {
       throw new ApiError(400, 'date query param must be formatted as YYYY-MM-DD')
     }
@@ -132,8 +149,6 @@ export const GET: RequestHandler = async ({ locals, url }) => {
       user.id,
       url.searchParams.get('memberId'),
     )
-
-    const db = getDb()
     const trailingDates = buildTrailingDates(dateParam, 7)
     const startDate = trailingDates[0]!
 
@@ -269,7 +284,8 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     const body = await parseJsonBody(request, CreateFoodLogSchema)
     const member = await resolveMemberForHousehold(householdId, user.id, body.memberId)
     const db = getDb()
-    const logDate = body.logDate ?? getTodayDateString()
+    const tz = body.logDate ? null : await resolveHouseholdTimeZone(db, householdId)
+    const logDate = body.logDate ?? getTodayDateString(tz)
     const parsedLoggedAt = body.loggedAt ? new Date(body.loggedAt) : undefined
     const effectiveLoggedAt =
       parsedLoggedAt && !Number.isNaN(parsedLoggedAt.getTime()) ? parsedLoggedAt : undefined
@@ -345,6 +361,21 @@ export const POST: RequestHandler = async ({ locals, request }) => {
       })
 
       const hydrated = await hydrateSingleFoodLog(db, created)
+      try {
+        await awardMemberXp({
+          db,
+          householdId,
+          memberId: member.id,
+          eventKey: `meal:${created.id}`,
+          category: 'meal',
+          xpDelta: 15,
+          coinsDelta: 5,
+          label: `Logged ${created.title}`,
+          activityDate: logDate,
+        })
+      } catch {
+        // non-fatal XP hook
+      }
       return apiOk({ log: hydrated, solidifyQueued: false }, 201)
     }
 
@@ -550,6 +581,21 @@ export const POST: RequestHandler = async ({ locals, request }) => {
       }
 
       const hydrated = await hydrateSingleFoodLog(db, created)
+      try {
+        await awardMemberXp({
+          db,
+          householdId,
+          memberId: member.id,
+          eventKey: `meal:${created.id}`,
+          category: 'meal',
+          xpDelta: 15,
+          coinsDelta: 5,
+          label: `Logged ${created.title}`,
+          activityDate: logDate,
+        })
+      } catch {
+        // non-fatal XP hook
+      }
       return apiOk({ log: hydrated, solidifyQueued: shouldQueue }, 201)
     }
 
@@ -702,6 +748,23 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     }
 
     const hydrated = await hydrateSingleFoodLog(db, created!)
+    if (created) {
+      try {
+        await awardMemberXp({
+          db,
+          householdId,
+          memberId: member.id,
+          eventKey: `meal:${created.id}`,
+          category: 'meal',
+          xpDelta: 15,
+          coinsDelta: 5,
+          label: `Logged ${created.title}`,
+          activityDate: logDate,
+        })
+      } catch {
+        // non-fatal XP hook
+      }
+    }
 
     return apiOk(
       {

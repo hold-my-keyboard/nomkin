@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, ilike, inArray, isNull, or } from 'drizzle-orm'
+import { and, asc, desc, eq, ilike, inArray, isNull, lt, or } from 'drizzle-orm'
 import type {
   Context as PiContext,
   Message as PiMessage,
@@ -12,6 +12,7 @@ import type { SecretScope } from '@meal-plan/ai/secrets'
 import { BrowserServiceClient } from '@meal-plan/crawler'
 import {
   MEILI_INDEXES,
+  aiJobs,
   foodLogItems,
   foodLogs,
   householdIngredientDefaults,
@@ -166,19 +167,39 @@ interface SingleFlightProductResolution {
 const inFlightProductResolutions = new Map<string, Promise<SingleFlightProductResolution>>()
 
 function buildSingleFlightKey(params: {
+  householdId?: string | null
   upc?: string | null
   canonicalKey?: string | null
   name: string
   brandHint?: string | null
 }): string {
+  const hhPrefix = params.householdId?.trim() || 'global'
   if (params.upc) {
     const clean = params.upc.replace(/[^0-9]/g, '')
-    if (clean.length >= 6) return `upc:${clean}`
+    if (clean.length >= 6) return `${hhPrefix}|upc:${clean}`
   }
   const normKey = params.canonicalKey?.trim().toLowerCase() || normalizeCanonicalIngredientKey(params.name)
   const normBrand = params.brandHint?.trim().toLowerCase() || ''
-  if (normKey) return `key:${normKey}|${normBrand}`
-  return `name:${params.name.trim().toLowerCase()}|${normBrand}`
+  if (normKey) return `${hhPrefix}|key:${normKey}|${normBrand}`
+  return `${hhPrefix}|name:${params.name.trim().toLowerCase()}|${normBrand}`
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new Error('ABORTED'))
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new Error('ABORTED'))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (val) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(val)
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(err)
+      },
+    )
+  })
 }
 
 /* ============================================================================
@@ -812,9 +833,12 @@ export function createLogSolidifier(params: {
         }
       }
 
-      // Protocol compatibility: if a scripted provider emits direct tool calls (e.g. save_product_card / solidify_log_item),
-      // execute the bounded tool loop cleanly so existing agentic solidify workflows continue seamlessly!
-      let directToolCalls = assistantMsg.content.filter((c): c is ToolCall => c.type === 'toolCall')
+      // Protocol compatibility: if a scripted provider emits strictly allowed solidification tool calls,
+      // execute the bounded tool loop cleanly so existing agentic solidify workflows continue seamlessly.
+      const STAGE_A_COMPAT_TOOLS = new Set(['save_product_card', 'solidify_log_item', 'solidify_meal_log'])
+      let directToolCalls = assistantMsg.content.filter(
+        (c): c is ToolCall => c.type === 'toolCall' && STAGE_A_COMPAT_TOOLS.has(c.name),
+      )
       if (directToolCalls.length > 0) {
         for (let round = 0; round < 5 && directToolCalls.length > 0; round++) {
           messages.push(assistantMsg)
@@ -837,7 +861,9 @@ export function createLogSolidifier(params: {
             'STAGE_A_TOOL_LOOP',
           )
           if (assistantMsg.stopReason === 'error') break
-          directToolCalls = assistantMsg.content.filter((c): c is ToolCall => c.type === 'toolCall')
+          directToolCalls = assistantMsg.content.filter(
+            (c): c is ToolCall => c.type === 'toolCall' && STAGE_A_COMPAT_TOOLS.has(c.name),
+          )
         }
 
         const postLog = await loadLogById(log.id)
@@ -1299,6 +1325,7 @@ export function createLogSolidifier(params: {
 
     // Tier 2+: Single-flight coalesced Catalog -> OFF/USDA -> Scoped Product Researcher
     const sfKey = buildSingleFlightKey({
+      householdId,
       upc: upcMatch,
       canonicalKey,
       name: comp.name,
@@ -1307,11 +1334,15 @@ export function createLogSolidifier(params: {
 
     const existingPromise = inFlightProductResolutions.get(sfKey)
     if (existingPromise) {
-      return await existingPromise
+      return await raceWithAbort(existingPromise, signal)
     }
 
+    // Decouple internal resolution timeout from individual caller signals so one aborted waiter never poisons sibling callers.
+    const internalAc = new AbortController()
+    const internalTimer = setTimeout(() => internalAc.abort(), 30_000)
+
     const resolveTask = (async (): Promise<SingleFlightProductResolution> => {
-      if (signal.aborted) throw new Error('ABORTED')
+      if (internalAc.signal.aborted) throw new Error('ABORTED')
 
       // 2a. Local Active Catalog / Meilisearch
       const catalogCandidates = await searchActiveCatalogCandidates({
@@ -1526,10 +1557,11 @@ export function createLogSolidifier(params: {
             agentId: 'product-researcher',
             conversationKind: 'background_job',
             householdId,
-            scope: 'site',
+            scope: params.effectiveScope,
             message: researchPrompt,
             sessionOverrides: withEffortOverride(sessionOverrides, 'low'),
             maxSteps: 4,
+            signal: internalAc.signal,
           }),
           25_000,
           'STAGE_B_RESEARCHER',
@@ -1600,8 +1632,9 @@ export function createLogSolidifier(params: {
 
     inFlightProductResolutions.set(sfKey, resolveTask)
     try {
-      return await resolveTask
+      return await raceWithAbort(resolveTask, signal)
     } finally {
+      clearTimeout(internalTimer)
       inFlightProductResolutions.delete(sfKey)
     }
   }
@@ -1771,6 +1804,7 @@ export function createLogSolidifier(params: {
   async function solidify(logId: string, options?: SolidifyOptions): Promise<SolidifyResult> {
     // Re-entry guard directly inside solidify() (not just enqueue()!)
     if (activeJobs.has(logId)) {
+      pendingQueue.delete(logId)
       const existingJob = await jobs.findActiveJobForEntity('food_log', logId, 'solidify_log').catch(() => null)
       return {
         ok: true,
@@ -1781,6 +1815,8 @@ export function createLogSolidifier(params: {
         jobId: existingJob?.id ?? null,
       }
     }
+
+    pendingQueue.delete(logId)
 
     const log = await loadLogById(logId)
     if (!log) {
@@ -1803,14 +1839,24 @@ export function createLogSolidifier(params: {
       }
     }
 
-    const scope: SecretScope =
-      options?.scope !== undefined && options?.scope !== null
-        ? parseProviderScope(options.scope)
-        : isUuid(log.householdId)
-          ? parseProviderScope(`household:${log.householdId}`)
-          : 'site'
+    let scope: SecretScope = 'site'
+    try {
+      scope =
+        options?.scope !== undefined && options?.scope !== null
+          ? parseProviderScope(options.scope)
+          : isUuid(log.householdId)
+            ? parseProviderScope(`household:${log.householdId}`)
+            : 'site'
+    } catch (err) {
+      return {
+        ok: false,
+        logId,
+        status: 'needs_confirm',
+        productId: log.productId,
+        error: err instanceof Error ? err.message : 'Invalid provider scope',
+      }
+    }
 
-    pendingQueue.delete(logId)
     activeJobs.add(logId)
 
     let job: AiJobRecord | null = null
@@ -2405,12 +2451,21 @@ export function createLogSolidifier(params: {
     }
   }
 
+  const MAX_CONCURRENT_SOLIDIFY = 3
+  const STALE_RECOVERY_MS = 180_000
+
   // Retrying a solidify job re-queues the food log and re-runs research on the same `ai_jobs` row.
   jobs.registerRetryHandler('solidify_log', async (job) => {
     const logId = job.entityId ?? (typeof job.payloadJson.logId === 'string' ? job.payloadJson.logId : null)
     if (!logId) throw new Error('Job has no linked food log')
     await setLogStatus(logId, 'queued', 'Re-queued for AI research...')
-    enqueue(logId)
+    const rawScope = typeof job.payloadJson.scope === 'string' ? job.payloadJson.scope : undefined
+    const parsedScope = rawScope
+      ? parseProviderScope(rawScope)
+      : isUuid(job.householdId)
+        ? parseProviderScope(`household:${job.householdId}`)
+        : undefined
+    enqueue(logId, parsedScope, { forceReset: Boolean(job.payloadJson.forceReset) })
   })
 
   function enqueue(logId: string, scope?: SecretScope, options?: { forceReset?: boolean }): void {
@@ -2420,6 +2475,9 @@ export function createLogSolidifier(params: {
       void solidify(logId, {
         ...(scope !== undefined ? { scope } : {}),
         ...(options?.forceReset ? { forceReset: true } : {}),
+      }).catch(() => {
+        pendingQueue.delete(logId)
+        activeJobs.delete(logId)
       })
     })
   }
@@ -2427,35 +2485,99 @@ export function createLogSolidifier(params: {
   // Wire into tools-food-log so `log_meal_capture` (`asyncResearch: true`) queues cleanly!
   setSolidifyEnqueuer(enqueue)
 
-  async function pollQueuedLogs(): Promise<number> {
-    const queuedIds = await dbRuntime.runSafe<string[]>(
+  async function recoverOrphanedWork(): Promise<number> {
+    const cutoff = new Date(Date.now() - STALE_RECOVERY_MS)
+    const now = new Date()
+    let recovered = 0
+
+    await dbRuntime.runSafe(
       async (db) => {
-        const rows = await db
-          .select({ id: foodLogs.id })
+        const staleJobs = await db
+          .update(aiJobs)
+          .set({
+            status: 'failed',
+            currentStep: 'Timed out / interrupted',
+            errorText: 'Interrupted — AI worker restarted or timed out. Tap Retry to run again.',
+            completedAt: now,
+            updatedAt: now,
+          })
+          .where(and(inArray(aiJobs.status, ['queued', 'running']), lt(aiJobs.updatedAt, cutoff)))
+          .returning({ id: aiJobs.id })
+        recovered += staleJobs.length
+
+        const staleLogs = await db
+          .update(foodLogs)
+          .set({
+            enrichmentStatus: 'needs_confirm',
+            enrichmentNotes: 'Background research timed out — tap Re-research or edit macros directly.',
+            updatedAt: now,
+          })
+          .where(and(eq(foodLogs.enrichmentStatus, 'researching'), lt(foodLogs.updatedAt, cutoff)))
+          .returning({ id: foodLogs.id })
+        recovered += staleLogs.length
+      },
+      () => undefined,
+    )
+
+    return recovered
+  }
+
+  async function pollQueuedLogs(): Promise<number> {
+    await recoverOrphanedWork().catch(() => 0)
+
+    const availableSlots = Math.max(0, MAX_CONCURRENT_SOLIDIFY - activeJobs.size - pendingQueue.size)
+    if (availableSlots === 0) return 0
+
+    const queuedRows = await dbRuntime.runSafe<
+      Array<{ id: string; captureGroupId: string | null; captureGroupIndex: number | null }>
+    >(
+      async (db) => {
+        return await db
+          .select({
+            id: foodLogs.id,
+            captureGroupId: foodLogs.captureGroupId,
+            captureGroupIndex: foodLogs.captureGroupIndex,
+          })
           .from(foodLogs)
           .where(eq(foodLogs.enrichmentStatus, 'queued'))
-          .limit(10)
-        return rows.map((r) => r.id)
+          .orderBy(asc(foodLogs.loggedAt), asc(foodLogs.captureGroupIndex))
+          .limit(20)
       },
       () =>
         [...dbRuntime.memory.foodLogs.values()]
           .filter((l) => l.enrichmentStatus === 'queued')
-          .slice(0, 10)
-          .map((l) => l.id),
+          .slice(0, 20)
+          .map((l) => ({
+            id: l.id,
+            captureGroupId: l.captureGroupId ?? null,
+            captureGroupIndex: l.captureGroupIndex ?? null,
+          })),
     )
 
+    // Deduplicate by captureGroupId so a primary log and its split siblings never spawn duplicate Miso jobs
+    const seenGroups = new Set<string>()
+    for (const activeId of [...activeJobs, ...pendingQueue]) {
+      const mem = dbRuntime.memory.foodLogs.get(activeId)
+      if (mem?.captureGroupId) seenGroups.add(mem.captureGroupId)
+    }
+
     let triggered = 0
-    for (const id of queuedIds) {
-      if (!activeJobs.has(id) && !pendingQueue.has(id)) {
-        enqueue(id)
-        triggered++
+    for (const row of queuedRows) {
+      if (triggered >= availableSlots) break
+      if (activeJobs.has(row.id) || pendingQueue.has(row.id)) continue
+      if (row.captureGroupId) {
+        if (seenGroups.has(row.captureGroupId)) continue
+        seenGroups.add(row.captureGroupId)
       }
+      enqueue(row.id)
+      triggered++
     }
     return triggered
   }
 
   function startPoller(intervalMs = 15_000): void {
     if (pollerTimer) return
+    void recoverOrphanedWork().catch(() => 0)
     pollerTimer = setInterval(() => {
       void pollQueuedLogs()
     }, intervalMs)

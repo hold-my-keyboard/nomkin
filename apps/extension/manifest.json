@@ -3,11 +3,14 @@
   "name": "Nomkin — Walmart Cart Companion",
   "version": "0.2.0",
   "description": "User-triggered companion that loads your Nomkin Walmart shopping list directly into your own authenticated Walmart.com pickup/delivery cart.",
-  "permissions": ["storage", "tabs", "activeTab"],
+  "permissions": ["storage", "tabs", "activeTab", "alarms"],
   "host_permissions": [
     "https://www.walmart.com/*",
-    "http://localhost:*/*",
-    "https://*.home.lab/*"
+    "http://localhost:*/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
   ],
   "icons": {
     "16": "icons/icon-16.png",
@@ -30,6 +33,11 @@
     {
       "matches": ["https://www.walmart.com/*"],
       "js": ["content-walmart.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["http://localhost:*/*", "https://*.home.lab/*"],
+      "js": ["content-web.js"],
       "run_at": "document_idle"
     }
   ]

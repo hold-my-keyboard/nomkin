@@ -86,6 +86,7 @@ FROM oven/bun:1.4.5-slim@sha256:b780593f3e10918cbdaec3d5a08d52224b9198069a65eb47
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
+    gosu \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -115,8 +116,9 @@ COPY apps/agents/docs ./apps/agents/docs
 COPY --from=android-builder /mobile-dist /app/apps/web/mobile-dist
 
 # Production build of SvelteKit adapter-bun bundle
-RUN cd apps/web && bun --bun run build && chmod +x /app/apps/web/docker-entrypoint.sh
+RUN cd apps/web && bun --bun run build && chmod +x /app/apps/web/docker-entrypoint.sh && chown -R bun:bun /app
 
+ENV HOME=/tmp
 ENV NODE_ENV=production
 ENV HOST=0.0.0.0
 ENV PORT=3000

@@ -567,3 +567,28 @@ export function isUuid(value: string | undefined | null): value is string {
   if (!value) return false
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
 }
+
+/**
+ * Inserts/updates an entry in an in-memory fallback Map with LRU eviction so long-running
+ * degraded/memory-mode instances stay bounded. Returns evicted keys (if any).
+ */
+export function setBoundedMapEntry<K, V>(
+  map: Map<K, V>,
+  key: K,
+  value: V,
+  maxEntries = 250,
+): K[] {
+  const cap = Math.max(1, Math.floor(maxEntries))
+  if (map.has(key)) {
+    map.delete(key)
+  }
+  map.set(key, value)
+  const evicted: K[] = []
+  while (map.size > cap) {
+    const oldest = map.keys().next()
+    if (oldest.done) break
+    map.delete(oldest.value)
+    evicted.push(oldest.value)
+  }
+  return evicted
+}

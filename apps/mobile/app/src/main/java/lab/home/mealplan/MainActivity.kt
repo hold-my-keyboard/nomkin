@@ -97,6 +97,8 @@ class MainActivity : AppCompatActivity() {
     private var dismissedUpdateCode: Int = -1
     private var availableUpdate: AppUpdateInfo? = null
     private var downloadingUpdate = false
+    private var downloadedUpdateApk: File? = null
+    private var downloadedUpdateKey: String? = null
     private var pendingInstallApk: File? = null
 
     private val unknownSourcesLauncher =
@@ -492,7 +494,7 @@ class MainActivity : AppCompatActivity() {
         connectTimeoutRunnable = timeoutTask
         mainHandler.postDelayed(timeoutTask, 12_000L)
 
-        webView.loadUrl("${proxy.localOrigin()}/m")
+        webView.loadUrl(proxy.bootUrl("/m"))
     }
 
     private fun showErrorOverlay(message: String) {
@@ -1024,7 +1026,14 @@ class MainActivity : AppCompatActivity() {
             )
             setOnClickListener {
                 val upd = availableUpdate ?: return@setOnClickListener
-                if (!downloadingUpdate) startUpdateDownload(upd)
+                if (downloadingUpdate) return@setOnClickListener
+                val key = "${upd.versionCode}:${upd.sha256}"
+                val readyApk = downloadedUpdateApk
+                if (downloadedUpdateKey == key && readyApk != null && readyApk.exists()) {
+                    installDownloadedApk(readyApk)
+                } else {
+                    startUpdateDownload(upd)
+                }
             }
         }
 
@@ -1083,7 +1092,9 @@ class MainActivity : AppCompatActivity() {
         }
         updateProgressBar.visibility = View.GONE
         updateProgressBar.progress = 0
-        updateActionBtn.text = "Update Now"
+        val key = "${update.versionCode}:${update.sha256}"
+        val alreadyReady = downloadedUpdateKey == key && downloadedUpdateApk?.exists() == true
+        updateActionBtn.text = if (alreadyReady) "Install" else "Update Now"
         updateActionBtn.isEnabled = true
         updateLaterBtn.isEnabled = true
         updateBanner.visibility = View.VISIBLE
@@ -1133,6 +1144,8 @@ class MainActivity : AppCompatActivity() {
                 downloadingUpdate = false
                 updateLaterBtn.isEnabled = true
                 if (res.ok && res.file != null) {
+                    downloadedUpdateApk = res.file
+                    downloadedUpdateKey = "${update.versionCode}:${update.sha256}"
                     updateProgressBar.isIndeterminate = false
                     updateProgressBar.progress = 100
                     updateActionBtn.isEnabled = true
@@ -1140,6 +1153,8 @@ class MainActivity : AppCompatActivity() {
                     updateSubtitleText.text = "Verified SHA-256 — opening Android installer…"
                     installDownloadedApk(res.file)
                 } else {
+                    downloadedUpdateApk = null
+                    downloadedUpdateKey = null
                     updateProgressBar.visibility = View.GONE
                     updateActionBtn.isEnabled = true
                     updateActionBtn.text = "Retry"
@@ -1200,7 +1215,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun getTrustHomelabTls(): Boolean {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return prefs.getBoolean(KEY_TRUST_HOMELAB_TLS, true)
+        return prefs.getBoolean(KEY_TRUST_HOMELAB_TLS, false)
     }
 
     private fun getRecentServers(): List<String> {

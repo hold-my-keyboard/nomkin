@@ -63,8 +63,20 @@ import { isUuid, type AgentDbRuntime, type StoredAgentConfigRecord, type StoredP
 
 const DEFAULT_SECRETS_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
 
+function isProductionRuntime(): boolean {
+  return process.env.NODE_ENV === 'production' && process.env.npm_lifecycle_event !== 'build'
+}
+
 export function getSecretsMasterKey(): string {
-  return process.env.SECRETS_MASTER_KEY?.trim() || DEFAULT_SECRETS_KEY
+  const configured = process.env.SECRETS_MASTER_KEY?.trim()
+  if (isProductionRuntime() && (!configured || configured === DEFAULT_SECRETS_KEY)) {
+    throw new Error('SECRETS_MASTER_KEY must be set to a unique 64-hex secret in production')
+  }
+  return configured || DEFAULT_SECRETS_KEY
+}
+
+export function getAgentsApiToken(): string | null {
+  return process.env.AGENTS_API_TOKEN?.trim() || null
 }
 
 export function parseProviderScope(raw?: string | null): SecretScope {
@@ -362,15 +374,38 @@ export function createProviderManager(
 ): ProviderManager {
   const models: MutableModels = createModels()
   const runtimeOverrides = new Map<string, Provider>()
+  const registeredRuntimeModels = new Map<string, Map<string, Model<Api>>>()
   const oauthRefreshInFlight = new Map<string, Promise<{ blob: StoredOAuthBlob; refreshError?: string }>>()
+
+  function syncRuntimeProviderRegistration(provider: Provider): void {
+    const withModels = provider as Provider & { models?: Model<Api>[] }
+    if (!Array.isArray(withModels.models)) {
+      flueSetProvider(provider)
+      models.setProvider(provider)
+      return
+    }
+    let modelMap = registeredRuntimeModels.get(provider.id)
+    if (!modelMap) {
+      modelMap = new Map()
+      registeredRuntimeModels.set(provider.id, modelMap)
+    }
+    for (const m of withModels.models) {
+      modelMap.set(m.id, m)
+    }
+    const mergedProvider = {
+      ...provider,
+      models: [...modelMap.values()],
+    } as Provider
+    flueSetProvider(mergedProvider)
+    models.setProvider(mergedProvider)
+  }
 
   function registerRuntimeProvider(provider: Provider, rawScope: SecretScope = 'site'): void {
     const scope = parseProviderScope(rawScope)
     const scopedId = runtimeProviderIdForScope(scope, provider.id)
     const wrapped = wrapScopedRuntimeProvider(provider, scopedId)
     runtimeOverrides.set(scopeMemoryKey(scope, provider.id), wrapped)
-    models.setProvider(wrapped)
-    flueSetProvider(wrapped)
+    syncRuntimeProviderRegistration(wrapped)
   }
 
   async function loadAgentConfigMap(): Promise<Map<string, StoredAgentConfigRecord>> {
@@ -1363,9 +1398,8 @@ export function createProviderManager(
       api: selectLazyApi(runtimeApi),
     })
 
-    // Wire both @flue/runtime and pi-ai Models collection under scoped runtimeProviderId
-    flueSetProvider(providerInstance)
-    models.setProvider(providerInstance)
+    // Wire both @flue/runtime and pi-ai Models collection under scoped runtimeProviderId safely
+    syncRuntimeProviderRegistration(providerInstance)
 
     return {
       ok: true,

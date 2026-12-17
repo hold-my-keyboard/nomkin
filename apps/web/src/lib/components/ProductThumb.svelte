@@ -19,7 +19,6 @@
 
 <script lang="ts">
   import { Package } from '@lucide/svelte'
-  import { proxiedImageUrl } from './product-api'
 
   interface Props {
     src?: string | null
@@ -30,11 +29,19 @@
 
   let { src = null, alt = '', size = 'md', class: className = '' }: Props = $props()
 
+  function proxiedUrl(url: string | null): string | null {
+    if (!url) return null
+    const trimmed = url.trim()
+    if (!trimmed) return null
+    if (trimmed.startsWith('/api/products/image-proxy') || trimmed.startsWith('data:')) return trimmed
+    if (/^https?:\/\//i.test(trimmed)) return `/api/products/image-proxy?url=${encodeURIComponent(trimmed)}`
+    return null
+  }
+
   // Direct load first, then the SSRF-safe server proxy (hotlink-blocking CDNs), then a placeholder.
-  // Error count is keyed by src so a new product automatically gets a fresh attempt.
   let errState = $state<{ src: string | null; count: number }>({ src: null, count: 0 })
   const errorCount = $derived(errState.src === src ? errState.count : 0)
-  const proxySrc = $derived(src ? proxiedImageUrl(src) : null)
+  const proxySrc = $derived(proxiedUrl(src))
   const currentSrc = $derived(!src ? null : errorCount === 0 ? src : errorCount === 1 && proxySrc ? proxySrc : null)
 
   function handleError() {

@@ -20,7 +20,7 @@
     type HydratedProductPreviewDTO,
   } from '$lib/client/meal-breakdown-api'
   import { researchMobileProduct } from './product-api'
-  import ProductThumb from './ProductThumb.svelte'
+  import ProductThumb from '$lib/components/ProductThumb.svelte'
 
   interface Props {
     open?: boolean

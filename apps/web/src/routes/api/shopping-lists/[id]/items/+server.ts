@@ -1,7 +1,7 @@
 import type { RequestHandler } from './$types'
-import { products, shoppingListItems, shoppingLists } from '@meal-plan/db'
+import { localStores, products, shoppingListItems, shoppingLists } from '@meal-plan/db'
 import { classifyGroceryAisle, normalizeCanonicalIngredientKey } from '@meal-plan/domain'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, inArray, isNull, or } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireHousehold } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
@@ -44,6 +44,19 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
     const incoming = 'items' in parsed ? parsed.items : [parsed]
     const valuesToInsert: Array<typeof shoppingListItems.$inferInsert> = []
 
+    const storeIds = [
+      ...new Set(incoming.map((i) => i.assignedStoreId).filter((id): id is string => Boolean(id))),
+    ]
+    if (storeIds.length > 0) {
+      const ownedStores = await db
+        .select({ id: localStores.id })
+        .from(localStores)
+        .where(and(eq(localStores.householdId, householdId), inArray(localStores.id, storeIds)))
+      if (ownedStores.length !== storeIds.length) {
+        throw new ApiError(404, 'Referenced local store not found in your household')
+      }
+    }
+
     for (const item of incoming) {
       let name = item.name?.trim()
       let productCategory: string | null = null
@@ -51,12 +64,18 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
         const [prod] = await db
           .select({ name: products.name, category: products.category })
           .from(products)
-          .where(eq(products.id, item.productId))
+          .where(
+            and(
+              eq(products.id, item.productId),
+              or(isNull(products.householdId), eq(products.householdId, householdId)),
+            ),
+          )
           .limit(1)
-        if (prod) {
-          if (!name) name = prod.name
-          productCategory = prod.category ?? null
+        if (!prod) {
+          throw new ApiError(404, 'Referenced product not found')
         }
+        if (!name) name = prod.name
+        productCategory = prod.category ?? null
       }
       if (!name) {
         throw new ApiError(400, 'Each shopping list item requires a name or valid productId')

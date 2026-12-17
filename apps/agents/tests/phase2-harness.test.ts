@@ -1,0 +1,131 @@
+import { describe, expect, test } from 'bun:test'
+import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@earendil-works/pi-ai'
+import { AGENT_ROSTER } from '@meal-plan/ai'
+import { BrowserServiceClient } from '@meal-plan/crawler'
+import { createAgentsApp } from '../src/app'
+import { setBoundedMapEntry } from '../src/db'
+import { dispatchTool, type ToolExecutionContext } from '../src/tools/index'
+
+function makeTestApp() {
+  return createAgentsApp({
+    disableDb: true,
+    disableMeili: true,
+    startSolidifierPoller: false,
+  })
+}
+
+function makeToolCtx(app: ReturnType<typeof makeTestApp>, householdId?: string): ToolExecutionContext {
+  return {
+    dbRuntime: app.dbRuntime,
+    providers: app.providers,
+    browserClient: new BrowserServiceClient(),
+    docsManager: app.docsManager,
+    jobs: app.solidifier.jobs,
+    runner: app.runner,
+    householdId,
+    sessionId: 'phase2-harness-session',
+    collectedProductCards: [],
+    collectedLoggedItems: [],
+    trace: [],
+  }
+}
+
+describe('Phase 2 Agent Harness Hardening & Crew Roster', () => {
+  test('AGENT_ROSTER includes Bolt (fitness-coach) & Tally (quest-keeper) with xai default and markdown docs', async () => {
+    const app = makeTestApp()
+    const bolt = AGENT_ROSTER.find((a) => a.id === 'fitness-coach')
+    const tally = AGENT_ROSTER.find((a) => a.id === 'quest-keeper')
+    expect(bolt).toBeDefined()
+    expect(bolt?.defaultProvider).toBe('xai')
+    expect(tally).toBeDefined()
+    expect(tally?.defaultProvider).toBe('xai')
+
+    const docs = await app.docsManager.listDocs()
+    expect(docs.some((d) => d.id === 'profiles/fitness-coach')).toBe(true)
+    expect(docs.some((d) => d.id === 'profiles/quest-keeper')).toBe(true)
+
+    const boltDoc = await app.docsManager.getDoc('profiles/fitness-coach')
+    const tallyDoc = await app.docsManager.getDoc('profiles/quest-keeper')
+    expect(boltDoc?.effectiveMarkdown.toLowerCase()).toContain('pediatric safety')
+    expect(tallyDoc?.effectiveMarkdown.toLowerCase()).toContain('pediatric safety')
+
+    await app.close()
+  })
+
+  test('dispatchTool rejects household-scoped tools when householdId is missing', async () => {
+    const app = makeTestApp()
+    const res = await dispatchTool('get_household_overview', {}, makeToolCtx(app, undefined))
+    expect(res.ok).toBe(false)
+    expect(res.output).toContain('requires an active householdId context')
+
+    const resOk = await dispatchTool('get_household_overview', {}, makeToolCtx(app, '11111111-1111-4111-8111-111111111111'))
+    expect(resOk.ok).toBe(true)
+    await app.close()
+  })
+
+  test('runner retries transient 429 errors, breaks identical 3-step tool loops, and omits duplicate tool paragraphs', async () => {
+    const app = makeTestApp()
+    const faux = fauxProvider({
+      provider: 'faux-harness',
+      models: [{ id: 'grok-faux-4', reasoning: false, input: ['text'], contextWindow: 128000 }],
+    })
+    const hhId = '11111111-1111-4111-8111-111111111111'
+    app.providers.registerRuntimeProvider(faux.provider, `household:${hhId}`)
+
+    let calls = 0
+    faux.setResponses([
+      () => {
+        calls += 1
+        return fauxAssistantMessage([], {
+          stopReason: 'error',
+          errorMessage: 'HTTP 429 rate limit exceeded',
+        })
+      },
+      (piContext) => {
+        calls += 1
+        const sysMsg = piContext.messages.find((m) => m.role === 'system')
+        const sysText = typeof sysMsg?.content === 'string' ? sysMsg.content : ''
+        expect(sysText).not.toContain('## Active Tools Guidance')
+        return fauxAssistantMessage([fauxToolCall('get_household_overview', {})], { stopReason: 'toolUse' })
+      },
+      () => {
+        calls += 1
+        return fauxAssistantMessage([fauxToolCall('get_household_overview', {})], { stopReason: 'toolUse' })
+      },
+      () => {
+        calls += 1
+        return fauxAssistantMessage([fauxToolCall('get_household_overview', {})], { stopReason: 'toolUse' })
+      },
+      () => {
+        calls += 1
+        return fauxAssistantMessage([fauxText('Loop recovered cleanly after transient retry!')], { stopReason: 'stop' })
+      },
+    ])
+
+    const result = await app.runner.runTurn({
+      agentId: 'kitchen-chat',
+      householdId: hhId,
+      message: 'Check my household',
+      maxSteps: 6,
+      retryBaseDelayMs: 5,
+      sessionOverrides: { model: { provider: 'faux-harness', model: 'grok-faux-4' } },
+    })
+
+    expect(result.ok).toBe(true)
+    expect(result.response).toContain('Loop recovered cleanly after transient retry!')
+    // 1 initial transient 429 + 3 identical tool calls (loop broken at step 3) + 1 final synthesis = 5 calls
+    expect(calls).toBe(5)
+    await app.close()
+  })
+
+  test('setBoundedMapEntry enforces LRU capacity without leaking memory', () => {
+    const map = new Map<string, number>()
+    setBoundedMapEntry(map, 'a', 1, 3)
+    setBoundedMapEntry(map, 'b', 2, 3)
+    setBoundedMapEntry(map, 'c', 3, 3)
+    setBoundedMapEntry(map, 'a', 10, 3)
+    const evicted = setBoundedMapEntry(map, 'd', 4, 3)
+    expect(evicted).toEqual(['b'])
+    expect([...map.keys()]).toEqual(['c', 'a', 'd'])
+  })
+})

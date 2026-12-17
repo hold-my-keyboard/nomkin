@@ -469,7 +469,7 @@
       })
       themeObserver.observe(document.documentElement, {
         attributes: true,
-        attributeFilter: ['class', 'data-theme', 'data-theme-mode', 'style'],
+        attributeFilter: ['class', 'data-theme', 'data-mode', 'data-theme-mode', 'style'],
       })
 
       syncHomeMarker()

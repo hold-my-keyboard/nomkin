@@ -85,7 +85,68 @@
   // Household editable fields
   let hhName = $state('')
   let hhZip = $state('')
+  let hhTimezone = $state('America/New_York')
   let hhBudgetDollars = $state('220')
+
+  const TIMEZONE_OPTIONS: SelectOption[] = [
+    { value: 'America/New_York', label: 'Eastern (America/New_York)' },
+    { value: 'America/Chicago', label: 'Central (America/Chicago)' },
+    { value: 'America/Denver', label: 'Mountain (America/Denver)' },
+    { value: 'America/Phoenix', label: 'Arizona (America/Phoenix)' },
+    { value: 'America/Los_Angeles', label: 'Pacific (America/Los_Angeles)' },
+    { value: 'America/Anchorage', label: 'Alaska (America/Anchorage)' },
+    { value: 'Pacific/Honolulu', label: 'Hawaii (Pacific/Honolulu)' },
+    { value: 'Europe/London', label: 'London (Europe/London)' },
+    { value: 'UTC', label: 'UTC' },
+  ]
+
+  interface MemoryRow {
+    id: string
+    category: string
+    fact: string
+  }
+  let aiMemories = $state<MemoryRow[]>([])
+  let newMemoryFact = $state('')
+  let newMemoryCat = $state<'preference' | 'allergy_note' | 'schedule' | 'equipment' | 'goal_context' | 'favorite_food'>('preference')
+  let savingMemory = $state(false)
+
+  async function loadAiMemories() {
+    try {
+      const res = await fetch('/api/memories')
+      if (res.ok) {
+        const d = await res.json()
+        aiMemories = d.memories ?? []
+      }
+    } catch {
+      // non-fatal
+    }
+  }
+
+  async function addAiMemory(e: Event) {
+    e.preventDefault()
+    if (!newMemoryFact.trim()) return
+    savingMemory = true
+    try {
+      const res = await fetch('/api/memories', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ memberId: null, category: newMemoryCat, fact: newMemoryFact.trim() }),
+      })
+      if (res.ok) {
+        newMemoryFact = ''
+        await loadAiMemories()
+      }
+    } finally {
+      savingMemory = false
+    }
+  }
+
+  async function deleteAiMemory(id: string) {
+    const res = await fetch(`/api/memories/${encodeURIComponent(id)}`, { method: 'DELETE' })
+    if (res.ok) {
+      aiMemories = aiMemories.filter((m) => m.id !== id)
+    }
+  }
   let hhRadius = $state(15)
   let hhEquipment = $state<string[]>([])
   let hhDinnerware = $state<DinnerwareProfile[]>([])
@@ -175,6 +236,9 @@
       if (res.household) {
         hhName = res.household.name
         hhZip = res.household.zipCode ?? ''
+        hhTimezone =
+          res.household.timezone ??
+          (typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/New_York' : 'America/New_York')
         hhBudgetDollars = res.household.weeklyGroceryBudgetCents
           ? String(Math.round(res.household.weeklyGroceryBudgetCents / 100))
           : ''
@@ -182,6 +246,7 @@
         hhEquipment = [...(res.household.kitchenEquipment ?? [])]
         hhDinnerware = [...(res.household.dinnerwareProfiles ?? [])]
       }
+      void loadAiMemories()
     } catch (err) {
       appState.pushToast(err instanceof Error ? err.message : 'Failed to load family settings', 'danger')
     } finally {
@@ -211,6 +276,7 @@
       await api.updateHousehold({
         name: hhName.trim() || 'My Family Kitchen',
         zipCode: hhZip.trim() || null,
+        timezone: hhTimezone || null,
         maxTravelMiles: hhRadius,
         weeklyGroceryBudgetCents: hhBudgetDollars ? Math.round(Number(hhBudgetDollars) * 100) : null,
         kitchenEquipment: hhEquipment,
@@ -460,6 +526,16 @@
           class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg disabled:opacity-60"
         />
       </label>
+      <div class="sm:col-span-2 space-y-1">
+        <span class="text-muted block">Household Timezone (dates &amp; streaks)</span>
+        <Select
+          ariaLabel="Household IANA timezone"
+          items={TIMEZONE_OPTIONS}
+          value={hhTimezone}
+          disabled={!canEdit}
+          onchange={(v) => (hhTimezone = v)}
+        />
+      </div>
     </div>
   </Card>
 
@@ -889,4 +965,57 @@
       </div>
     </Card>
   </div>
+
+  <!-- Household AI Memories (Remembered automatically by Pip, Bolt, Tally & Miso) -->
+  <Card title="Crew AI Memories" subtitle="Facts saved here are always remembered by Pip, Miso, Bolt, and Tally across chats">
+    <div class="space-y-3">
+      <form onsubmit={addAiMemory} class="flex flex-wrap gap-2">
+        <select
+          bind:value={newMemoryCat}
+          aria-label="Memory category"
+          class="h-9 rounded-lg border border-input bg-surface-raised px-2.5 text-xs text-fg"
+        >
+          <option value="preference">Preference</option>
+          <option value="favorite_food">Favorite Food</option>
+          <option value="schedule">Schedule</option>
+          <option value="equipment">Equipment</option>
+          <option value="allergy_note">Allergy / Dislike</option>
+          <option value="goal_context">Goal Context</option>
+        </select>
+        <input
+          type="text"
+          bind:value={newMemoryFact}
+          disabled={!canEdit}
+          placeholder="e.g. We prefer air-fryer chicken on soccer nights, or Morning workout 7am"
+          class="h-9 flex-1 min-w-[14rem] rounded-lg border border-input bg-surface-raised px-3 text-xs text-fg"
+        />
+        <Button type="submit" size="sm" variant="primary" disabled={!canEdit || savingMemory}>
+          <Plus class="h-3.5 w-3.5" /> Remember
+        </Button>
+      </form>
+
+      {#if aiMemories.length === 0}
+        <p class="text-xs text-muted">No memories saved yet — add any standing preferences or family schedule habits above.</p>
+      {:else}
+        <div class="flex flex-wrap gap-2">
+          {#each aiMemories as mem (mem.id)}
+            <span class="inline-flex items-center gap-1.5 rounded-xl border border-border bg-surface-raised px-2.5 py-1 text-xs text-fg">
+              <Badge tone="neutral">{mem.category}</Badge>
+              <span>{mem.fact}</span>
+              {#if canEdit}
+                <button
+                  type="button"
+                  onclick={() => void deleteAiMemory(mem.id)}
+                  aria-label="Delete memory"
+                  class="text-muted hover:text-danger cursor-pointer"
+                >
+                  <Trash2 class="h-3 w-3" />
+                </button>
+              {/if}
+            </span>
+          {/each}
+        </div>
+      {/if}
+    </div>
+  </Card>
 </div>

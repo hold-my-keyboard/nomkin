@@ -16,6 +16,7 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.UnknownHostException
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.concurrent.ExecutorService
@@ -44,7 +45,7 @@ data class ServerProbeResult(
  */
 class LocalLoopbackProxy(
     initialTargetUrl: String = "",
-    initialTrustHomelabTls: Boolean = true,
+    initialTrustHomelabTls: Boolean = false,
     private val preferredPort: Int = 18473,
 ) {
     @Volatile
@@ -55,6 +56,11 @@ class LocalLoopbackProxy(
 
     @Volatile
     var trustHomelabTls: Boolean = initialTrustHomelabTls
+
+    private val sessionToken: String = ByteArray(24).let { bytes ->
+        SecureRandom().nextBytes(bytes)
+        bytes.joinToString("") { "%02x".format(it) }
+    }
 
     var boundPort: Int = preferredPort
         private set
@@ -68,6 +74,12 @@ class LocalLoopbackProxy(
     private val homelabTlsClient: OkHttpClient = buildClient(trustLocalSelfSigned = true, readSec = 190, connectSec = 10)
 
     fun localOrigin(): String = "http://127.0.0.1:$boundPort"
+
+    fun bootUrl(nextPath: String = "/m"): String {
+        val safeNext = if (nextPath.startsWith("/")) nextPath else "/$nextPath"
+        val encNext = java.net.URLEncoder.encode(safeNext, "UTF-8")
+        return "${localOrigin()}/_nomkin_boot?token=$sessionToken&next=$encNext"
+    }
 
     fun start(): Int {
         if (running.getAndSet(true)) return boundPort
@@ -262,6 +274,43 @@ class LocalLoopbackProxy(
                             contentType = value
                         }
                     }
+                }
+
+                // Local loopback boot endpoint issues HttpOnly session cookie scoped to this process
+                if (method == "GET" && rawTarget.startsWith("/_nomkin_boot")) {
+                    val query = rawTarget.substringAfter('?', "")
+                    val params = query.split('&').mapNotNull { kv ->
+                        val eq = kv.indexOf('=')
+                        if (eq <= 0) null
+                        else java.net.URLDecoder.decode(kv.substring(0, eq), "UTF-8") to
+                            java.net.URLDecoder.decode(kv.substring(eq + 1), "UTF-8")
+                    }.toMap()
+                    val tok = params["token"]
+                    val nextRaw = params["next"] ?: "/m"
+                    val safeNext = if (nextRaw.startsWith("/") && !nextRaw.startsWith("//")) nextRaw else "/m"
+                    if (tok == null || !MessageDigest.isEqual(tok.toByteArray(Charsets.UTF_8), sessionToken.toByteArray(Charsets.UTF_8))) {
+                        writeSimpleError(output, 403, "Forbidden: invalid loopback token")
+                        return
+                    }
+                    val resp = "HTTP/1.1 302 Found\r\n" +
+                        "Location: $safeNext\r\n" +
+                        "Set-Cookie: __nomkin_proxy=$sessionToken; Path=/; HttpOnly; SameSite=Strict\r\n" +
+                        "Content-Length: 0\r\n" +
+                        "Connection: close\r\n\r\n"
+                    output.write(resp.toByteArray(Charsets.US_ASCII))
+                    output.flush()
+                    return
+                }
+
+                val cookieHeader = headers.firstOrNull { it.first.equals("cookie", ignoreCase = true) }?.second.orEmpty()
+                val cookieMatch = cookieHeader
+                    .split(';')
+                    .map { it.trim() }
+                    .firstOrNull { it.startsWith("__nomkin_proxy=") }
+                    ?.substringAfter("__nomkin_proxy=")
+                if (cookieMatch == null || !MessageDigest.isEqual(cookieMatch.toByteArray(Charsets.UTF_8), sessionToken.toByteArray(Charsets.UTF_8))) {
+                    writeSimpleError(output, 403, "Forbidden: missing local proxy session")
+                    return
                 }
 
                 val bodyBytes: ByteArray? = when {

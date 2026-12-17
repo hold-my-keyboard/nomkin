@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte'
+  import { onDestroy, untrack } from 'svelte'
   import type { ScaleReferenceKind } from '@meal-plan/domain'
   import { Badge, Button, Dialog, VoiceInput } from '@meal-plan/ui'
   import {
@@ -44,7 +44,7 @@
     resolveInitialModalTime,
     toLocalIsoDate,
   } from '$lib/client/time-slots'
-  import ProductThumb from '../../../routes/m/_components/ProductThumb.svelte'
+  import ProductThumb from '$lib/components/ProductThumb.svelte'
 
   export type AddFoodMode = 'describe' | 'search' | 'photo' | 'barcode' | 'manual'
 
@@ -230,6 +230,14 @@
     }
     barcodeScanning = false
   }
+
+  onDestroy(() => {
+    stopBarcodeCamera()
+    if (searchDebounce) {
+      clearTimeout(searchDebounce)
+      searchDebounce = null
+    }
+  })
 
   function resetAll() {
     stopBarcodeCamera()
@@ -593,6 +601,10 @@
         video: { facingMode: { ideal: 'environment' } },
         audio: false,
       })
+      if (!open || mode !== 'barcode') {
+        stopBarcodeCamera()
+        return
+      }
       barcodeScanning = true
       await new Promise((r) => setTimeout(r, 60))
       if (videoEl) {

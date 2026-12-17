@@ -11,13 +11,14 @@ import { searchUsdaFoodDataCentral } from '@meal-plan/nutrition'
 import { and, eq, inArray } from 'drizzle-orm'
 import { z } from 'zod'
 import { callAgentsJson } from '$lib/server/agents-proxy'
-import { getAgentsUrl } from '$lib/server/env'
+import { getAgentsAuthHeaders, getAgentsUrl } from '$lib/server/env'
 import { requireHousehold } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
 import { hydrateSingleFoodLog, recomputeAndPersistLogRollup } from '$lib/server/food-logs'
 import { ApiError, apiOk, handleApiError, isUuid, parseOptionalJsonBody } from '$lib/server/http'
 import { attachListingsToProducts, searchProductsCatalog } from '$lib/server/products'
 import { createSseResponse } from '$lib/server/sse'
+import { sanitizeSessionOverrides } from '$lib/server/session-overrides'
 
 const ResearchItemSchema = z.object({
   query: z.string().trim().max(300).optional(),
@@ -401,11 +402,12 @@ async function bindProductToLogItem(
 
 export const POST: RequestHandler = async ({ locals, params, request, url }) => {
   try {
-    const { householdId } = await requireHousehold(locals)
+    const { user, householdId } = await requireHousehold(locals)
     if (!isUuid(params.id) || !isUuid(params.itemId)) {
       throw new ApiError(400, 'Invalid food log or item ID')
     }
     const body = await parseOptionalJsonBody(request, ResearchItemSchema)
+    const safeOverrides = sanitizeSessionOverrides(body.sessionOverrides, { isSiteAdmin: user.isAdmin })
     const db = getDb()
 
     // Verify ownership (`log.householdId === householdId && item.foodLogId === params.id`)
@@ -489,6 +491,7 @@ export const POST: RequestHandler = async ({ locals, params, request, url }) => 
               headers: {
                 'Content-Type': 'application/json',
                 Accept: 'text/event-stream',
+                ...getAgentsAuthHeaders(),
               },
               body: JSON.stringify({
                 householdId,
@@ -497,7 +500,7 @@ export const POST: RequestHandler = async ({ locals, params, request, url }) => 
                 message: buildResearchPrompt(searchQuery, existingItem),
                 sessionOverrides: {
                   effort: 'low',
-                  ...(body.sessionOverrides ?? {}),
+                  ...(safeOverrides ?? {}),
                 },
                 maxSteps: 4,
               }),
@@ -727,7 +730,7 @@ export const POST: RequestHandler = async ({ locals, params, request, url }) => 
         message: buildResearchPrompt(searchQuery, existingItem),
         sessionOverrides: {
           effort: 'low',
-          ...(body.sessionOverrides ?? {}),
+          ...(safeOverrides ?? {}),
         },
         maxSteps: 4,
       },

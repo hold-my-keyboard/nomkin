@@ -33,7 +33,7 @@ describe('@meal-plan/agents', () => {
     const health = (await healthRes.json()) as { ok: boolean; agents: number; docs: number; queueDepth: number }
     expect(health.ok).toBe(true)
     expect(health.agents).toBe(AGENT_ROSTER.length)
-    expect(health.docs).toBe(13)
+    expect(health.docs).toBe(15)
     expect(health.queueDepth).toBe(0)
 
     const listRes = await ctx.app.request('/api/agents')
@@ -105,7 +105,7 @@ describe('@meal-plan/agents', () => {
       docs: Array<{ id: string; title: string; hasOverride: boolean; sectionsCount: number }>
     }
     expect(listBody.ok).toBe(true)
-    expect(listBody.docs.length).toBe(13)
+    expect(listBody.docs.length).toBe(15)
     expect(listBody.docs.some((d) => d.id === 'profiles/kitchen-chat')).toBe(true)
     expect(listBody.docs.some((d) => d.id === 'profiles/product-researcher')).toBe(true)
     expect(listBody.docs.some((d) => d.id === 'profiles/log-solidifier')).toBe(true)

@@ -8,6 +8,7 @@ import { requireUser } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
 import { apiOk, handleApiError, isUuid, parseJsonBody } from '$lib/server/http'
 import { attachListingsToProducts, searchProductsCatalog, type ProductWithListings } from '$lib/server/products'
+import { sanitizeSessionOverrides } from '$lib/server/session-overrides'
 
 const ResearchProductSchema = z.object({
   query: z.string().trim().min(2, 'Please enter a product or swap query').max(500),
@@ -139,9 +140,10 @@ async function hydrateProductCards(rawCards: unknown): Promise<Array<ProductWith
 
 export const POST: RequestHandler = async ({ locals, request }) => {
   try {
-    requireUser(locals ?? ({} as App.Locals))
+    const user = requireUser(locals ?? ({} as App.Locals))
     const body = await parseJsonBody(request, ResearchProductSchema)
     const householdId = locals.householdId ?? undefined
+    const safeOverrides = sanitizeSessionOverrides(body.sessionOverrides, { isSiteAdmin: user.isAdmin })
     const discovery = body.mode === 'discover' || (body.mode !== 'single' && isDiscoveryQuery(body.query))
     const jobId = await startResearchJob({
       householdId: isUuid(householdId) ? householdId : null,
@@ -151,7 +153,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 
     const overrides: Record<string, unknown> = {
       effort: 'low',
-      ...(body.sessionOverrides ?? {}),
+      ...(safeOverrides ?? {}),
     }
 
     const agentRes = await callAgentsJson<Record<string, unknown>>('/api/agents/product-researcher/turn', {

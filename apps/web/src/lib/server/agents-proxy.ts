@@ -1,4 +1,4 @@
-import { getAgentsUrl } from './env'
+import { getAgentsAuthHeaders, getAgentsUrl } from './env'
 
 export interface AgentsProxyResult<T = Record<string, unknown>> {
   ok: boolean
@@ -21,10 +21,12 @@ export async function callAgentsJson<T = Record<string, unknown>>(
   try {
     const res = await fetch(url, {
       method,
-      headers:
-        options?.body !== undefined
+      headers: {
+        ...getAgentsAuthHeaders(),
+        ...(options?.body !== undefined
           ? { 'Content-Type': 'application/json', Accept: 'application/json' }
-          : { Accept: 'application/json' },
+          : { Accept: 'application/json' }),
+      },
       body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
       signal: AbortSignal.timeout(options?.timeoutMs ?? 60_000),
     })
@@ -70,7 +72,7 @@ export function triggerSolidifyAsync(
   const url = `${getAgentsUrl()}/api/solidify/${encodeURIComponent(logId)}`
   void fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...getAgentsAuthHeaders() },
     body: JSON.stringify({ background: true, ...(payload ?? {}) }),
     signal: AbortSignal.timeout(10_000),
   }).catch(() => {

@@ -1,5 +1,6 @@
 import {
   calculateDailyTargets,
+  computeAgeYearsFromBirthDate,
   type ActivityLevel,
   type GoalKind,
   type TargetCalculation,
@@ -9,9 +10,11 @@ export interface MemberBiometricDraft {
   role: 'owner' | 'adult' | 'child'
   isManagedProfile?: boolean
   birthYear?: number | null
+  birthDate?: string | null
   sex?: 'male' | 'female' | 'unspecified' | null
   heightCm?: number | null
   weightKg?: number | null
+  bodyFatPct?: number | null
   activityLevel?: ActivityLevel | null
   goalKind?: GoalKind | null
   dailyCalorieTarget?: number | null
@@ -43,10 +46,13 @@ export function computeMemberTargets(
   opts?: { preserveExplicitAdultTargets?: boolean },
 ): ComputedMemberTargets {
   const currentYear = new Date().getFullYear()
+  const birthDateAge = computeAgeYearsFromBirthDate(draft.birthDate)
   const rawAge =
-    typeof draft.birthYear === 'number' && draft.birthYear > 1900 && draft.birthYear <= currentYear
-      ? currentYear - draft.birthYear
-      : null
+    birthDateAge !== null
+      ? birthDateAge
+      : typeof draft.birthYear === 'number' && draft.birthYear > 1900 && draft.birthYear <= currentYear
+        ? currentYear - draft.birthYear
+        : null
 
   const isPediatric =
     draft.role === 'child' ||
@@ -68,9 +74,11 @@ export function computeMemberTargets(
 
   const targetCalculation = calculateDailyTargets({
     ageYears,
+    birthDate: draft.birthDate,
     sex,
     heightCm,
     weightKg,
+    bodyFatPct: isPediatric ? null : draft.bodyFatPct,
     activityLevel,
     goal: effectiveGoalKind,
     isChild: isPediatric,

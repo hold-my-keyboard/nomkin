@@ -209,15 +209,22 @@ object AppUpdater {
                     return UpdateDownloadResult(ok = false, message = "Downloaded APK was unexpectedly small ($downloaded bytes).")
                 }
 
-                if (update.sha256.length == 64) {
-                    val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-                    if (!actualSha.equals(update.sha256, ignoreCase = true)) {
-                        partFile.delete()
-                        return UpdateDownloadResult(
-                            ok = false,
-                            message = "APK integrity check failed (SHA-256 mismatch). Try again.",
-                        )
-                    }
+                val expectedSha = update.sha256.trim().lowercase()
+                if (!Regex("^[0-9a-f]{64}$").matches(expectedSha)) {
+                    partFile.delete()
+                    return UpdateDownloadResult(
+                        ok = false,
+                        message = "Release manifest is missing a valid SHA-256 checksum.",
+                    )
+                }
+
+                val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+                if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+                    partFile.delete()
+                    return UpdateDownloadResult(
+                        ok = false,
+                        message = "APK integrity check failed (SHA-256 mismatch). Try again.",
+                    )
                 }
 
                 if (!partFile.renameTo(finalFile)) {

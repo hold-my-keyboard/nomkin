@@ -958,23 +958,22 @@ describe('Capabilities API, Voice Session gating & Transcribe prompt alignment',
     }
   })
 
-  test('expired OAuth row with stored encryptedSecret evaluates configured: false and blank customHeaders evaluates configured: false', () => {
-    const encOAuth = encryptProviderSecret(
+  test('expired OAuth row without refresh evaluates configured: false (with refresh stays configured: true) and blank customHeaders evaluates configured: false', () => {
+    const encOAuthNoRefresh = encryptProviderSecret(
       JSON.stringify({
         access: 'expired-access-tok',
-        refresh: 'ref-tok',
         expires: Date.now() - 60_000,
       }),
     )
-    const expiredOAuth = sanitizeProviderRecord(findBuiltinProvider('xai'), {
+    const expiredOAuthNoRefresh = sanitizeProviderRecord(findBuiltinProvider('xai'), {
       id: 'xai',
       lane: 'chat',
       label: 'xAI / Grok',
       runtimeApi: 'openai-completions',
       baseUrl: 'https://api.x.ai/v1',
       authMode: 'oauth',
-      encryptedSecret: encOAuth.encryptedSecret,
-      secretMask: encOAuth.secretMask,
+      encryptedSecret: encOAuthNoRefresh.encryptedSecret,
+      secretMask: encOAuthNoRefresh.secretMask,
       oauthAccountEmail: 'user@x.test',
       oauthExpiresAt: new Date(Date.now() - 60_000),
       isCustom: false,
@@ -987,7 +986,37 @@ describe('Capabilities API, Voice Session gating & Transcribe prompt alignment',
       configJson: {},
       updatedAt: new Date(),
     })
-    expect(expiredOAuth.configured).toBe(false)
+    expect(expiredOAuthNoRefresh.configured).toBe(false)
+
+    const encOAuthWithRefresh = encryptProviderSecret(
+      JSON.stringify({
+        access: 'expired-access-tok',
+        refresh: 'ref-tok',
+        expires: Date.now() - 60_000,
+      }),
+    )
+    const expiredOAuthWithRefresh = sanitizeProviderRecord(findBuiltinProvider('xai'), {
+      id: 'xai',
+      lane: 'chat',
+      label: 'xAI / Grok',
+      runtimeApi: 'openai-completions',
+      baseUrl: 'https://api.x.ai/v1',
+      authMode: 'oauth',
+      encryptedSecret: encOAuthWithRefresh.encryptedSecret,
+      secretMask: encOAuthWithRefresh.secretMask,
+      oauthAccountEmail: 'user@x.test',
+      oauthExpiresAt: new Date(Date.now() - 60_000),
+      isCustom: false,
+      enabled: true,
+      verified: true,
+      lastTestedAt: new Date(),
+      lastTestLatencyMs: 25,
+      lastTestMessage: 'ok',
+      lastTestError: null,
+      configJson: {},
+      updatedAt: new Date(),
+    })
+    expect(expiredOAuthWithRefresh.configured).toBe(true)
 
     const blankHeaderCustom = sanitizeProviderRecord(undefined, {
       id: 'custom-blank-header',

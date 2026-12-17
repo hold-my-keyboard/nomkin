@@ -2,7 +2,7 @@ import type { RequestHandler } from './$types'
 import { products, productStoreListings } from '@meal-plan/db'
 import { normalizeCanonicalIngredientKey, proteinPer100Kcal } from '@meal-plan/domain'
 import { lookupOpenFoodFactsByBarcode } from '@meal-plan/nutrition'
-import { and, eq, inArray, isNull, or } from 'drizzle-orm'
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import { requireUser } from '$lib/server/auth'
 import { getDb, syncProductsToMeili } from '$lib/server/db'
 import { ApiError, apiOk, handleApiError, isUuid } from '$lib/server/http'
@@ -118,6 +118,7 @@ export const GET: RequestHandler = async ({ locals, params }) => {
           })
           .onConflictDoUpdate({
             target: products.externalId,
+            targetWhere: sql`household_id IS NULL AND external_id IS NOT NULL`,
             set: {
               name: external.name,
               brand: external.brand,

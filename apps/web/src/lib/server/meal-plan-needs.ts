@@ -15,6 +15,7 @@ import {
 } from '@meal-plan/db'
 import {
   aggregateMealPlanNeeds,
+  getLocalMondayDateKey,
   type AggregatedMealPlanNeed,
   type MealPlanNeedInput,
 } from '@meal-plan/domain'
@@ -23,11 +24,8 @@ import { hydrateRecipesForHousehold } from './cookbook-recipes'
 
 export const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
-export function getCurrentMondayIso(now = new Date()): string {
-  const day = now.getUTCDay()
-  const diff = day === 0 ? -6 : 1 - day
-  const monday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + diff))
-  return monday.toISOString().slice(0, 10)
+export function getCurrentMondayIso(now = new Date(), timeZone?: string | null): string {
+  return getLocalMondayDateKey(now, timeZone)
 }
 
 export function toUtcMondayIso(isoDate: string): string {

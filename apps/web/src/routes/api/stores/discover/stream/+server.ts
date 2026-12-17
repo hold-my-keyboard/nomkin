@@ -11,7 +11,7 @@ import { and, eq } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireHousehold } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
-import { getAgentsUrl } from '$lib/server/env'
+import { getAgentsAuthHeaders, getAgentsUrl } from '$lib/server/env'
 import { handleApiError, ApiError, parseOptionalJsonBody } from '$lib/server/http'
 import { householdScope } from '$lib/server/providers'
 import {
@@ -497,7 +497,11 @@ Execute in 3 fast steps:
             try {
               const agentRes = await fetch(`${getAgentsUrl()}/api/agents/store-scout/turn/stream`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+                headers: {
+                  'Content-Type': 'application/json',
+                  Accept: 'text/event-stream',
+                  ...getAgentsAuthHeaders(),
+                },
                 body: JSON.stringify({
                   householdId,
                   scope: householdScope(householdId),

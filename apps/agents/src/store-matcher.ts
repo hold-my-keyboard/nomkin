@@ -454,7 +454,15 @@ export function createLocalStoreMatcher(deps: LocalStoreMatcherDependencies): Lo
 
       // Verify persisted product is active and check listings for approved store match
       const approvedChainMap = new Map(params.approvedStores.map((s) => [s.chainSlug.toLowerCase(), s]))
-      const storeMatch = await dbRuntime.runSafe(
+      const storeMatch = await dbRuntime.runSafe<{
+        productId: string
+        name: string
+        brand: string | null
+        preferredStoreId: string | null
+        storeListingId: string | null
+        priceCents: number | null
+        confidence: number
+      } | null>(
         async (db) => {
           if (!isUuid(card.id)) return null
           const [prod] = await db

@@ -5,10 +5,11 @@
     label: string
     unit?: string
     color?: string
+    overColor?: string
     size?: number
   }
 
-  let { value, target, label, unit = 'kcal', color = 'var(--mp-primary)', size = 112 }: Props = $props()
+  let { value, target, label, unit = 'kcal', color = 'var(--mp-primary)', overColor = color, size = 112 }: Props = $props()
 
   const stroke = 9
   const radius = $derived((size - stroke) / 2)
@@ -34,7 +35,7 @@
         cy={size / 2}
         r={radius}
         fill="none"
-        stroke={value > target ? 'var(--mp-danger)' : color}
+        stroke={value > target ? overColor : color}
         stroke-width={stroke}
         stroke-linecap="round"
         stroke-dasharray={circumference}

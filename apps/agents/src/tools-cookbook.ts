@@ -44,7 +44,7 @@ import type { AiJobManager } from './jobs'
 import { createRecipeHunter, type RecipeHunter } from './recipe-hunter'
 import type { AgentRunner } from './runner'
 import { createLocalStoreMatcher, type LocalStoreMatcher } from './store-matcher'
-import type { RegisteredTool, ToolExecutionContext } from './tools'
+import type { RegisteredTool, ToolExecutionContext } from './tools/types'
 
 export interface CookbookToolsDependencies {
   jobs?: AiJobManager

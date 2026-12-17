@@ -3,7 +3,7 @@ import { recipes } from '@meal-plan/db'
 import { and, eq, isNull } from 'drizzle-orm'
 import { assertAdultOrAdmin, requireHousehold } from '$lib/server/auth-guards'
 import { getDb } from '$lib/server/db'
-import { getAgentsUrl } from '$lib/server/env'
+import { getAgentsAuthHeaders, getAgentsUrl } from '$lib/server/env'
 import { ApiError, handleApiError, isUuid } from '$lib/server/http'
 import { householdScope } from '$lib/server/providers'
 import { runLocalDeterministicPromoteAnalysis } from '$lib/server/recipes'
@@ -67,6 +67,7 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
               headers: {
                 'Content-Type': 'application/json',
                 Accept: 'text/event-stream, application/json',
+                ...getAgentsAuthHeaders(),
               },
               body: JSON.stringify({
                 recipeId,

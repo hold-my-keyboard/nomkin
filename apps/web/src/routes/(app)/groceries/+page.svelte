@@ -3,10 +3,12 @@
   import { page } from '$app/state'
   import {
     classifyGroceryAisle,
+    estimateShoppingLineTotalCents,
     formatCents,
     GROCERY_AISLES,
     type GroceryAisle,
   } from '@meal-plan/domain'
+  import { sanitizeHref } from '$lib/client/markdown'
   import { buildStoreSearchDeepLink } from '@meal-plan/stores'
   import { Badge, Button, Card, Dialog } from '@meal-plan/ui'
   import {
@@ -98,7 +100,16 @@
     const progressPct = totalCount > 0 ? Math.round((checkedCount / totalCount) * 100) : 0
     const estimatedRemainingCents = items
       .filter((i) => !i.checked && typeof i.estimatedPriceCents === 'number' && i.estimatedPriceCents > 0)
-      .reduce((sum, i) => sum + Math.round((i.estimatedPriceCents ?? 0) * Math.max(1, i.quantity)), 0)
+      .reduce(
+        (sum, i) =>
+          sum +
+          estimateShoppingLineTotalCents({
+            estimatedPriceCents: i.estimatedPriceCents,
+            quantity: i.quantity,
+            unit: i.unit,
+          }),
+        0,
+      )
     return { totalCount, checkedCount, remainingCount, progressPct, estimatedRemainingCents }
   })
 
@@ -451,6 +462,7 @@
   </div>
 
   <!-- Active List Toolbar -->
+  <div data-crew-anchor="groceries">
   <Card>
     <div class="space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2.5">
@@ -651,6 +663,7 @@
       </form>
     </div>
   </Card>
+  </div>
 
   <!-- Grocery Items Checklist -->
   {#if loading}
@@ -851,10 +864,11 @@
       {#if extPayload.walmartItems.length > 0}
         <div class="max-h-52 overflow-y-auto divide-y divide-border rounded-xl border border-border bg-surface-raised px-3">
           {#each extPayload.walmartItems as item (item.itemId)}
+            {@const safeStoreUrl = sanitizeHref(item.storeItemUrl)}
             <div class="flex items-center justify-between gap-2 py-2">
               <span class="min-w-0 truncate font-medium text-fg">{item.quantity}× {item.name}</span>
-              {#if item.storeItemUrl}
-                <a href={item.storeItemUrl} target="_blank" rel="noopener noreferrer" class="text-primary hover:underline inline-flex items-center gap-1 shrink-0">
+              {#if safeStoreUrl}
+                <a href={safeStoreUrl} target="_blank" rel="noopener noreferrer" class="text-primary hover:underline inline-flex items-center gap-1 shrink-0">
                   Open <ExternalLink class="h-3 w-3" />
                 </a>
               {/if}

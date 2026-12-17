@@ -82,6 +82,7 @@ export interface HouseholdDTO {
   id: string
   name: string
   zipCode: string | null
+  timezone?: string | null
   latitude: number | null
   longitude: number | null
   maxTravelMiles: number
@@ -100,6 +101,8 @@ export interface HouseholdMemberDTO {
   role: 'owner' | 'adult' | 'child'
   isManagedProfile: boolean
   birthYear: number | null
+  birthDate?: string | null
+  bodyFatPct?: number | null
   sex: 'male' | 'female' | 'unspecified' | null
   heightCm: number | null
   weightKg: number | null

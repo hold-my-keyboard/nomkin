@@ -13,9 +13,11 @@ const CreateMemberSchema = z.object({
   role: z.enum(['owner', 'adult', 'child']).default('adult'),
   isManagedProfile: z.boolean().optional(),
   birthYear: z.number().int().min(1900).max(new Date().getFullYear()).nullable().optional(),
+  birthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'birthDate must be YYYY-MM-DD').nullable().optional(),
   sex: z.enum(['male', 'female', 'unspecified']).default('unspecified'),
   heightCm: z.number().positive().max(260).nullable().optional(),
   weightKg: z.number().positive().max(400).nullable().optional(),
+  bodyFatPct: z.number().min(3).max(60).nullable().optional(),
   activityLevel: z
     .enum(['sedentary', 'light', 'moderate', 'active', 'very_active'])
     .default('moderate'),
@@ -59,9 +61,11 @@ export const POST: RequestHandler = async ({ locals, request }) => {
         role: body.role,
         isManagedProfile: body.isManagedProfile,
         birthYear: body.birthYear,
+        birthDate: body.birthDate,
         sex: body.sex,
         heightCm: body.heightCm,
         weightKg: body.weightKg,
+        bodyFatPct: body.bodyFatPct,
         activityLevel: body.activityLevel,
         goalKind: body.goalKind,
         dailyCalorieTarget: body.dailyCalorieTarget,
@@ -85,12 +89,12 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 
     if (pendingEmail) {
       const [existingUser] = await db
-        .select({ id: users.id })
+        .select({ id: users.id, emailVerified: users.emailVerified })
         .from(users)
         .where(sql`lower(${users.email}) = ${pendingEmail}`)
         .limit(1)
 
-      if (existingUser) {
+      if (existingUser && existingUser.emailVerified) {
         const alreadyInHousehold = await db
           .select({ id: householdMembers.id })
           .from(householdMembers)
@@ -118,9 +122,11 @@ export const POST: RequestHandler = async ({ locals, request }) => {
         role: computed.effectiveRole,
         isManagedProfile,
         birthYear: body.birthYear ?? null,
+        birthDate: body.birthDate ?? null,
         sex: body.sex,
         heightCm: body.heightCm ?? null,
         weightKg: body.weightKg ?? null,
+        bodyFatPct: computed.isPediatric ? null : (body.bodyFatPct ?? null),
         activityLevel: body.activityLevel,
         goalKind: computed.effectiveGoalKind,
         dailyCalorieTarget: computed.dailyCalorieTarget,

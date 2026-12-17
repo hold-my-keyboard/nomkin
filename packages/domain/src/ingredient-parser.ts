@@ -368,14 +368,19 @@ export function parseTypedIngredientLine(
 
   // Match unit right after quantity if not already attached
   if (!unit && quantity !== null) {
-    const unitRe = new RegExp(`^(${UNIT_PATTERN})\\b(?:\\s+of\\b)?\\s*(.*)$`, 'i')
+    const unitRe = new RegExp(`^(${UNIT_PATTERN})(?![-\\w])(?:\\s+of\\b)?\\s*(.*)$`, 'i')
     const uMatch = rest.match(unitRe)
     if (uMatch && uMatch[2] && uMatch[2].trim().length > 0) {
-      // Avoid stealing size words like "large" when followed by egg/onion unless unit is empty:
-      const candidateUnit = normalizeUnit(uMatch[1])
-      if (candidateUnit) {
-        unit = candidateUnit
-        rest = uMatch[2].trim()
+      const rawMatchedUnit = uMatch[1]!.toLowerCase()
+      const nextRest = uMatch[2].trim()
+      // Only treat size words (large/medium/small) as count units for eggs; otherwise keep as descriptor
+      const isSizeWord = rawMatchedUnit === 'large' || rawMatchedUnit === 'medium' || rawMatchedUnit === 'small'
+      if (!isSizeWord || /\beggs?\b/i.test(nextRest)) {
+        const candidateUnit = normalizeUnit(uMatch[1])
+        if (candidateUnit) {
+          unit = candidateUnit
+          rest = nextRest
+        }
       }
     }
   }
@@ -397,7 +402,12 @@ export function parseTypedIngredientLine(
   const canonicalKey = normalizeCanonicalIngredientKey(canonicalName)
 
   // Compute grams when directly mass-based or package size provides grams/oz
-  let grams: number | null = explicitGrams
+  let grams: number | null =
+    explicitGrams !== null
+      ? unit && unit in MASS_TO_GRAMS
+        ? Math.round(explicitGrams * 10) / 10
+        : Math.round(explicitGrams * (quantity ?? 1) * 10) / 10
+      : null
   const resolvedPkgSize = packageSizeText as string | null
   if (grams === null && quantity !== null && unit && unit in MASS_TO_GRAMS) {
     grams = Math.round(quantity * MASS_TO_GRAMS[unit]! * 10) / 10
@@ -539,13 +549,15 @@ const COMPATIBLE_COUNT_UNIT_GROUPS: readonly (readonly string[])[] = [
   ['fillet', 'piece', 'each'],
 ]
 
+const EGG_RELATED_UNITS = new Set(['egg', 'large', 'medium', 'small'])
+
 function areCompatibleCountUnits(a: string, b: string, productName?: string | null): boolean {
   if (a === b) return true
   for (const group of COMPATIBLE_COUNT_UNIT_GROUPS) {
     if (group.includes(a) && group.includes(b)) {
-      // Only treat 'large'/'medium'/'small'/'each'/'whole'/'piece' as 'egg' if product is egg-like
+      // Only treat 'egg'/'large'/'medium'/'small' as compatible count units when product is egg-like
       if (
-        (a === 'egg' || b === 'egg') &&
+        (EGG_RELATED_UNITS.has(a) || EGG_RELATED_UNITS.has(b)) &&
         productName &&
         !/\beggs?\b/i.test(productName)
       ) {
@@ -596,21 +608,29 @@ export function resolveProductServingMultiplier(
     parsed.grams ?? (isSuspiciousDefault100g ? null : rawWeight)
 
   // --- TIER 1: Exact unit match from servingSizeText ---
-  if (normUnit && parsed.unit && parsed.count > 0) {
+  const hasExplicitScaleGrams =
+    typeof explicitGrams === 'number' && Number.isFinite(explicitGrams) && explicitGrams > 0
+  if (
+    normUnit &&
+    parsed.unit &&
+    parsed.count > 0 &&
+    !(hasExplicitScaleGrams && normUnit === 'serving' && (trustedServingGrams ?? rawWeight) !== null)
+  ) {
     const exactMatch =
       normUnit === parsed.unit ||
       areCompatibleCountUnits(normUnit, parsed.unit, product.name)
 
     if (exactMatch) {
-      const servings = round2(safeQty / parsed.count)
+      const rawServings = round2(safeQty / parsed.count)
+      const servings = rawServings > 0 ? rawServings : 0.01
       const grams =
-        explicitGrams && Number.isFinite(explicitGrams) && explicitGrams > 0
-          ? round1(explicitGrams)
+        hasExplicitScaleGrams
+          ? round1(explicitGrams!)
           : trustedServingGrams !== null
             ? round1(servings * trustedServingGrams)
             : null
       return {
-        servings: servings > 0 ? servings : 1,
+        servings,
         grams,
         tier: 1,
         conversionConfidence: normUnit === parsed.unit ? 'exact' : 'converted',

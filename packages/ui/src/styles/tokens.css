@@ -184,6 +184,51 @@ body {
   }
 }
 
+@keyframes nomkin-eating {
+  0%, 100% {
+    transform: translateY(0) scale(1, 1);
+  }
+  30% {
+    transform: translateY(-2px) scale(1.07, 0.94);
+  }
+  65% {
+    transform: translateY(1px) scale(0.97, 1.04);
+  }
+}
+
+@keyframes nomkin-workout {
+  0%, 100% {
+    transform: translateY(0) scale(1.04, 0.96);
+  }
+  40% {
+    transform: translateY(-8px) scale(0.95, 1.07);
+  }
+  75% {
+    transform: translateY(-2px) scale(1.06, 0.95);
+  }
+}
+
+@keyframes nomkin-sleep {
+  0%, 100% {
+    transform: translateY(0) rotate(-2deg) scale(1, 0.98);
+  }
+  50% {
+    transform: translateY(1px) rotate(1deg) scale(1.03, 0.96);
+  }
+}
+
+@keyframes nomkin-petted {
+  0%, 100% {
+    transform: translateY(0) rotate(0deg) scale(1);
+  }
+  25% {
+    transform: translateY(-5px) rotate(-6deg) scale(1.08, 0.94);
+  }
+  60% {
+    transform: translateY(-3px) rotate(6deg) scale(1.06, 0.96);
+  }
+}
+
 @keyframes nomkin-shadow-pulse {
   0%, 100% {
     transform: scaleX(1);
@@ -216,6 +261,18 @@ body {
 .nomkin-anim-idle {
   animation: nomkin-idle 2.4s ease-in-out infinite;
 }
+.nomkin-anim-eating {
+  animation: nomkin-eating 0.8s ease-in-out infinite;
+}
+.nomkin-anim-workout {
+  animation: nomkin-workout 0.68s ease-in-out infinite;
+}
+.nomkin-anim-sleep {
+  animation: nomkin-sleep 3.2s ease-in-out infinite;
+}
+.nomkin-anim-petted {
+  animation: nomkin-petted 0.6s ease-in-out infinite;
+}
 .nomkin-shadow {
   animation: nomkin-shadow-pulse 1.05s ease-in-out infinite;
 }
@@ -228,6 +285,10 @@ body {
   .nomkin-anim-walk,
   .nomkin-anim-oops,
   .nomkin-anim-idle,
+  .nomkin-anim-eating,
+  .nomkin-anim-workout,
+  .nomkin-anim-sleep,
+  .nomkin-anim-petted,
   .nomkin-shadow {
     animation: none;
   }

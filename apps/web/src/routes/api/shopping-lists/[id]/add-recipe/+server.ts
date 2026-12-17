@@ -12,7 +12,7 @@ import {
   type ApprovedStore,
   type ShoppingCandidateItem,
 } from '@meal-plan/stores'
-import { classifyGroceryAisle } from '@meal-plan/domain'
+import { classifyGroceryAisle, estimateShoppingLineTotalCents } from '@meal-plan/domain'
 import { and, eq, inArray } from 'drizzle-orm'
 import { z } from 'zod'
 import { assertAdultOrAdmin, assertRecipeReadable } from '$lib/server/auth-guards'
@@ -113,8 +113,10 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
             .where(inArray(productStoreListings.productId, productIds))
         : []
 
+    const approvedStoreIdSet = new Set(approvedStoreRows.map((s) => s.id))
     const listingsByProduct = new Map<string, typeof listings>()
     for (const l of listings) {
+      if (l.storeId && !approvedStoreIdSet.has(l.storeId)) continue
       const arr = listingsByProduct.get(l.productId) ?? []
       arr.push(l)
       listingsByProduct.set(l.productId, arr)
@@ -203,79 +205,81 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
       if (item.canonicalKey) existingByCanonicalKey.set(item.canonicalKey.toLowerCase(), item)
     }
 
-    const addedOrUpdatedItems: Array<typeof shoppingListItems.$inferSelect> = []
+    const addedOrUpdatedItems = await db.transaction(async (tx) => {
+      const results: Array<typeof shoppingListItems.$inferSelect> = []
+      for (const ing of eligible) {
+        const scaledQty = Math.max(
+          0.25,
+          Math.round(ing.resolved.usedQuantity * scaleFactor * 100) / 100,
+        )
+        const displayName = ing.resolved.productName
+          ? ing.resolved.productBrand
+            ? `${ing.resolved.productBrand} ${ing.resolved.productName}`
+            : ing.resolved.productName
+          : ing.canonicalName
+        const assignment = routedByIngId.get(ing.id)
+        const preferredApprovedStoreId =
+          ing.resolved.preferredStoreId && approvedStoreById.has(ing.resolved.preferredStoreId)
+            ? ing.resolved.preferredStoreId
+            : null
+        const assignedStoreId = preferredApprovedStoreId ?? assignment?.storeId ?? null
+        const unitPriceCents = assignment?.unitPriceCents ?? ing.resolved.packagePriceCents ?? null
 
-    for (const ing of eligible) {
-      const scaledQty = Math.max(
-        0.25,
-        Math.round(ing.resolved.usedQuantity * scaleFactor * 100) / 100,
-      )
-      const displayName = ing.resolved.productName
-        ? ing.resolved.productBrand
-          ? `${ing.resolved.productBrand} ${ing.resolved.productName}`
-          : ing.resolved.productName
-        : ing.canonicalName
-      const assignment = routedByIngId.get(ing.id)
-      const preferredApprovedStoreId =
-        ing.resolved.preferredStoreId && approvedStoreById.has(ing.resolved.preferredStoreId)
-          ? ing.resolved.preferredStoreId
-          : null
-      const assignedStoreId = preferredApprovedStoreId ?? assignment?.storeId ?? null
-      const unitPriceCents = assignment?.unitPriceCents ?? ing.resolved.packagePriceCents ?? null
+        const existing =
+          (ing.resolved.productId ? existingByProductId.get(ing.resolved.productId) : undefined) ??
+          (ing.resolved.canonicalKey
+            ? existingByCanonicalKey.get(ing.resolved.canonicalKey.toLowerCase())
+            : undefined)
 
-      const existing =
-        (ing.resolved.productId ? existingByProductId.get(ing.resolved.productId) : undefined) ??
-        (ing.resolved.canonicalKey
-          ? existingByCanonicalKey.get(ing.resolved.canonicalKey.toLowerCase())
-          : undefined)
+        const aisle = classifyGroceryAisle(displayName, ing.groupName ?? null)
 
-      const aisle = classifyGroceryAisle(displayName, ing.groupName ?? null)
-
-      if (existing) {
-        const nextQty = Math.round((existing.quantity + scaledQty) * 100) / 100
-        const [updated] = await db
-          .update(shoppingListItems)
-          .set({
-            quantity: nextQty,
-            aisle: existing.aisle || aisle,
-            assignedStoreId: existing.assignedStoreId ?? assignedStoreId,
-            estimatedPriceCents: existing.estimatedPriceCents ?? unitPriceCents,
-            sourceRecipeId: existing.sourceRecipeId ?? hydrated.id,
-            sourceMealPlanEntryId: existing.sourceMealPlanEntryId ?? body.sourceMealPlanEntryId ?? null,
-            canonicalKey: existing.canonicalKey ?? ing.resolved.canonicalKey,
-            notes: existing.notes
-              ? existing.notes.includes(hydrated.title)
-                ? existing.notes
-                : `${existing.notes}; ${hydrated.title}`
-              : `For ${hydrated.title}`,
-          })
-          .where(eq(shoppingListItems.id, existing.id))
-          .returning()
-        if (updated) addedOrUpdatedItems.push(updated)
-      } else {
-        const [inserted] = await db
-          .insert(shoppingListItems)
-          .values({
-            listId: list.id,
-            productId: ing.resolved.productId,
-            assignedStoreId,
-            sourceRecipeId: hydrated.id,
-            sourceMealPlanEntryId: body.sourceMealPlanEntryId ?? null,
-            canonicalKey: ing.resolved.canonicalKey,
-            name: displayName,
-            quantity: scaledQty,
-            unit: ing.resolved.usedUnit ?? 'each',
-            aisle,
-            estimatedPriceCents: unitPriceCents,
-            storeItemUrl: assignment?.deepLinkUrl ?? null,
-            storeSku: assignment?.storeProductId ?? null,
-            checked: false,
-            notes: `For ${hydrated.title}`,
-          })
-          .returning()
-        if (inserted) addedOrUpdatedItems.push(inserted)
+        if (existing) {
+          const nextQty = Math.round((existing.quantity + scaledQty) * 100) / 100
+          const [updated] = await tx
+            .update(shoppingListItems)
+            .set({
+              quantity: nextQty,
+              aisle: existing.aisle || aisle,
+              assignedStoreId: existing.assignedStoreId ?? assignedStoreId,
+              estimatedPriceCents: existing.estimatedPriceCents ?? unitPriceCents,
+              sourceRecipeId: existing.sourceRecipeId ?? hydrated.id,
+              sourceMealPlanEntryId: existing.sourceMealPlanEntryId ?? body.sourceMealPlanEntryId ?? null,
+              canonicalKey: existing.canonicalKey ?? ing.resolved.canonicalKey,
+              notes: existing.notes
+                ? existing.notes.includes(hydrated.title)
+                  ? existing.notes
+                  : `${existing.notes}; ${hydrated.title}`
+                : `For ${hydrated.title}`,
+            })
+            .where(eq(shoppingListItems.id, existing.id))
+            .returning()
+          if (updated) results.push(updated)
+        } else {
+          const [inserted] = await tx
+            .insert(shoppingListItems)
+            .values({
+              listId: list.id,
+              productId: ing.resolved.productId,
+              assignedStoreId,
+              sourceRecipeId: hydrated.id,
+              sourceMealPlanEntryId: body.sourceMealPlanEntryId ?? null,
+              canonicalKey: ing.resolved.canonicalKey,
+              name: displayName,
+              quantity: scaledQty,
+              unit: ing.resolved.usedUnit ?? 'each',
+              aisle,
+              estimatedPriceCents: unitPriceCents,
+              storeItemUrl: assignment?.deepLinkUrl ?? null,
+              storeSku: assignment?.storeProductId ?? null,
+              checked: false,
+              notes: `For ${hydrated.title}`,
+            })
+            .returning()
+          if (inserted) results.push(inserted)
+        }
       }
-    }
+      return results
+    })
 
     const byStoreMap = new Map<
       string,
@@ -298,9 +302,11 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
         estimatedTotalCents: 0,
       }
       group.itemCount++
-      if (typeof item.estimatedPriceCents === 'number' && Number.isFinite(item.estimatedPriceCents)) {
-        group.estimatedTotalCents += item.estimatedPriceCents
-      }
+      group.estimatedTotalCents += estimateShoppingLineTotalCents({
+        estimatedPriceCents: item.estimatedPriceCents,
+        quantity: item.quantity,
+        unit: item.unit,
+      })
       byStoreMap.set(key, group)
     }
 

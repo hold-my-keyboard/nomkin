@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { callAgentsJson } from '$lib/server/agents-proxy'
 import { assertAdultOrAdmin, assertRecipeReadable, requireHousehold } from '$lib/server/auth-guards'
 import { getDb } from '$lib/server/db'
-import { getAgentsUrl } from '$lib/server/env'
+import { getAgentsAuthHeaders, getAgentsUrl } from '$lib/server/env'
 import { apiOk, handleApiError, parseOptionalJsonBody } from '$lib/server/http'
 import { createJob, serializeJob } from '$lib/server/jobs'
 import { createSseResponse } from '$lib/server/sse'
@@ -67,6 +67,7 @@ export const POST: RequestHandler = async ({ locals, params, request, url }) => 
               headers: {
                 'Content-Type': 'application/json',
                 Accept: 'text/event-stream, application/json',
+                ...getAgentsAuthHeaders(),
               },
               body: JSON.stringify({ ...upstreamPayload, stream: true }),
               signal: upstreamAbort.signal,

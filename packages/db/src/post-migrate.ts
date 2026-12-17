@@ -36,6 +36,7 @@ import {
   type RecipeSearchDocument,
 } from './meilisearch'
 import { MIGRATION_ADVISORY_LOCK_KEY } from './pre-migrate'
+import { SEED_EXERCISE_CATALOG } from './seed-exercises'
 import { BASELINE_DISH_FAMILIES } from './seed-taxonomy'
 
 function slugify(input: string, fallback: string): string {
@@ -114,6 +115,44 @@ async function ensureUnconditionalPgObjects(sql: postgres.Sql): Promise<void> {
   await sql`
     CREATE INDEX IF NOT EXISTS agent_conversations_household_user_idx
     ON agent_conversations (household_id, user_id, kind, updated_at)
+  `.catch(() => {})
+
+  await sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS users_email_lower_uidx
+    ON users (lower(email))
+  `.catch(() => {})
+
+  await sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS products_global_external_id_uidx
+    ON products (external_id)
+    WHERE household_id IS NULL AND external_id IS NOT NULL
+  `.catch(() => {})
+
+  await sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS products_household_external_id_uidx
+    ON products (household_id, external_id)
+    WHERE household_id IS NOT NULL AND external_id IS NOT NULL
+  `.catch(() => {})
+
+  await sql`
+    CREATE OR REPLACE FUNCTION set_recipes_updated_at()
+    RETURNS trigger AS $$
+    BEGIN
+      NEW.updated_at := now();
+      RETURN NEW;
+    END;
+    $$ LANGUAGE plpgsql
+  `.catch(() => {})
+
+  await sql`
+    DROP TRIGGER IF EXISTS trg_recipes_set_updated_at ON recipes
+  `.catch(() => {})
+
+  await sql`
+    CREATE TRIGGER trg_recipes_set_updated_at
+    BEFORE UPDATE ON recipes
+    FOR EACH ROW
+    EXECUTE FUNCTION set_recipes_updated_at()
   `.catch(() => {})
 
   // Trigger enforcing Global recipes NEVER store a household/brand default_product_id
@@ -780,6 +819,32 @@ async function runBoundedMeiliSync(sql: postgres.Sql, quarantinedProductIds: str
   }
 }
 
+async function seedExercisesStep(sql: ReturnType<typeof postgres>): Promise<void> {
+  try {
+    for (const ex of SEED_EXERCISE_CATALOG) {
+      await sql`
+        INSERT INTO exercise_catalog (
+          slug, name, category, muscle_group, equipment, met_value, is_bodyweight, kid_friendly, instructions
+        )
+        VALUES (
+          ${ex.slug},
+          ${ex.name},
+          ${ex.category},
+          ${ex.muscleGroup},
+          ${ex.equipment},
+          ${ex.metValue},
+          ${ex.isBodyweight},
+          ${ex.kidFriendly},
+          ${ex.instructions}
+        )
+        ON CONFLICT (slug) DO NOTHING
+      `
+    }
+  } catch (err) {
+    console.warn('[post-migrate] Exercise seed skipped/partial:', err instanceof Error ? err.message : String(err))
+  }
+}
+
 export async function runPostMigrate(databaseUrl?: string): Promise<void> {
   const url =
     databaseUrl ?? process.env.DATABASE_URL ?? 'postgres://mealplan:mealplan_dev@localhost:5435/mealplan'
@@ -790,6 +855,7 @@ export async function runPostMigrate(databaseUrl?: string): Promise<void> {
 
     await ensureUnconditionalPgObjects(sql)
     await seedTaxonomyStep(sql)
+    await seedExercisesStep(sql)
     await seedDefaultCookbooksStep(sql)
     await backfillRecipesStep(sql)
     await backfillFoodLogEntryKindStep(sql)

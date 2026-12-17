@@ -1,3 +1,5 @@
+import { getAgentsAuthHeaders, getAgentsUrl } from './env'
+
 /**
  * Shared SSE Response & Upstream Proxy Helpers for SvelteKit (`apps/web`).
  *
@@ -175,11 +177,14 @@ export function proxyUpstreamSse(params: ProxyUpstreamSseParams): Response {
 
       const timeout = setTimeout(() => upstreamAbort.abort(new Error('Upstream SSE timeout')), timeoutMs)
       try {
+        const agentsBase = getAgentsUrl().replace(/\/+$/, '')
+        const isAgentsTarget = params.url.startsWith(`${agentsBase}/`) || params.url === agentsBase
         const res = await fetch(params.url, {
           method: params.method ?? (params.body !== undefined ? 'POST' : 'GET'),
           headers: {
             Accept: 'text/event-stream',
             ...(params.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+            ...(isAgentsTarget ? getAgentsAuthHeaders() : {}),
             ...(params.headers ?? {}),
           },
           body: params.body !== undefined ? JSON.stringify(params.body) : undefined,

@@ -48,7 +48,7 @@ import {
   getZonedParts,
   zonedWallTimeToUtcDate,
 } from './timezone'
-import type { LoggedItemSummary, ProductCardSummary, RegisteredTool, ToolExecutionContext } from './tools'
+import type { LoggedItemSummary, ProductCardSummary, RegisteredTool, ToolExecutionContext } from './tools/types'
 import { getAppWideMemoryStore, isPediatricMember, type StoredHouseholdMemberRecord } from './tools-app-wide'
 
 /* ============================================================================
@@ -415,6 +415,7 @@ export async function saveAtomicProductCard(
           })
           .onConflictDoUpdate({
             target: products.externalId,
+            targetWhere: sql`household_id IS NULL AND external_id IS NOT NULL`,
             set: {
               name: cleanName,
               brand: cleanBrand,

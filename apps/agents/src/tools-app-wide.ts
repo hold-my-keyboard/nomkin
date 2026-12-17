@@ -40,7 +40,7 @@ import {
   formatLocalDateTimeInTimeZone,
   getCurrentMondayIsoDateInTimeZone,
 } from './timezone'
-import type { RegisteredTool, ToolExecutionContext } from './tools'
+import type { RegisteredTool, ToolExecutionContext } from './tools/types'
 
 /* ============================================================================
  * Shared Memory State for Household / Member / Shopping Tables (Offline Parity)

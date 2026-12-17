@@ -12,7 +12,7 @@
  *   app.route('/api/jobs', createJobsRouter({ jobs: solidifier.jobs, solidifier }))
  */
 import { randomUUID } from 'node:crypto'
-import { and, desc, eq, inArray, type SQL } from 'drizzle-orm'
+import { and, desc, eq, inArray, notInArray, type SQL } from 'drizzle-orm'
 import { Hono } from 'hono'
 import type { SecretScope } from '@meal-plan/ai/secrets'
 import {
@@ -23,6 +23,7 @@ import {
   type AiJobType,
 } from '@meal-plan/db'
 import { isUuid, type AgentDbRuntime } from './db'
+import { parseProviderScope } from './providers'
 
 export type { AiJobEntityType, AiJobStatus, AiJobStep, AiJobType }
 
@@ -232,42 +233,62 @@ export function createAiJobManager(params: { dbRuntime: AgentDbRuntime }): AiJob
     return job
   }
 
-  /** Read-modify-write a job and persist the patch. */
+  /** Read-modify-write a job atomically and persist the patch without clobbering terminal states. */
   async function patchJob(
     id: string,
     mutate: (job: AiJobRecord) => Partial<AiJobRecord> | null,
+    options?: { allowFromTerminal?: boolean },
   ): Promise<AiJobRecord | null> {
-    const current = await getAiJob(id)
-    if (!current) return null
-    const patch = mutate(current)
-    if (!patch) return current
-    const now = new Date()
-    const next: AiJobRecord = { ...current, ...patch, updatedAt: now }
-    await dbRuntime.runSafe(
+    const dbAttempt = await dbRuntime.runSafe<AiJobRecord | null | undefined>(
       async (db) => {
-        if (!isUuid(id)) return
-        await db
-          .update(aiJobs)
-          .set({
-            status: next.status,
-            summary: next.summary,
-            progressPct: next.progressPct,
-            currentStep: next.currentStep,
-            stepsJson: next.stepsJson,
-            resultJson: next.resultJson,
-            errorText: next.errorText,
-            conversationId: isUuid(next.conversationId) ? next.conversationId : null,
-            entityType: next.entityType,
-            entityId: next.entityId,
-            attempts: next.attempts,
-            startedAt: next.startedAt,
-            completedAt: next.completedAt,
-            updatedAt: now,
-          })
-          .where(eq(aiJobs.id, id))
+        if (!isUuid(id)) return undefined
+        return await db.transaction(async (tx) => {
+          const [row] = await tx.select().from(aiJobs).where(eq(aiJobs.id, id)).for('update').limit(1)
+          if (!row) return null
+          const current = rowToRecord(row)
+          const patch = mutate(current)
+          if (!patch) return current
+          const now = new Date()
+          const next: AiJobRecord = { ...current, ...patch, updatedAt: now }
+          const conds: SQL[] = [eq(aiJobs.id, id)]
+          if (!options?.allowFromTerminal) {
+            conds.push(notInArray(aiJobs.status, ['canceled', 'completed', 'failed']))
+          }
+          const [updated] = await tx
+            .update(aiJobs)
+            .set({
+              status: next.status,
+              summary: next.summary,
+              progressPct: next.progressPct,
+              currentStep: next.currentStep,
+              stepsJson: next.stepsJson,
+              resultJson: next.resultJson,
+              errorText: next.errorText,
+              conversationId: isUuid(next.conversationId) ? next.conversationId : null,
+              entityType: next.entityType,
+              entityId: next.entityId,
+              attempts: next.attempts,
+              startedAt: next.startedAt,
+              completedAt: next.completedAt,
+              updatedAt: now,
+            })
+            .where(and(...conds))
+            .returning()
+          return updated ? rowToRecord(updated) : current
+        })
       },
       () => undefined,
     )
+
+    if (dbAttempt !== undefined) {
+      return emit(dbAttempt)
+    }
+
+    const current = memory.get(id) ?? null
+    if (!current) return null
+    const patch = mutate(current)
+    if (!patch) return current
+    const next: AiJobRecord = { ...current, ...patch, updatedAt: new Date() }
     return emit(next)
   }
 
@@ -463,15 +484,19 @@ export function createAiJobManager(params: { dbRuntime: AgentDbRuntime }): AiJob
     const handler = retryHandlers.get(job.jobType)
     if (!handler) return { ok: false, job, error: `No retry handler registered for "${job.jobType}" jobs` }
 
-    const reset = await patchJob(id, (j) => ({
-      status: 'queued',
-      progressPct: 0,
-      currentStep: 'Queued for retry',
-      stepsJson: applyJobStep(j.stepsJson, { label: `Retry #${j.attempts + 1} queued`, status: 'done' }),
-      errorText: null,
-      resultJson: null,
-      completedAt: null,
-    }))
+    const reset = await patchJob(
+      id,
+      (j) => ({
+        status: 'queued',
+        progressPct: 0,
+        currentStep: 'Queued for retry',
+        stepsJson: applyJobStep(j.stepsJson, { label: `Retry #${j.attempts + 1} queued`, status: 'done' }),
+        errorText: null,
+        resultJson: null,
+        completedAt: null,
+      }),
+      { allowFromTerminal: true },
+    )
     try {
       await handler(reset ?? job)
     } catch (err) {
@@ -629,7 +654,15 @@ export function createJobsRouter(options: JobsRouterOptions): Hono {
         entityId: logId,
         dedupeByEntity: true,
       })
-      solidifier.enqueue(logId, body.scope as SecretScope | undefined, {
+      let parsedScope: SecretScope | undefined
+      if (body.scope !== undefined && body.scope !== null) {
+        try {
+          parsedScope = parseProviderScope(body.scope)
+        } catch (err) {
+          return c.json({ ok: false, error: err instanceof Error ? err.message : 'Invalid provider scope' }, 400)
+        }
+      }
+      solidifier.enqueue(logId, parsedScope, {
         forceReset: Boolean(body.payload?.forceReset),
       })
       return c.json({ ok: true, job: serializeJob(job) }, 202)

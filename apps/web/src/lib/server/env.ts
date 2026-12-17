@@ -1,5 +1,21 @@
+const DEFAULT_SECRETS_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+const DEFAULT_AUTH_SECRET = 'dev-auth-secret-change-me-in-production-32-chars-min'
+
+function isProductionRuntime(): boolean {
+  return process.env.NODE_ENV === 'production' && process.env.npm_lifecycle_event !== 'build'
+}
+
 export function getAgentsUrl(): string {
   return (process.env.AGENTS_URL?.trim() || 'http://localhost:4100').replace(/\/+$/, '')
+}
+
+export function getAgentsApiToken(): string | null {
+  return process.env.AGENTS_API_TOKEN?.trim() || null
+}
+
+export function getAgentsAuthHeaders(): Record<string, string> {
+  const token = getAgentsApiToken()
+  return token ? { Authorization: `Bearer ${token}` } : {}
 }
 
 export function getBrowserServiceUrl(): string {
@@ -20,17 +36,19 @@ export function getAppUrl(request?: Request): string {
 }
 
 export function getSecretsMasterKey(): string {
-  return (
-    process.env.SECRETS_MASTER_KEY?.trim() ||
-    '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
-  )
+  const configured = process.env.SECRETS_MASTER_KEY?.trim()
+  if (isProductionRuntime() && (!configured || configured === DEFAULT_SECRETS_KEY)) {
+    throw new Error('SECRETS_MASTER_KEY must be set to a unique 64-hex secret in production')
+  }
+  return configured || DEFAULT_SECRETS_KEY
 }
 
 export function getAuthSecret(): string {
-  return (
-    process.env.AUTH_SECRET?.trim() ||
-    'dev-auth-secret-change-me-in-production-32-chars-min'
-  )
+  const configured = process.env.AUTH_SECRET?.trim()
+  if (isProductionRuntime() && (!configured || configured === DEFAULT_AUTH_SECRET)) {
+    throw new Error('AUTH_SECRET must be set to a strong unique secret in production')
+  }
+  return configured || DEFAULT_AUTH_SECRET
 }
 
 export interface SmtpConfig {

@@ -158,6 +158,23 @@ export async function runPreMigrate(databaseUrl?: string): Promise<void> {
       }
     }
 
+    // 7. Drop legacy global-unique products_external_id_idx so drizzle-kit + post-migrate can apply scoped partial unique indexes
+    await sql`
+      DO $$
+      BEGIN
+        IF EXISTS (
+          SELECT 1
+          FROM pg_indexes
+          WHERE schemaname = 'public'
+            AND tablename = 'products'
+            AND indexname = 'products_external_id_idx'
+            AND indexdef ILIKE '%UNIQUE%'
+        ) THEN
+          DROP INDEX IF EXISTS public.products_external_id_idx;
+        END IF;
+      END $$;
+    `.catch(() => {})
+
     console.log('[pre-migrate] Complete.')
   } finally {
     await sql`SELECT pg_advisory_unlock(${MIGRATION_ADVISORY_LOCK_KEY})`.catch(() => {})

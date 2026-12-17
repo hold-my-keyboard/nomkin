@@ -15,7 +15,7 @@ import { aiProviders } from '@meal-plan/db'
 import { z } from 'zod'
 import { callAgentsJson } from './agents-proxy'
 import { requireHousehold, requireHouseholdAdmin, requireSiteAdmin, requireUser } from './auth'
-import { getAgentsUrl } from './env'
+import { getAgentsAuthHeaders, getAgentsUrl } from './env'
 import {
   ApiError,
   apiError,
@@ -145,6 +145,8 @@ interface TranscribeUpload {
   prompt?: string
 }
 
+const MAX_AUDIO_UPLOAD_BYTES = 25 * 1024 * 1024
+
 function decodeBase64Audio(raw: string): { bytes: Uint8Array; mimeFromDataUrl?: string } {
   const match = raw.match(/^data:([^;,]+)(?:;[^,]*)?;base64,/i)
   const b64 = (match ? raw.slice(match[0].length) : raw).replace(/\s+/g, '')
@@ -152,6 +154,9 @@ function decodeBase64Audio(raw: string): { bytes: Uint8Array; mimeFromDataUrl?: 
     throw new ApiError(400, 'audioBase64 must be valid base64 audio data')
   }
   const bytes = new Uint8Array(Buffer.from(b64.replace(/-/g, '+').replace(/_/g, '/'), 'base64'))
+  if (bytes.byteLength > MAX_AUDIO_UPLOAD_BYTES) {
+    throw new ApiError(413, 'Audio upload exceeds 25 MB limit')
+  }
   return { bytes, mimeFromDataUrl: match?.[1] }
 }
 
@@ -197,6 +202,9 @@ export async function readTranscribeUpload(request: Request): Promise<Transcribe
     }
     const audioEntry = form.get('audio') ?? form.get('file')
     if (audioEntry instanceof File) {
+      if (audioEntry.size > MAX_AUDIO_UPLOAD_BYTES) {
+        throw new ApiError(413, 'Audio upload exceeds 25 MB limit')
+      }
       const mimeType = audioEntry.type || 'audio/webm'
       return {
         audioBytes: new Uint8Array(await audioEntry.arrayBuffer()),
@@ -224,9 +232,17 @@ export async function readTranscribeUpload(request: Request): Promise<Transcribe
   }
 
   if (contentType.startsWith('audio/') || contentType.includes('application/octet-stream')) {
+    const contentLen = Number(request.headers.get('content-length') ?? '0')
+    if (Number.isFinite(contentLen) && contentLen > MAX_AUDIO_UPLOAD_BYTES) {
+      throw new ApiError(413, 'Audio upload exceeds 25 MB limit')
+    }
+    const audioBytes = new Uint8Array(await request.arrayBuffer())
+    if (audioBytes.byteLength > MAX_AUDIO_UPLOAD_BYTES) {
+      throw new ApiError(413, 'Audio upload exceeds 25 MB limit')
+    }
     const mimeType = contentType.startsWith('audio/') ? contentType.split(';')[0]!.trim() : 'audio/webm'
     return {
-      audioBytes: new Uint8Array(await request.arrayBuffer()),
+      audioBytes,
       mimeType,
       filename: str(url.searchParams.get('filename')) ?? guessAudioFilename(mimeType),
       providerId: str(url.searchParams.get('providerId')) ?? '',
@@ -1380,6 +1396,7 @@ export async function handlePostTranscribe(
 
       const res = await fetchFn(`${agentsBase}/api/ai/transcribe`, {
         method: 'POST',
+        headers: { ...getAgentsAuthHeaders() },
         body: forwardForm,
         signal: AbortSignal.timeout(30_000),
       })
@@ -1521,7 +1538,7 @@ export async function handlePostSpeak(
     try {
       const res = await fetchFn(`${agentsBase}/api/ai/speak`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...getAgentsAuthHeaders() },
         body: JSON.stringify(forwardBody),
         signal: AbortSignal.timeout(30_000),
       })

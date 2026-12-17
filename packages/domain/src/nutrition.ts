@@ -43,6 +43,7 @@ export const ACTIVITY_MULTIPLIERS: Record<ActivityLevel, number> = {
 
 export interface BiometricInput {
   ageYears: number
+  birthDate?: string | null
   sex: 'male' | 'female' | 'unspecified'
   heightCm: number
   weightKg: number
@@ -50,6 +51,21 @@ export interface BiometricInput {
   activityLevel: ActivityLevel
   goal: GoalKind
   isChild?: boolean
+}
+
+export function computeAgeYearsFromBirthDate(
+  birthDate: string | null | undefined,
+  now: Date = new Date(),
+): number | null {
+  if (typeof birthDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(birthDate.trim())) return null
+  const [y, m, d] = birthDate.trim().split('-').map(Number) as [number, number, number]
+  if (m < 1 || m > 12 || d < 1 || d > 31) return null
+  let age = now.getUTCFullYear() - y
+  const monthDiff = now.getUTCMonth() + 1 - m
+  if (monthDiff < 0 || (monthDiff === 0 && now.getUTCDate() < d)) {
+    age -= 1
+  }
+  return age >= 0 && age <= 120 ? age : null
 }
 
 export interface TargetMethodology {
@@ -203,24 +219,54 @@ function computePediatricEer2023(input: {
  * they instead receive growth-positive nutritional adequacy targets per NASEM/IOM 2023 DRI EER.
  */
 export function calculateDailyTargets(input: BiometricInput): TargetCalculation {
-  const pediatric = Boolean(input.isChild) || input.ageYears < 18 || input.goal === 'child_growth'
-  const bmi = computeBmi(input.heightCm, input.weightKg)
+  const birthDateAge = computeAgeYearsFromBirthDate(input.birthDate)
+  const rawAge =
+    birthDateAge !== null
+      ? birthDateAge
+      : Number.isFinite(input.ageYears) && input.ageYears > 0
+        ? input.ageYears
+        : input.isChild
+          ? 8
+          : 34
+
+  const pediatric = Boolean(input.isChild) || rawAge < 18 || input.goal === 'child_growth'
+  const safeHeightCm =
+    Number.isFinite(input.heightCm) && input.heightCm >= 45 && input.heightCm <= 250
+      ? input.heightCm
+      : pediatric
+        ? 128
+        : 172
+  const safeWeightKg =
+    Number.isFinite(input.weightKg) && input.weightKg >= 5 && input.weightKg <= 350
+      ? input.weightKg
+      : pediatric
+        ? 27
+        : 75
+
+  const safeInput: BiometricInput = {
+    ...input,
+    ageYears: Math.max(1, Math.min(115, rawAge)),
+    heightCm: safeHeightCm,
+    weightKg: safeWeightKg,
+  }
+
+  const bmi = computeBmi(safeInput.heightCm, safeInput.weightKg)
 
   if (pediatric) {
-    const age = Math.max(1, Math.min(17, Math.round(input.ageYears)))
+    const age = Math.max(1, Math.min(17, Math.round(safeInput.ageYears)))
     const dailyCalories = computePediatricEer2023({
       ageYears: age,
-      sex: input.sex,
-      heightCm: input.heightCm,
-      weightKg: input.weightKg,
-      activityLevel: input.activityLevel,
+      sex: safeInput.sex,
+      heightCm: safeInput.heightCm,
+      weightKg: safeInput.weightKg,
+      activityLevel: safeInput.activityLevel,
     })
 
     // NASEM/IOM Pediatric Protein DRI (0.95–1.1 g/kg) bounded within pediatric AMDR (10–30% kcal)
     const proteinPerKg = age <= 3 ? 1.1 : age <= 13 ? 1.0 : 0.95
     const minProtein = Math.max(16, Math.round((dailyCalories * 0.1) / 4))
     const maxProtein = Math.round((dailyCalories * 0.3) / 4)
-    const proteinG = Math.max(minProtein, Math.min(maxProtein, Math.round(input.weightKg * proteinPerKg)))
+    const proteinG = Math.max(minProtein, Math.min(maxProtein, Math.round(safeInput.weightKg * proteinPerKg)))
 
     // IOM Pediatric Fat AMDR (30% kcal; 25–35% range for 4–18y)
     const fatG = Math.round((dailyCalories * 0.3) / 9)
@@ -234,6 +280,8 @@ export function calculateDailyTargets(input: BiometricInput): TargetCalculation 
 
     // NASEM 2019 Sodium CDRR for children & adolescents
     const maxSodiumMg = age <= 3 ? 1200 : age <= 8 ? 1500 : age <= 13 ? 1800 : 2300
+    // AHA/AAP guideline: avoid added sugars entirely under 2 years old
+    const maxAddedSugarG = age < 2 ? 0 : 25
 
     return {
       mode: 'pediatric_growth',
@@ -244,7 +292,7 @@ export function calculateDailyTargets(input: BiometricInput): TargetCalculation 
       carbsG,
       fatG,
       fiberG,
-      maxAddedSugarG: 25,
+      maxAddedSugarG,
       maxSodiumMg,
       note: 'Growth-positive pediatric nutrition baseline via NASEM/IOM 2023 DRI EER (deficit tracking is strictly disabled for child profiles).',
       methodology: {
@@ -256,19 +304,19 @@ export function calculateDailyTargets(input: BiometricInput): TargetCalculation 
         citations: [
           'NASEM (2023) Dietary Reference Intakes for Energy (Pediatric EER Equations)',
           'IOM / NASEM Acceptable Macronutrient Distribution Ranges (AMDR) & Fiber AI (14g/1000 kcal)',
-          'AHA Pediatric Added Sugar Scientific Statement (≤25g/day for ages 2–18)',
+          'AHA Pediatric Added Sugar Scientific Statement (0g <2y; ≤25g/day for ages 2–18)',
           'NASEM (2019) Dietary Reference Intakes for Sodium CDRR',
         ],
       },
     }
   }
 
-  const useKatchMcArdle = hasValidBodyFatPct(input.bodyFatPct)
+  const useKatchMcArdle = hasValidBodyFatPct(safeInput.bodyFatPct)
   const leanMassKg = useKatchMcArdle
-    ? Math.round(input.weightKg * (1 - input.bodyFatPct! / 100) * 10) / 10
+    ? Math.round(safeInput.weightKg * (1 - safeInput.bodyFatPct! / 100) * 10) / 10
     : null
-  const bmr = computeAdultBmr(input)
-  const tdee = Math.round(bmr * ACTIVITY_MULTIPLIERS[input.activityLevel])
+  const bmr = computeAdultBmr(safeInput)
+  const tdee = Math.round(bmr * ACTIVITY_MULTIPLIERS[safeInput.activityLevel])
 
   const deltaByGoal: Record<Exclude<GoalKind, 'child_growth'>, number> = {
     lose_slow: -300,
@@ -276,9 +324,9 @@ export function calculateDailyTargets(input: BiometricInput): TargetCalculation 
     maintain: 0,
     lean_gain: 250,
   }
-  const effectiveGoal = input.goal as Exclude<GoalKind, 'child_growth'>
+  const effectiveGoal = safeInput.goal as Exclude<GoalKind, 'child_growth'>
   const rawCalories = tdee + deltaByGoal[effectiveGoal]
-  const floorCalories = input.sex === 'female' ? 1200 : 1500
+  const floorCalories = safeInput.sex === 'female' ? 1200 : 1500
   const dailyCalories = Math.max(floorCalories, rawCalories)
   const weeklyRateLbs = Math.round((((dailyCalories - tdee) * 7) / 3500) * 100) / 100
 
@@ -292,15 +340,15 @@ export function calculateDailyTargets(input: BiometricInput): TargetCalculation 
     rawProteinG = Math.round(leanMassKg * lbmRate)
     proteinBasis = `ISSN Lean Body Mass (${lbmRate.toFixed(1)} g/kg LBM)`
   } else if (bmi !== null && bmi > 27) {
-    const heightM = input.heightCm / 100
+    const heightM = safeInput.heightCm / 100
     const referenceWeightKg = 25 * heightM * heightM
-    const adjustedWeightKg = referenceWeightKg + 0.25 * (input.weightKg - referenceWeightKg)
+    const adjustedWeightKg = referenceWeightKg + 0.25 * (safeInput.weightKg - referenceWeightKg)
     const rate = isDeficit ? 1.85 : 1.65
     rawProteinG = Math.round(adjustedWeightKg * rate)
     proteinBasis = `AND/ISSN Adjusted Body Weight (BMI ${bmi} > 27; ${rate} g/kg ref+25% excess)`
   } else {
     const rate = isDeficit ? 1.85 : 1.65
-    rawProteinG = Math.round(input.weightKg * rate)
+    rawProteinG = Math.round(safeInput.weightKg * rate)
     proteinBasis = `ISSN Body Weight (${rate} g/kg)`
   }
 
@@ -314,7 +362,7 @@ export function calculateDailyTargets(input: BiometricInput): TargetCalculation 
   // IOM Adequate Intake: 14g fiber per 1,000 kcal, clamped sensibly by sex
   const rawFiberG = Math.round((dailyCalories / 1000) * 14)
   const [minFiber, maxFiber] =
-    input.sex === 'male' ? [28, 45] : input.sex === 'female' ? [22, 36] : [25, 40]
+    safeInput.sex === 'male' ? [28, 45] : safeInput.sex === 'female' ? [22, 36] : [25, 40]
   const fiberG = Math.max(minFiber, Math.min(maxFiber, rawFiberG))
 
   const formulaUsed = useKatchMcArdle ? 'Katch-McArdle (LBM)' : 'Mifflin-St Jeor (1990)'
@@ -336,7 +384,7 @@ export function calculateDailyTargets(input: BiometricInput): TargetCalculation 
     carbsG,
     fatG,
     fiberG,
-    maxAddedSugarG: input.sex === 'male' ? 36 : 25,
+    maxAddedSugarG: safeInput.sex === 'male' ? 36 : 25,
     maxSodiumMg: 2300,
     note:
       isDeficit

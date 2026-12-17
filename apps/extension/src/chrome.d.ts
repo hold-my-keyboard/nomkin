@@ -92,4 +92,20 @@ declare namespace chrome {
   namespace windows {
     function update(windowId: number, updateInfo: { focused?: boolean }): Promise<unknown>
   }
+
+  namespace alarms {
+    interface Alarm {
+      name: string
+    }
+    interface AlarmCreateInfo {
+      when?: number
+      delayInMinutes?: number
+    }
+    function create(name: string, alarmInfo: AlarmCreateInfo): void | Promise<void>
+    function clear(name?: string): Promise<boolean>
+    const onAlarm: {
+      addListener(callback: (alarm: Alarm) => void): void
+      removeListener(callback: (alarm: Alarm) => void): void
+    }
+  }
 }

@@ -56,8 +56,25 @@ function detectSignInRequired(): string | null {
   return null
 }
 
+function isSponsoredElement(el: HTMLElement): boolean {
+  const sponsoredAncestor = el.closest(
+    '[data-testid*="sponsored" i], [data-automation-id*="sponsored" i], [aria-label*="sponsored" i], [data-testid*="carousel" i], .sponsored-product',
+  )
+  if (sponsoredAncestor) return true
+  const card = el.closest('[data-item-id], [role="group"], li, article')
+  if (card) {
+    const badges = card.querySelectorAll('span, div')
+    for (const node of Array.from(badges)) {
+      if ((node.textContent || '').trim().toLowerCase() === 'sponsored') {
+        return true
+      }
+    }
+  }
+  return false
+}
+
 function findAddToCartButton(): HTMLButtonElement | null {
-  // 1. Walmart's standard automation IDs on /ip/ product pages and search cards
+  // 1. Walmart's standard automation IDs on /ip/ product pages and organic search cards (skip Sponsored ads)
   const directSelectors = [
     'button[data-automation-id="add-to-cart"]',
     'button[data-tl-id="ProductPrimaryCTA-cta_add_to_cart_button"]',
@@ -66,7 +83,7 @@ function findAddToCartButton(): HTMLButtonElement | null {
 
   for (const selector of directSelectors) {
     const candidates = Array.from(document.querySelectorAll<HTMLButtonElement>(selector))
-    const match = candidates.find((btn) => !btn.disabled && isVisible(btn))
+    const match = candidates.find((btn) => !btn.disabled && isVisible(btn) && !isSponsoredElement(btn))
     if (match) return match
   }
 
@@ -74,7 +91,7 @@ function findAddToCartButton(): HTMLButtonElement | null {
   const allButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('button'))
   return (
     allButtons.find((btn) => {
-      if (btn.disabled || !isVisible(btn)) return false
+      if (btn.disabled || !isVisible(btn) || isSponsoredElement(btn)) return false
       const label = (btn.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase()
       return label === 'add to cart' || label === '+ add' || label === 'add'
     }) ?? null

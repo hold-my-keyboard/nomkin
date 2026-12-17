@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { requireHousehold, requireSiteAdmin } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
 import { ApiError, apiOk, handleApiError, parseOptionalJsonBody } from '$lib/server/http'
+import { sanitizeSessionOverrides } from '$lib/server/session-overrides'
 
 const CreateConversationSchema = z.object({
   agentId: z.string().trim().min(1).max(64).default('kitchen-chat'),
@@ -62,6 +63,8 @@ export const POST: RequestHandler = async ({ locals, request }) => {
       })
     }
 
+    const safeOverrides = sanitizeSessionOverrides(body.sessionOverrides, { isSiteAdmin: user.isAdmin })
+
     const [created] = await getDb()
       .insert(agentConversations)
       .values({
@@ -70,7 +73,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
         agentId: body.agentId,
         kind: 'user_chat',
         title: body.title,
-        sessionOverrides: body.sessionOverrides,
+        sessionOverrides: safeOverrides ?? {},
       })
       .returning()
 

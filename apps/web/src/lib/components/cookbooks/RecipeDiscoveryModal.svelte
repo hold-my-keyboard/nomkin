@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
+  import { sanitizeHref } from '$lib/client/markdown'
   import {
     Badge,
     Button,
@@ -1292,15 +1293,20 @@
                       <h4 class="text-sm font-bold text-fg leading-snug break-words">{card.title}</h4>
                       <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted">
                         {#if card.url}
-                          <a
-                            href={card.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            class="inline-flex items-center gap-1 font-medium text-primary hover:underline"
-                          >
-                            <Globe class="h-3 w-3" /> {card.sourceName || hostForUrl(card.url)}
-                            <ExternalLink class="h-2.5 w-2.5" />
-                          </a>
+                          {@const safeCardUrl = sanitizeHref(card.url)}
+                          {#if safeCardUrl}
+                            <a
+                              href={safeCardUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              class="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                            >
+                              <Globe class="h-3 w-3" /> {card.sourceName || hostForUrl(card.url)}
+                              <ExternalLink class="h-2.5 w-2.5" />
+                            </a>
+                          {:else}
+                            <span>{card.sourceName || hostForUrl(card.url)}</span>
+                          {/if}
                         {:else}
                           <span>{card.sourceName}</span>
                         {/if}

@@ -18,6 +18,7 @@
     Square,
   } from '@lucide/svelte'
   import { ApiError, api } from '$lib/client/api'
+  import { RealtimeVoiceClient } from '$lib/client/realtime-voice'
   import {
     Badge,
     Button,
@@ -113,7 +114,7 @@
   let playbackCtx: AudioContext | null = null
   let activeAudioUrl: string | null = null
   let activeSpeechRec: SpeechRecHandle | null = null
-  let realtimeSocket: WebSocket | null = null
+  let realtimeClient: RealtimeVoiceClient | null = null
   let micCaptureSeq = 0
   let speakSeq = 0
   let sessionInitSeq = 0
@@ -527,17 +528,9 @@
   }
 
   function closeRealtimeSocket() {
-    if (realtimeSocket) {
-      realtimeSocket.onopen = null
-      realtimeSocket.onmessage = null
-      realtimeSocket.onerror = null
-      realtimeSocket.onclose = null
-      try {
-        realtimeSocket.close()
-      } catch {
-        // ignore
-      }
-      realtimeSocket = null
+    if (realtimeClient) {
+      realtimeClient.close()
+      realtimeClient = null
     }
   }
 
@@ -677,60 +670,6 @@
     }
   }
 
-  async function startRealtimeMicCapture(ws: WebSocket) {
-    cleanupAudioInput()
-    if (
-      destroyed ||
-      muted ||
-      !shell.voiceReady ||
-      mode !== 'realtime' ||
-      realtimeSocket !== ws ||
-      ws.readyState !== WebSocket.OPEN
-    ) {
-      return
-    }
-    const captureSeq = ++micCaptureSeq
-    const startedMode = mode
-
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      closeRealtimeSocket()
-      cleanupAudioInput()
-      statusBanner = shell.chatReady
-        ? 'Microphone recording unavailable in this browser context. Use the quick text input below.'
-        : 'Microphone recording unavailable in this browser context.'
-      if (shell.chatReady) showTypeFallback = true
-      phase = 'idle'
-      return
-    }
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      if (
-        destroyed ||
-        muted ||
-        !shell.voiceReady ||
-        realtimeSocket !== ws ||
-        ws.readyState !== WebSocket.OPEN ||
-        captureSeq !== micCaptureSeq ||
-        mode !== startedMode
-      ) {
-        stream.getTracks().forEach((t) => t.stop())
-        return
-      }
-      mediaStream = stream
-      phase = 'listening'
-      statusBanner = `Connected live to ${providerPillLabel}`
-      startMicLevelMeter(stream, captureSeq)
-    } catch (err) {
-      if (destroyed || realtimeSocket !== ws || captureSeq !== micCaptureSeq) return
-      closeRealtimeSocket()
-      cleanupAudioInput()
-      statusBanner = formatMicErrorBanner(err)
-      if (shell.chatReady) showTypeFallback = true
-      phase = 'idle'
-    }
-  }
-
   async function beginListening() {
     if (destroyed) return
     if (!shell.voiceReady) {
@@ -789,59 +728,66 @@
     if (mode === 'realtime' && wsUrl && secret && !session?.fallbackModular) {
       phase = 'connecting'
       try {
-        const ws = new WebSocket(wsUrl, ['realtime', `openai-insecure-api-key.${secret}`])
-        realtimeSocket = ws
-        ws.onopen = () => {
-          if (destroyed || realtimeSocket !== ws || muted || !shell.voiceReady || mode !== 'realtime') {
-            if (realtimeSocket === ws) closeRealtimeSocket()
-            return
-          }
-          void startRealtimeMicCapture(ws)
-        }
-        ws.onmessage = (ev) => {
-          if (destroyed || realtimeSocket !== ws) return
-          try {
-            const payload = JSON.parse(String(ev.data)) as { type?: string; transcript?: string; delta?: string }
-            if (payload.type === 'response.audio_transcript.done' && payload.transcript) {
-              addEntry({ role: 'assistant', text: payload.transcript, provider: session?.providerId, model: session?.model })
-            }
-          } catch {
-            // binary audio frame
-          }
-        }
-        ws.onerror = () => {
-          if (destroyed || realtimeSocket !== ws) return
-          closeRealtimeSocket()
-          cleanupAudioInput()
-          if (shell.modularVoiceReady && ttsProviders.length > 0) {
-            statusBanner = 'Realtime socket unavailable — falling back to Modular Voice.'
-            void startModularRecording()
-          } else {
-            statusBanner = shell.chatReady
-              ? 'Realtime audio connection failed. Retry or tap Type to send a message.'
-              : 'Realtime audio connection failed. Please retry or check Family AI Settings.'
-            showTypeFallback = shell.chatReady
+        closeRealtimeSocket()
+        const client = new RealtimeVoiceClient({
+          wsUrl,
+          secret,
+          voice: selectedVoiceName || undefined,
+          muted,
+          speakerEnabled: speakerOn,
+          onPhase: (nextPhase) => {
+            if (destroyed || realtimeClient !== client) return
+            phase = nextPhase
+          },
+          onLevel: (lvl) => {
+            if (destroyed || realtimeClient !== client) return
+            micLevel = lvl
+          },
+          onUserTranscript: (text) => {
+            if (destroyed || realtimeClient !== client) return
+            addEntry({ role: 'user', text })
+          },
+          onAssistantDone: (text) => {
+            if (destroyed || realtimeClient !== client) return
+            addEntry({
+              role: 'assistant',
+              text,
+              provider: session?.providerId,
+              model: session?.model,
+            })
+          },
+          onError: (msg) => {
+            if (destroyed || realtimeClient !== client) return
+            statusBanner = msg
+          },
+          onClose: () => {
+            if (realtimeClient !== client) return
+            realtimeClient = null
             phase = 'idle'
-          }
+          },
+        })
+        realtimeClient = client
+        await client.start()
+        if (destroyed || realtimeClient !== client || muted || !shell.voiceReady || mode !== 'realtime') {
+          client.close()
+          return
         }
-        ws.onclose = () => {
-          if (realtimeSocket !== ws) return
-          realtimeSocket = null
-          cleanupAudioInput()
-          stopPlayback()
-          phase = 'idle'
-        }
+        statusBanner = `Connected live to ${providerPillLabel}`
         return
       } catch {
         closeRealtimeSocket()
-        if (!shell.modularVoiceReady || ttsProviders.length === 0) {
-          statusBanner = shell.chatReady
-            ? 'Could not connect to realtime voice. Tap Type to send a message.'
-            : 'Could not connect to realtime voice.'
-          showTypeFallback = shell.chatReady
-          phase = 'idle'
+        if (destroyed) return
+        if (shell.modularVoiceReady && ttsProviders.length > 0) {
+          statusBanner = 'Realtime socket unavailable — falling back to Modular Voice.'
+          await startModularRecording()
           return
         }
+        statusBanner = shell.chatReady
+          ? 'Could not connect to realtime voice. Tap Type to send a message.'
+          : 'Could not connect to realtime voice.'
+        showTypeFallback = shell.chatReady
+        phase = 'idle'
+        return
       }
     }
 
@@ -977,9 +923,8 @@
   }
 
   function finishListening() {
-    if (realtimeSocket) {
+    if (realtimeClient) {
       closeRealtimeSocket()
-      cleanupAudioInput()
       phase = 'idle'
       return
     }

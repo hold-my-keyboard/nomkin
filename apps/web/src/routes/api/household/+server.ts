@@ -1,5 +1,6 @@
 import type { RequestHandler } from './$types'
 import { householdInvites, householdMembers, households } from '@meal-plan/db'
+import { isValidIanaTimeZone } from '@meal-plan/domain'
 import { and, asc, desc, eq, gt, isNull } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireHousehold, requireHouseholdAdmin } from '$lib/server/auth'
@@ -35,6 +36,7 @@ const ShoppingBoundarySchema = z
 
 const UpdateHouseholdSchema = z.object({
   name: z.string().trim().min(1).max(120).optional(),
+  timezone: z.string().trim().min(1).max(100).optional(),
   zipCode: z.string().trim().max(20).nullable().optional(),
   latitude: z.number().min(-90).max(90).nullable().optional(),
   longitude: z.number().min(-180).max(180).nullable().optional(),
@@ -104,6 +106,12 @@ export const PATCH: RequestHandler = async ({ locals, request }) => {
     }
 
     if (body.name !== undefined) updates.name = body.name
+    if (body.timezone !== undefined) {
+      if (!isValidIanaTimeZone(body.timezone)) {
+        throw new ApiError(400, 'Invalid IANA timezone identifier')
+      }
+      updates.timezone = body.timezone
+    }
     if (body.zipCode !== undefined) updates.zipCode = body.zipCode
     if (body.latitude !== undefined) updates.latitude = body.latitude
     if (body.longitude !== undefined) updates.longitude = body.longitude

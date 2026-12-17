@@ -1,7 +1,9 @@
 import type { RequestHandler } from './$types'
 import { localStores, productStoreListings, shoppingListItems, shoppingLists } from '@meal-plan/db'
+import { estimateShoppingLineTotalCents } from '@meal-plan/domain'
 import { buildStoreSearchDeepLink } from '@meal-plan/stores'
-import { asc, eq, inArray } from 'drizzle-orm'
+import { and, asc, eq, inArray } from 'drizzle-orm'
+import { requireHousehold } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
 import {
   ApiError,
@@ -21,6 +23,7 @@ export const OPTIONS: RequestHandler = async ({ request }) => {
 export const GET: RequestHandler = async ({ locals, params, request, url }) => {
   const corsHeaders = buildExtensionCorsHeaders(request)
   try {
+    const { householdId } = await requireHousehold(locals)
     if (!isUuid(params.id)) {
       throw new ApiError(400, 'Invalid shopping list ID (UUID required)')
     }
@@ -29,16 +32,11 @@ export const GET: RequestHandler = async ({ locals, params, request, url }) => {
     const [list] = await db
       .select()
       .from(shoppingLists)
-      .where(eq(shoppingLists.id, params.id))
+      .where(and(eq(shoppingLists.id, params.id), eq(shoppingLists.householdId, householdId)))
       .limit(1)
 
     if (!list) {
       throw new ApiError(404, 'Shopping list not found')
-    }
-
-    // If caller is authenticated, enforce household isolation strictly
-    if (locals.user && locals.householdId && list.householdId !== locals.householdId) {
-      throw new ApiError(403, 'This shopping list belongs to a different household')
     }
 
     const includeChecked = url.searchParams.get('includeChecked') === 'true'
@@ -54,6 +52,7 @@ export const GET: RequestHandler = async ({ locals, params, request, url }) => {
     ])
 
     const storeMap = new Map(stores.map((s) => [s.id, s]))
+    const householdStoreIds = new Set(stores.map((s) => s.id))
     const productIds = [
       ...new Set(items.map((i) => i.productId).filter((id): id is string => Boolean(id))),
     ]
@@ -67,6 +66,7 @@ export const GET: RequestHandler = async ({ locals, params, request, url }) => {
 
     const walmartListingByProduct = new Map<string, typeof productStoreListings.$inferSelect>()
     for (const l of walmartListings) {
+      if (l.storeId && !householdStoreIds.has(l.storeId)) continue
       if (l.chainSlug.toLowerCase() === storeFilter) {
         walmartListingByProduct.set(l.productId, l)
       }
@@ -115,7 +115,13 @@ export const GET: RequestHandler = async ({ locals, params, request, url }) => {
     // If user hasn't run haul optimization yet, still expose items with clean Walmart search/item URLs
     const targetItems = storeMatched.length > 0 ? storeMatched : mapped
     const estimatedTotalCents = targetItems.reduce(
-      (sum, i) => sum + Math.round((i.estimatedPriceCents ?? 0) * i.quantity),
+      (sum, i) =>
+        sum +
+        estimateShoppingLineTotalCents({
+          estimatedPriceCents: i.estimatedPriceCents,
+          quantity: i.quantity,
+          unit: i.unit,
+        }),
       0,
     )
 

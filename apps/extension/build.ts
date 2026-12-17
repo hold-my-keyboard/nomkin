@@ -136,9 +136,9 @@ async function buildExtension() {
     process.exit(1)
   }
 
-  // 2. Bundle content-walmart.ts as classic IIFE (Manifest V3 content scripts load as classic scripts)
+  // 2. Bundle content-walmart.ts & content-web.ts as classic IIFE (Manifest V3 content scripts load as classic scripts)
   const contentBuild = await Bun.build({
-    entrypoints: [join(ROOT, 'src/content-walmart.ts')],
+    entrypoints: [join(ROOT, 'src/content-walmart.ts'), join(ROOT, 'src/content-web.ts')],
     outdir: DIST,
     target: 'browser',
     format: 'iife',

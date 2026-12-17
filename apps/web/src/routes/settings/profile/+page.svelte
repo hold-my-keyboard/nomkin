@@ -46,6 +46,7 @@
     User,
   } from '@lucide/svelte'
   import { type HouseholdMemberDTO } from '$lib/client/api'
+  import { isSfxEnabled, playSfx, setSfxEnabled } from '$lib/client/nomkin-sfx'
   import { appState, isMemberChild } from '$lib/client/state.svelte'
 
   type UnitSystem = 'imperial' | 'metric'
@@ -196,6 +197,20 @@
   let showMethodology = $state(false)
   let savingProfile = $state(false)
   let hydratedMemberId = $state<string | null>(null)
+  let birthDate = $state('')
+  let sfxEnabled = $state(false)
+
+  $effect(() => {
+    if (typeof window !== 'undefined') {
+      sfxEnabled = isSfxEnabled()
+    }
+  })
+
+  function handleSfxToggle(next: boolean) {
+    sfxEnabled = next
+    setSfxEnabled(next)
+    if (next) playSfx('complete', true)
+  }
 
   function syncDisplayFromCanonical(units: UnitSystem = unitSystem) {
     const ftIn = cmToFeetInches(heightCm)
@@ -211,12 +226,13 @@
   function hydrateFromMember(m: HouseholdMemberDTO) {
     displayName = m.displayName || appState.user?.name || ''
     birthYear = m.birthYear ?? (m.role === 'child' ? new Date().getFullYear() - 8 : 1990)
+    birthDate = m.birthDate ?? ''
     sex = m.sex ?? 'unspecified'
     heightCm = m.heightCm && m.heightCm > 40 ? m.heightCm : m.role === 'child' ? 128 : 175
     weightKg = m.weightKg && m.weightKg > 8 ? m.weightKg : m.role === 'child' ? 27 : 80
     activityLevel = m.activityLevel ?? 'moderate'
     goalKind = m.role === 'child' ? 'child_growth' : (m.goalKind ?? 'maintain')
-    bodyFatPctStr = ''
+    bodyFatPctStr = !isMemberChild(m) && m.bodyFatPct ? String(m.bodyFatPct) : ''
     syncDisplayFromCanonical()
 
     // Check if member currently has custom targets diverging from formula
@@ -397,10 +413,12 @@
       const trimmedName = displayName.trim() || myMember.displayName
 
       // 1. Update Member Biometrics & Clinical Targets
-      const safeBirthYear = Math.max(1900, Math.min(new Date().getFullYear(), Math.round(Number(birthYear) || 1990)))
+      const derivedYear = birthDate && /^\d{4}-\d{2}-\d{2}$/.test(birthDate) ? Number(birthDate.slice(0, 4)) : Number(birthYear)
+      const safeBirthYear = Math.max(1900, Math.min(new Date().getFullYear(), Math.round(derivedYear || 1990)))
       const memberPatch: Record<string, unknown> = {
         displayName: trimmedName,
         birthYear: safeBirthYear,
+        birthDate: birthDate && /^\d{4}-\d{2}-\d{2}$/.test(birthDate) ? birthDate : null,
         sex,
         heightCm: Math.round(heightCm * 10) / 10,
         weightKg: Math.round(weightKg * 10) / 10,
@@ -749,6 +767,16 @@
               bind:value={birthYear}
               disabled={!canEditProfile}
               class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg tabular-nums disabled:opacity-60"
+            />
+          </label>
+
+          <label class="space-y-1">
+            <span class="font-medium text-muted block">Exact Birth Date (opt.)</span>
+            <input
+              type="date"
+              bind:value={birthDate}
+              disabled={!canEditProfile}
+              class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg disabled:opacity-60"
             />
           </label>
 
@@ -1306,6 +1334,15 @@
             {/if}
           </div>
         {/if}
+
+        <!-- Retro 8-Bit Companion SFX Toggle (Muted by Default) -->
+        <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface-raised px-3.5 py-3">
+          <div>
+            <p class="text-xs font-bold text-fg">Retro 8-Bit Companion SFX</p>
+            <p class="text-[11px] text-muted">Subtle opt-in chiptune chimes when petting your Nomkin, hitting PRs, or completing quests.</p>
+          </div>
+          <Switch checked={sfxEnabled} onchange={handleSfxToggle} ariaLabel="Toggle 8-bit sound effects" />
+        </div>
 
         <!-- Bottom Save CTA Bar -->
         <div class="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">

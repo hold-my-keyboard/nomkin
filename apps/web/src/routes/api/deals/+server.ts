@@ -1,10 +1,10 @@
 import type { RequestHandler } from './$types'
-import { localStores, storeDeals } from '@meal-plan/db'
+import { localStores, products, storeDeals } from '@meal-plan/db'
 import { and, desc, eq, gte, isNull, or, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireHousehold } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
-import { apiOk, handleApiError, isUuid, parseJsonBody } from '$lib/server/http'
+import { ApiError, apiOk, handleApiError, isUuid, parseJsonBody } from '$lib/server/http'
 
 const CreateDealSchema = z.object({
   storeId: z.string().uuid().nullable().optional(),
@@ -65,8 +65,36 @@ export const POST: RequestHandler = async ({ locals, request }) => {
   try {
     const { householdId } = await requireHousehold(locals)
     const body = await parseJsonBody(request, CreateDealSchema)
+    const db = getDb()
 
-    const [created] = await getDb()
+    if (body.storeId) {
+      const [store] = await db
+        .select({ id: localStores.id })
+        .from(localStores)
+        .where(and(eq(localStores.id, body.storeId), eq(localStores.householdId, householdId)))
+        .limit(1)
+      if (!store) {
+        throw new ApiError(404, 'Referenced local store not found in your household')
+      }
+    }
+
+    if (body.productId) {
+      const [prod] = await db
+        .select({ id: products.id })
+        .from(products)
+        .where(
+          and(
+            eq(products.id, body.productId),
+            or(isNull(products.householdId), eq(products.householdId, householdId)),
+          ),
+        )
+        .limit(1)
+      if (!prod) {
+        throw new ApiError(404, 'Referenced product not found')
+      }
+    }
+
+    const [created] = await db
       .insert(storeDeals)
       .values({
         householdId,

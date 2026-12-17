@@ -6,8 +6,10 @@
     BookOpen,
     CalendarDays,
     CloudOff,
+    Dumbbell,
     Loader2,
     LogIn,
+    MessageCircle,
     Mic,
     Monitor,
     Plus,
@@ -84,11 +86,13 @@
 
   const pathname = $derived(page.url.pathname)
   const isToday = $derived(pathname === '/m' || pathname === '/m/')
+  const isMove = $derived(pathname.startsWith('/m/move'))
+  const isVoice = $derived(pathname.startsWith('/m/voice'))
+  const isCrew = $derived(pathname.startsWith('/m/chat') || isVoice)
   const isPlan = $derived(pathname.startsWith('/m/plan'))
   const isCookbook = $derived(
     pathname.startsWith('/m/cookbook') || pathname.startsWith('/m/recipes'),
   )
-  const isVoice = $derived(pathname.startsWith('/m/voice'))
   const isGroceries = $derived(pathname.startsWith('/m/groceries'))
 
   async function handleLogPlusTap() {
@@ -256,6 +260,25 @@
           </div>
         {/if}
       </div>
+      <!-- Quick Mobile Kitchen Shortcuts -->
+      <div class="flex items-center gap-1.5 px-3.5 pb-2 text-[11px]">
+        <a
+          href="/m/plan"
+          class={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-semibold transition ${
+            isPlan ? 'border-primary bg-sidebar-accent text-sidebar-accent-fg' : 'border-border bg-surface-raised text-muted hover:text-fg'
+          }`}
+        >
+          <UtensilsCrossed class="h-3 w-3" /> Weekly Plan
+        </a>
+        <a
+          href="/m/cookbook"
+          class={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-semibold transition ${
+            isCookbook ? 'border-primary bg-sidebar-accent text-sidebar-accent-fg' : 'border-border bg-surface-raised text-muted hover:text-fg'
+          }`}
+        >
+          <BookOpen class="h-3 w-3" /> Cookbooks
+        </a>
+      </div>
     </header>
 
     <!-- Main Mobile Content -->
@@ -320,27 +343,27 @@
         </button>
 
         <a
-          href="/m/plan"
+          href="/m/move"
           class={`flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 min-h-[52px] transition ${
-            isPlan
+            isMove
               ? 'text-primary bg-sidebar-accent/70 font-semibold'
               : 'text-muted hover:text-fg hover:bg-hover'
           }`}
         >
-          <UtensilsCrossed class="h-4.5 w-4.5" />
-          <span class="text-[10px] leading-none truncate max-w-full">Plan</span>
+          <Dumbbell class="h-4.5 w-4.5" />
+          <span class="text-[10px] leading-none truncate max-w-full">Move</span>
         </a>
 
         <a
-          href="/m/cookbook"
+          href="/m/chat"
           class={`flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 min-h-[52px] transition ${
-            isCookbook
+            isCrew
               ? 'text-primary bg-sidebar-accent/70 font-semibold'
               : 'text-muted hover:text-fg hover:bg-hover'
           }`}
         >
-          <BookOpen class="h-4.5 w-4.5" />
-          <span class="text-[10px] leading-none truncate max-w-full">Cookbook</span>
+          <MessageCircle class="h-4.5 w-4.5" />
+          <span class="text-[10px] leading-none truncate max-w-full">Crew</span>
         </a>
 
         <a

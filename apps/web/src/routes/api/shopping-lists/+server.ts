@@ -1,11 +1,11 @@
 import type { RequestHandler } from './$types'
-import { localStores, shoppingListItems, shoppingLists } from '@meal-plan/db'
-import { classifyGroceryAisle, normalizeCanonicalIngredientKey } from '@meal-plan/domain'
-import { asc, desc, eq, inArray } from 'drizzle-orm'
+import { localStores, products, shoppingListItems, shoppingLists } from '@meal-plan/db'
+import { classifyGroceryAisle, estimateShoppingLineTotalCents, normalizeCanonicalIngredientKey } from '@meal-plan/domain'
+import { and, asc, desc, eq, inArray, isNull, or } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireHousehold } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
-import { apiOk, handleApiError, parseJsonBody } from '$lib/server/http'
+import { ApiError, apiOk, handleApiError, parseJsonBody } from '$lib/server/http'
 
 const SeedItemSchema = z.object({
   productId: z.string().uuid().nullable().optional(),
@@ -79,7 +79,13 @@ export const GET: RequestHandler = async ({ locals }) => {
     const enriched = lists.map((list) => {
       const items = byList.get(list.id) ?? []
       const estimatedTotalCents = items.reduce(
-        (sum, i) => sum + Math.round((i.estimatedPriceCents ?? 0) * i.quantity),
+        (sum, i) =>
+          sum +
+          estimateShoppingLineTotalCents({
+            estimatedPriceCents: i.estimatedPriceCents,
+            quantity: i.quantity,
+            unit: i.unit,
+          }),
         0,
       )
       return {
@@ -103,40 +109,74 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     const body = await parseJsonBody(request, CreateShoppingListSchema)
     const db = getDb()
 
-    const [created] = await db
-      .insert(shoppingLists)
-      .values({
-        householdId,
-        title: body.title,
-        status: body.status,
-        weekStartDate: body.weekStartDate ?? null,
-      })
-      .returning()
-
-    let insertedItems: Array<typeof shoppingListItems.$inferSelect> = []
-    if (created && body.items?.length) {
-      insertedItems = await db
-        .insert(shoppingListItems)
-        .values(
-          body.items.map((item) => ({
-            listId: created.id,
-            productId: item.productId ?? null,
-            assignedStoreId: item.assignedStoreId ?? null,
-            canonicalKey:
-              normalizeCanonicalIngredientKey(item.name) || item.name.trim().toLowerCase(),
-            name: item.name,
-            quantity: item.quantity,
-            unit: item.unit,
-            aisle: item.aisle?.trim() || classifyGroceryAisle(item.name),
-            estimatedPriceCents: item.estimatedPriceCents ?? null,
-            storeItemUrl: item.storeItemUrl ?? null,
-            storeSku: item.storeSku ?? null,
-            checked: false,
-            notes: item.notes ?? null,
-          })),
-        )
-        .returning()
+    const requestedStoreIds = [
+      ...new Set((body.items ?? []).map((i) => i.assignedStoreId).filter((id): id is string => Boolean(id))),
+    ]
+    if (requestedStoreIds.length > 0) {
+      const ownedStores = await db
+        .select({ id: localStores.id })
+        .from(localStores)
+        .where(and(eq(localStores.householdId, householdId), inArray(localStores.id, requestedStoreIds)))
+      if (ownedStores.length !== requestedStoreIds.length) {
+        throw new ApiError(404, 'Referenced local store not found in your household')
+      }
     }
+
+    const requestedProductIds = [
+      ...new Set((body.items ?? []).map((i) => i.productId).filter((id): id is string => Boolean(id))),
+    ]
+    if (requestedProductIds.length > 0) {
+      const visibleProducts = await db
+        .select({ id: products.id })
+        .from(products)
+        .where(
+          and(
+            inArray(products.id, requestedProductIds),
+            or(isNull(products.householdId), eq(products.householdId, householdId)),
+          ),
+        )
+      if (visibleProducts.length !== requestedProductIds.length) {
+        throw new ApiError(404, 'Referenced product not found')
+      }
+    }
+
+    const { created, insertedItems } = await db.transaction(async (tx) => {
+      const [createdRow] = await tx
+        .insert(shoppingLists)
+        .values({
+          householdId,
+          title: body.title,
+          status: body.status,
+          weekStartDate: body.weekStartDate ?? null,
+        })
+        .returning()
+
+      let itemsInserted: Array<typeof shoppingListItems.$inferSelect> = []
+      if (createdRow && body.items?.length) {
+        itemsInserted = await tx
+          .insert(shoppingListItems)
+          .values(
+            body.items.map((item) => ({
+              listId: createdRow.id,
+              productId: item.productId ?? null,
+              assignedStoreId: item.assignedStoreId ?? null,
+              canonicalKey:
+                normalizeCanonicalIngredientKey(item.name) || item.name.trim().toLowerCase(),
+              name: item.name,
+              quantity: item.quantity,
+              unit: item.unit,
+              aisle: item.aisle?.trim() || classifyGroceryAisle(item.name),
+              estimatedPriceCents: item.estimatedPriceCents ?? null,
+              storeItemUrl: item.storeItemUrl ?? null,
+              storeSku: item.storeSku ?? null,
+              checked: false,
+              notes: item.notes ?? null,
+            })),
+          )
+          .returning()
+      }
+      return { created: createdRow!, insertedItems: itemsInserted }
+    })
 
     return apiOk(
       {

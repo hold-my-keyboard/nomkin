@@ -42,6 +42,8 @@ export interface AgentDocsManager {
     templateValues: Record<string, TemplateValue>
     enabledToolNames: readonly string[]
     extraSystemPrompt?: string
+    /** When false (native tool schemas supplied), emits a compact summary instead of repeating full tool docs. */
+    includeToolDocs?: boolean
   }): string
   getToolDescription(registry: AgentDocsRegistry, toolName: string, templateValues: Record<string, TemplateValue>): string
 }
@@ -211,6 +213,7 @@ export function createAgentDocsManager(
     templateValues: Record<string, TemplateValue>
     enabledToolNames: readonly string[]
     extraSystemPrompt?: string
+    includeToolDocs?: boolean
   }): string {
     const role = AGENT_ROSTER.find((r) => r.id === params.agentId)
     const profileDocId = role?.docId ?? `profiles/${params.agentId}`
@@ -236,12 +239,16 @@ export function createAgentDocsManager(
     }
 
     if (params.enabledToolNames.length > 0) {
-      const toolLines: string[] = ['## Active Tools Guidance']
-      for (const toolName of params.enabledToolNames) {
-        const desc = getToolDescription(params.registry, toolName, params.templateValues)
-        toolLines.push(`- **${toolName}**: ${desc}`)
+      if (params.includeToolDocs === false) {
+        parts.push(`## Active Tools\nAvailable native tools: ${params.enabledToolNames.join(', ')}.`)
+      } else {
+        const toolLines: string[] = ['## Active Tools Guidance']
+        for (const toolName of params.enabledToolNames) {
+          const desc = getToolDescription(params.registry, toolName, params.templateValues)
+          toolLines.push(`- **${toolName}**: ${desc}`)
+        }
+        parts.push(toolLines.join('\n'))
       }
-      parts.push(toolLines.join('\n'))
     }
 
     if (params.extraSystemPrompt?.trim()) {

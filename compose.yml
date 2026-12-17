@@ -86,6 +86,7 @@ services:
       SEARXNG_URL: http://searxng:8080
       BROWSER_SERVICE_URL: http://browser:4200
       BROWSER_API_TOKEN: ${BROWSER_API_TOKEN:-dev-browser-token-change-me}
+      AGENTS_API_TOKEN: ${AGENTS_API_TOKEN:-dev-agents-token-change-me}
       SECRETS_MASTER_KEY: ${SECRETS_MASTER_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
       KAGI_API_KEY: ${KAGI_API_KEY:-}
       USDA_FDC_API_KEY: ${USDA_FDC_API_KEY:-DEMO_KEY}
@@ -120,6 +121,7 @@ services:
       MEILISEARCH_MASTER_KEY: ${MEILISEARCH_MASTER_KEY:-mealplan-meili-dev-key}
       SEARXNG_URL: http://searxng:8080
       AGENTS_URL: http://agents:4100
+      AGENTS_API_TOKEN: ${AGENTS_API_TOKEN:-dev-agents-token-change-me}
       SECRETS_MASTER_KEY: ${SECRETS_MASTER_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
       AUTH_SECRET: ${AUTH_SECRET:-dev-auth-secret-change-me-in-production-32-chars-min}
       USDA_FDC_API_KEY: ${USDA_FDC_API_KEY:-DEMO_KEY}

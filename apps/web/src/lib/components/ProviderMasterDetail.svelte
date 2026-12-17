@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte'
+  import { sanitizeHref } from '$lib/client/markdown'
+import { onDestroy, onMount } from 'svelte'
   import {
     BUILTIN_CHAT_PROVIDERS,
     BUILTIN_DECISION_PROVIDERS,
@@ -2278,7 +2279,10 @@
         <p class="rounded-lg border border-border bg-surface-raised p-2.5 text-[11px] text-muted break-words">
           {oauthStatus.login.notice}
           {#each oauthStatus.login.noticeLinks ?? [] as link (link.url)}
-            <a href={link.url} target="_blank" rel="noopener noreferrer" class="ml-1 text-primary underline">{link.label}</a>
+            {@const safeNoticeUrl = sanitizeHref(link.url)}
+            {#if safeNoticeUrl}
+              <a href={safeNoticeUrl} target="_blank" rel="noopener noreferrer" class="ml-1 text-primary underline">{link.label}</a>
+            {/if}
           {/each}
         </p>
       {/if}

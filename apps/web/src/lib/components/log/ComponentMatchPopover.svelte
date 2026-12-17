@@ -8,7 +8,7 @@
     type CatalogProductMatch,
     type HydratedProductPreviewDTO,
   } from '$lib/client/meal-breakdown-api'
-  import ProductThumb from '../../../routes/m/_components/ProductThumb.svelte'
+  import ProductThumb from '$lib/components/ProductThumb.svelte'
 
   interface Props {
     open?: boolean

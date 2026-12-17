@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { requireHousehold, requireSiteAdmin } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
 import { ApiError, apiOk, handleApiError, isUuid, parseJsonBody } from '$lib/server/http'
+import { sanitizeSessionOverrides } from '$lib/server/session-overrides'
 
 const UpdateConversationSchema = z.object({
   title: z.string().trim().min(1).max(200).optional(),
@@ -92,10 +93,17 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
       updateConds.push(eq(agentConversations.userId, user.id))
     }
 
+    const safeOverrides =
+      body.sessionOverrides !== undefined
+        ? (sanitizeSessionOverrides(body.sessionOverrides, { isSiteAdmin: user.isAdmin }) ?? {})
+        : undefined
+
     const [updated] = await db
       .update(agentConversations)
       .set({
-        ...body,
+        ...(body.title !== undefined ? { title: body.title } : {}),
+        ...(body.memorySummary !== undefined ? { memorySummary: body.memorySummary } : {}),
+        ...(safeOverrides !== undefined ? { sessionOverrides: safeOverrides } : {}),
         updatedAt: new Date(),
       })
       .where(and(...updateConds))

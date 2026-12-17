@@ -401,7 +401,10 @@ export function normalizeStageAPlanJson(raw: unknown, rawInput: string): unknown
  * ============================================================================ */
 
 const PER_UNIT_SUFFIX_RE =
-  /^\s*(?:each|a\s+(?:piece|slice|can|bottle|egg|serving|cup|tbsp|tsp|scoop|bar)|per\s+(?:piece|slice|can|bottle|egg|serving|cup|tbsp|tsp|scoop|bar|unit)|\/\s*(?:ea|each|piece|slice|can|serving|unit))\b/i
+  /^\s*(?:each|a\s+(?:piece|slice|can|bottle|egg|serving|cup|tbsp|tsp|scoop|bar|tortilla|wrap|bun|roll|bagel|patty|cookie|cracker)|per\s+(?:piece|slice|can|bottle|egg|serving|cup|tbsp|tsp|scoop|bar|tortilla|wrap|bun|roll|bagel|patty|oz|cookie|cracker|unit)|\/\s*(?:ea|each|piece|slice|can|bottle|egg|tortilla|wrap|bun|roll|bagel|patty|serving|unit))\b/i
+
+const PER_UNIT_CAPTURE_SOURCE =
+  '(each|per\\s+[a-z]+|a\\s+(?:piece|slice|can|bottle|egg|serving|cup|tbsp|tsp|scoop|bar|tortilla|wrap|bun|roll|bagel|patty|cookie|cracker)\\b|\\/[ \\t]*[a-z]+)'
 
 interface ConstraintPatternSpec {
   field: LockableNutritionField
@@ -413,42 +416,42 @@ const CONSTRAINT_PATTERNS: readonly ConstraintPatternSpec[] = [
   {
     field: 'calories',
     unit: 'kcal',
-    re: /\(?\s*(\d+(?:\.\d+)?)\s*(?:k?cal(?:ories?)?|cals?)\s*(each|per\s+[a-z]+|a\s+[a-z]+|\/\s*[a-z]+)?\s*\)?/gi,
+    re: new RegExp(`\\(?\\s*(\\d+(?:\\.\\d+)?)\\s*(?:k?cal(?:ories?)?|cals?)\\s*${PER_UNIT_CAPTURE_SOURCE}?\\s*\\)?`, 'gi'),
   },
   {
     field: 'proteinG',
     unit: 'g',
-    re: /\(?\s*(\d+(?:\.\d+)?)\s*g(?:rams?)?\s*(?:of\s+)?protein\s*(each|per\s+[a-z]+|a\s+[a-z]+|\/\s*[a-z]+)?\s*\)?/gi,
+    re: new RegExp(`\\(?\\s*(\\d+(?:\\.\\d+)?)\\s*g(?:rams?)?\\s*(?:of\\s+)?protein\\s*${PER_UNIT_CAPTURE_SOURCE}?\\s*\\)?`, 'gi'),
   },
   {
     field: 'carbsG',
     unit: 'g',
-    re: /\(?\s*(\d+(?:\.\d+)?)\s*g(?:rams?)?\s*(?:of\s+)?(?:net\s+)?carb(?:s|ohydrates?)?\s*(each|per\s+[a-z]+|a\s+[a-z]+|\/\s*[a-z]+)?\s*\)?/gi,
+    re: new RegExp(`\\(?\\s*(\\d+(?:\\.\\d+)?)\\s*g(?:rams?)?\\s*(?:of\\s+)?(?:net\\s+)?carb(?:s|ohydrates?)?\\s*${PER_UNIT_CAPTURE_SOURCE}?\\s*\\)?`, 'gi'),
   },
   {
     field: 'fatG',
     unit: 'g',
-    re: /\(?\s*(\d+(?:\.\d+)?)\s*g(?:rams?)?\s*(?:of\s+)?fat\s*(each|per\s+[a-z]+|a\s+[a-z]+|\/\s*[a-z]+)?\s*\)?/gi,
+    re: new RegExp(`\\(?\\s*(\\d+(?:\\.\\d+)?)\\s*g(?:rams?)?\\s*(?:of\\s+)?fat\\s*${PER_UNIT_CAPTURE_SOURCE}?\\s*\\)?`, 'gi'),
   },
   {
     field: 'fiberG',
     unit: 'g',
-    re: /\(?\s*(\d+(?:\.\d+)?)\s*g(?:rams?)?\s*(?:of\s+)?fiber\s*(each|per\s+[a-z]+|a\s+[a-z]+|\/\s*[a-z]+)?\s*\)?/gi,
+    re: new RegExp(`\\(?\\s*(\\d+(?:\\.\\d+)?)\\s*g(?:rams?)?\\s*(?:of\\s+)?fiber\\s*${PER_UNIT_CAPTURE_SOURCE}?\\s*\\)?`, 'gi'),
   },
   {
     field: 'addedSugarG',
     unit: 'g',
-    re: /\(?\s*(\d+(?:\.\d+)?)\s*g(?:rams?)?\s*(?:of\s+)?added\s+sugars?\s*(each|per\s+[a-z]+|a\s+[a-z]+|\/\s*[a-z]+)?\s*\)?/gi,
+    re: new RegExp(`\\(?\\s*(\\d+(?:\\.\\d+)?)\\s*g(?:rams?)?\\s*(?:of\\s+)?added\\s+sugars?\\s*${PER_UNIT_CAPTURE_SOURCE}?\\s*\\)?`, 'gi'),
   },
   {
     field: 'sugarG',
     unit: 'g',
-    re: /\(?\s*(\d+(?:\.\d+)?)\s*g(?:rams?)?\s*(?:of\s+)?(?<!added\s)sugars?\s*(each|per\s+[a-z]+|a\s+[a-z]+|\/\s*[a-z]+)?\s*\)?/gi,
+    re: new RegExp(`\\(?\\s*(\\d+(?:\\.\\d+)?)\\s*g(?:rams?)?\\s*(?:of\\s+)?(?<!added\\s)sugars?\\s*${PER_UNIT_CAPTURE_SOURCE}?\\s*\\)?`, 'gi'),
   },
   {
     field: 'sodiumMg',
     unit: 'mg',
-    re: /\(?\s*(\d+(?:\.\d+)?)\s*mg\s*(?:of\s+)?sodium\s*(each|per\s+[a-z]+|a\s+[a-z]+|\/\s*[a-z]+)?\s*\)?/gi,
+    re: new RegExp(`\\(?\\s*(\\d+(?:\\.\\d+)?)\\s*mg\\s*(?:of\\s+)?sodium\\s*${PER_UNIT_CAPTURE_SOURCE}?\\s*\\)?`, 'gi'),
   },
 ]
 
@@ -620,6 +623,108 @@ function isPureMacroSegment(seg: string): { isPureMacro: boolean; constraints: U
   return {
     isPureMacro: stripped.length === 0 || PURE_MACRO_NAME_RE.test(stripped),
     constraints,
+  }
+}
+
+const SIZE_VOLUME_UNIT_RE =
+  /^(\d+(?:\.\d+)?)\s*(fl\.?\s*oz\.?|fluid\s+ounces?|floz|ml|milliliters?|millilitres?|l|liters?|litres?|oz\.?|ounces?|g|grams?|gms?|kg|kilograms?|lb|lbs\.?|pounds?|cups?|tbsp\.?|tablespoons?|tsp\.?|teaspoons?|pints?|quarts?|gallons?)(?:\s+(?:can|bottle|glass|cup|jar|pack|packet|pouch|container|box|bag|size|each|total|of))*\s*$/i
+
+const SIZE_UNIT_ALIAS: Record<string, string> = {
+  'fl oz': 'fl_oz',
+  'fl. oz': 'fl_oz',
+  'fl. oz.': 'fl_oz',
+  'fluid ounce': 'fl_oz',
+  'fluid ounces': 'fl_oz',
+  floz: 'fl_oz',
+  ml: 'ml',
+  milliliter: 'ml',
+  milliliters: 'ml',
+  millilitre: 'ml',
+  millilitres: 'ml',
+  l: 'l',
+  liter: 'l',
+  liters: 'l',
+  litre: 'l',
+  litres: 'l',
+  oz: 'oz',
+  'oz.': 'oz',
+  ounce: 'oz',
+  ounces: 'oz',
+  g: 'g',
+  gm: 'g',
+  gms: 'g',
+  gram: 'g',
+  grams: 'g',
+  kg: 'kg',
+  kilogram: 'kg',
+  kilograms: 'kg',
+  lb: 'lb',
+  'lb.': 'lb',
+  lbs: 'lb',
+  'lbs.': 'lb',
+  pound: 'lb',
+  pounds: 'lb',
+  cup: 'cup',
+  cups: 'cup',
+  tbsp: 'tbsp',
+  'tbsp.': 'tbsp',
+  tablespoon: 'tbsp',
+  tablespoons: 'tbsp',
+  tsp: 'tsp',
+  'tsp.': 'tsp',
+  teaspoon: 'tsp',
+  teaspoons: 'tsp',
+  pint: 'pint',
+  pints: 'pint',
+  quart: 'quart',
+  quarts: 'quart',
+  gallon: 'gallon',
+  gallons: 'gallon',
+}
+
+function parsePureSizeOrVolumeSegment(seg: string): {
+  quantity: number
+  unit: string
+  grams: number | null
+  constraints: UserDeclaredConstraint[]
+} | null {
+  const constraints = extractUserStatedConstraints(seg)
+  const withoutConstraints = stripConstraintFragments(seg, constraints)
+    .replace(/^(?:about|approx\.?|approximately|around|size|with|at)\s+/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  const m = withoutConstraints.match(SIZE_VOLUME_UNIT_RE)
+  if (!m) return null
+  const qty = Number(m[1])
+  if (!Number.isFinite(qty) || qty <= 0) return null
+  const rawUnit = m[2]!.toLowerCase().replace(/\s+/g, ' ').trim()
+  const unit = SIZE_UNIT_ALIAS[rawUnit] ?? SIZE_UNIT_ALIAS[rawUnit.replace(/\.$/, '')] ?? rawUnit
+  const massMap: Record<string, number> = { g: 1, kg: 1000, oz: 28.3495, lb: 453.592 }
+  const grams = unit in massMap ? Math.round(qty * massMap[unit]! * 10) / 10 : null
+  return { quantity: qty, unit, grams, constraints }
+}
+
+function attachConstraintsToTarget(
+  targetComp: DecomposedComponent | undefined,
+  parentEntry: DecomposedEntry | undefined,
+  constraints: readonly UserDeclaredConstraint[],
+): void {
+  if (!targetComp || constraints.length === 0) return
+  const existingFields = new Set(targetComp.userConstraints.map((c) => c.field))
+  for (const c of constraints) {
+    if (!existingFields.has(c.field)) {
+      targetComp.userConstraints.push(c)
+      existingFields.add(c.field)
+    }
+  }
+  if (parentEntry && parentEntry.components[0] === targetComp) {
+    const entryFields = new Set(parentEntry.userConstraints.map((c) => c.field))
+    for (const c of constraints) {
+      if (!entryFields.has(c.field)) {
+        parentEntry.userConstraints.push(c)
+        entryFields.add(c.field)
+      }
+    }
   }
 }
 
@@ -921,19 +1026,39 @@ export function heuristicDecomposeCapture(rawText: string): LogDecompositionPlan
     // Attach them directly to the immediately preceding component instead!
     const macroCheck = isPureMacroSegment(seg)
     if (macroCheck.isPureMacro) {
+      const lastStandalone = standaloneEntries[standaloneEntries.length - 1]
       const targetComp =
-        mealComponents[mealComponents.length - 1] ??
-        standaloneEntries[standaloneEntries.length - 1]?.components[0]
-      if (targetComp) {
-        const existingFields = new Set(targetComp.userConstraints.map((c) => c.field))
-        for (const c of macroCheck.constraints) {
-          if (!existingFields.has(c.field)) {
-            targetComp.userConstraints.push(c)
-            existingFields.add(c.field)
-          }
-        }
-      }
+        mealComponents[mealComponents.length - 1] ?? lastStandalone?.components[0]
+      attachConstraintsToTarget(
+        targetComp,
+        mealComponents.length > 0 ? undefined : lastStandalone,
+        macroCheck.constraints,
+      )
       continue
+    }
+
+    // 2a-bis. NEVER turn standalone size/volume modifiers (e.g. "16 fluid ounces", "500 ml") into food entries!
+    const sizeMod = parsePureSizeOrVolumeSegment(seg)
+    if (sizeMod) {
+      const lastStandalone = standaloneEntries[standaloneEntries.length - 1]
+      const targetComp =
+        mealComponents[mealComponents.length - 1] ?? lastStandalone?.components[0]
+      if (targetComp) {
+        targetComp.rawText = `${targetComp.rawText ?? targetComp.name}, ${seg}`
+        if (targetComp.unit === 'serving' && targetComp.quantity === 1) {
+          targetComp.quantity = sizeMod.quantity
+          targetComp.unit = sizeMod.unit
+        }
+        if (targetComp.grams == null && sizeMod.grams !== null) {
+          targetComp.grams = sizeMod.grams
+        }
+        attachConstraintsToTarget(
+          targetComp,
+          mealComponents.length > 0 ? undefined : lastStandalone,
+          sizeMod.constraints,
+        )
+        continue
+      }
     }
 
     // 2b. Descriptive portion/wrapper note referencing an already-added wrapper (e.g. "heavy full filled 10\" tortilla")
@@ -954,6 +1079,24 @@ export function heuristicDecomposeCapture(rawText: string): LogDecompositionPlan
             proteinG: Math.round(comp.estimatedMacros.proteinG * 1.35 * 10) / 10,
             carbsG: Math.round(comp.estimatedMacros.carbsG * 1.35 * 10) / 10,
             fatG: Math.round(comp.estimatedMacros.fatG * 1.35 * 10) / 10,
+            ...(comp.estimatedMacros.fiberG !== undefined
+              ? { fiberG: Math.round(comp.estimatedMacros.fiberG * 1.35 * 10) / 10 }
+              : {}),
+            ...(comp.estimatedMacros.sugarG !== undefined
+              ? { sugarG: Math.round(comp.estimatedMacros.sugarG * 1.35 * 10) / 10 }
+              : {}),
+            ...(comp.estimatedMacros.addedSugarG !== undefined
+              ? { addedSugarG: Math.round(comp.estimatedMacros.addedSugarG * 1.35 * 10) / 10 }
+              : {}),
+            ...(comp.estimatedMacros.saturatedFatG !== undefined
+              ? { saturatedFatG: Math.round(comp.estimatedMacros.saturatedFatG * 1.35 * 10) / 10 }
+              : {}),
+            ...(comp.estimatedMacros.sodiumMg !== undefined
+              ? { sodiumMg: Math.round(comp.estimatedMacros.sodiumMg * 1.35) }
+              : {}),
+            ...(comp.estimatedMacros.cholesterolMg !== undefined
+              ? { cholesterolMg: Math.round(comp.estimatedMacros.cholesterolMg * 1.35) }
+              : {}),
           }
         }
       }
@@ -968,11 +1111,11 @@ export function heuristicDecomposeCapture(rawText: string): LogDecompositionPlan
         entryKind: 'product',
         title: toTitleCase(comp.name),
         mealSlotHint: 'drink',
-        servings: comp.quantity,
+        servings: 1,
         productKind: 'packaged_sku',
         isStandaloneSideOrDrink: true,
         components: [comp],
-        userConstraints: comp.userConstraints,
+        userConstraints: [...comp.userConstraints],
       })
       continue
     }
@@ -993,7 +1136,40 @@ export function heuristicDecomposeCapture(rawText: string): LogDecompositionPlan
       .filter(Boolean)
 
     for (const part of innerParts) {
-      if (isPureMacroSegment(part).isPureMacro) continue
+      const innerMacro = isPureMacroSegment(part)
+      if (innerMacro.isPureMacro) {
+        const lastStandalone = standaloneEntries[standaloneEntries.length - 1]
+        const targetComp =
+          mealComponents[mealComponents.length - 1] ?? lastStandalone?.components[0]
+        attachConstraintsToTarget(
+          targetComp,
+          mealComponents.length > 0 ? undefined : lastStandalone,
+          innerMacro.constraints,
+        )
+        continue
+      }
+      const innerSize = parsePureSizeOrVolumeSegment(part)
+      if (innerSize) {
+        const lastStandalone = standaloneEntries[standaloneEntries.length - 1]
+        const targetComp =
+          mealComponents[mealComponents.length - 1] ?? lastStandalone?.components[0]
+        if (targetComp) {
+          targetComp.rawText = `${targetComp.rawText ?? targetComp.name}, ${part}`
+          if (targetComp.unit === 'serving' && targetComp.quantity === 1) {
+            targetComp.quantity = innerSize.quantity
+            targetComp.unit = innerSize.unit
+          }
+          if (targetComp.grams == null && innerSize.grams !== null) {
+            targetComp.grams = innerSize.grams
+          }
+          attachConstraintsToTarget(
+            targetComp,
+            mealComponents.length > 0 ? undefined : lastStandalone,
+            innerSize.constraints,
+          )
+          continue
+        }
+      }
       // Check if an inner split part is a standalone drink like "a can of pepsi"
       const isExplicitDrinkUnit =
         STANDALONE_DRINK_RE.test(part) &&
@@ -1173,9 +1349,13 @@ export function reconcileComponentMacros(
   // Compute clamped secondary-macro scale factor ONLY when official.calories > 0
   let scaleFactor = 1
   if (lockedCal !== null && official.calories > 0) {
-    const rawRatio = lockedCal / official.calories
-    if (Number.isFinite(rawRatio) && rawRatio > 0) {
-      scaleFactor = Math.max(0.5, Math.min(2.0, rawRatio))
+    if (lockedCal === 0) {
+      scaleFactor = 0
+    } else {
+      const rawRatio = lockedCal / official.calories
+      if (Number.isFinite(rawRatio) && rawRatio > 0) {
+        scaleFactor = Math.max(0.5, Math.min(2.0, rawRatio))
+      }
     }
   }
 

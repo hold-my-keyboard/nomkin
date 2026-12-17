@@ -6,13 +6,21 @@
     AlertTriangle,
     ArrowRight,
     CalendarDays,
+    Check,
     CheckCircle2,
+    CheckSquare,
     ChefHat,
+    Droplets,
+    Dumbbell,
+    Flame,
     Loader2,
+    MessageCircle,
     PackageSearch,
+    Plus,
     RefreshCw,
     ShoppingBasket,
     SlidersHorizontal,
+    Sparkles,
     Sprout,
     Store,
     TrendingUp,
@@ -28,9 +36,11 @@
     type MealPlanNeedsSummaryDTO,
     type RollingDaySummary,
   } from '$lib/client/api'
+  import { playSfx } from '$lib/client/nomkin-sfx'
   import { appState, startOfWeekIso, todayIso } from '$lib/client/state.svelte'
   import { displayClockForLog, resolveMinutesForLog } from '$lib/client/time-slots'
-  import ProductThumb from '../m/_components/ProductThumb.svelte'
+  import NomkinHabitat from '$lib/components/nomkin/NomkinHabitat.svelte'
+  import ProductThumb from '$lib/components/ProductThumb.svelte'
 
   /** Extra rolling summary returned by GET /api/logs (not yet on the shared DTO). */
   interface Rolling7dSummary {
@@ -52,6 +62,57 @@
   let stores = $state<LocalStoreDTO[]>([])
   let pollTimer: ReturnType<typeof setInterval> | null = null
   let starterBannerDismissed = $state(false)
+
+  // Phase 4 Today HQ state
+  let habitatRef = $state<{ refreshCompanion: () => Promise<void> } | null>(null)
+  let briefing = $state<{
+    headline: string
+    summary: string
+    highlights: string[]
+    tonightDinnerTitle: string | null
+  } | null>(null)
+  let usuals = $state<
+    Array<{
+      key: string
+      title: string
+      mealSlot: 'breakfast' | 'lunch' | 'dinner' | 'snack' | 'drink'
+      productId: string | null
+      recipeId: string | null
+      servings: number
+      grams: number | null
+      calories: number
+      proteinG: number
+      carbsG: number
+      fatG: number
+      fiberG: number
+      addedSugarG: number
+      sodiumMg: number
+      frequency: number
+    }>
+  >([])
+  let macroTetris = $state<
+    Array<{
+      id: string
+      kind: 'product' | 'recipe'
+      title: string
+      calories: number
+      proteinG: number
+      fiberG: number
+      fitReason: string
+    }>
+  >([])
+  let todayWorkouts = $state<Array<{ id: string; title: string; durationMinutes: number; category: string }>>([])
+  let todayWaterMl = $state(0)
+  let todayHabits = $state<
+    Array<{
+      id: string
+      title: string
+      xpValue: number
+      completedToday: boolean
+      streak: { currentStreak: number }
+    }>
+  >([])
+  let quickLoggingKey = $state<string | null>(null)
 
   function starterBannerKey(memberId: string): string {
     return `meal-plan:dismiss-starter-profile-banner:v1:${memberId}`
@@ -202,13 +263,22 @@
 
   async function loadDashboard(silent = false) {
     if (!silent) loading = true
+    const mid = appState.activeMemberId
+    const qs = mid ? `memberId=${encodeURIComponent(mid)}` : ''
     try {
-      const [logsRes, planRes, needsRes, storesRes] = await Promise.allSettled([
-        api.getLogs(today, appState.activeMemberId),
-        api.getMealPlan(weekStart),
-        api.getMealPlanNeeds(weekStart),
-        api.listStores(),
-      ])
+      const [logsRes, planRes, needsRes, storesRes, briefRes, usualsRes, tetrisRes, workRes, metricsRes, habitRes] =
+        await Promise.allSettled([
+          api.getLogs(today, mid),
+          api.getMealPlan(weekStart),
+          api.getMealPlanNeeds(weekStart),
+          api.listStores(),
+          fetch(`/api/coach/briefing${qs ? `?${qs}` : ''}`).then((r) => (r.ok ? r.json() : null)),
+          fetch(`/api/logs/usuals${qs ? `?${qs}` : ''}`).then((r) => (r.ok ? r.json() : null)),
+          fetch(`/api/coach/macro-tetris${qs ? `?${qs}` : ''}`).then((r) => (r.ok ? r.json() : null)),
+          fetch(`/api/workouts?date=${encodeURIComponent(today)}${qs ? `&${qs}` : ''}`).then((r) => (r.ok ? r.json() : null)),
+          fetch(`/api/metrics?date=${encodeURIComponent(today)}${qs ? `&${qs}` : ''}`).then((r) => (r.ok ? r.json() : null)),
+          fetch(`/api/habits?date=${encodeURIComponent(today)}${qs ? `&${qs}` : ''}`).then((r) => (r.ok ? r.json() : null)),
+        ])
       if (logsRes.status === 'fulfilled') {
         dayData = logsRes.value as DayResponse
         appState.pendingSolidifyCount = logsRes.value.pendingQueueCount
@@ -216,8 +286,105 @@
       if (planRes.status === 'fulfilled') mealPlan = planRes.value
       if (needsRes.status === 'fulfilled') weekNeedsSummary = needsRes.value.summary
       if (storesRes.status === 'fulfilled') stores = storesRes.value
+      if (briefRes.status === 'fulfilled' && briefRes.value?.ok) briefing = briefRes.value.briefing
+      if (usualsRes.status === 'fulfilled' && usualsRes.value?.ok) usuals = usualsRes.value.usuals ?? []
+      if (tetrisRes.status === 'fulfilled' && tetrisRes.value?.ok) macroTetris = tetrisRes.value.suggestions ?? []
+      if (workRes.status === 'fulfilled' && workRes.value?.ok) todayWorkouts = workRes.value.sessions ?? []
+      if (metricsRes.status === 'fulfilled' && metricsRes.value?.ok) todayWaterMl = metricsRes.value.todayMetric?.waterMl ?? 0
+      if (habitRes.status === 'fulfilled' && habitRes.value?.ok) todayHabits = habitRes.value.habits ?? []
     } finally {
       if (!silent) loading = false
+    }
+  }
+
+  async function quickLogUsual(item: (typeof usuals)[number]) {
+    if (!appState.activeMember?.id || quickLoggingKey) return
+    quickLoggingKey = item.key
+    try {
+      await api.createLog({
+        memberId: appState.activeMember.id,
+        logDate: today,
+        mealSlot: item.mealSlot,
+        title: item.title,
+        productId: item.productId,
+        recipeId: item.recipeId,
+        servings: item.servings,
+        grams: item.grams,
+        calories: item.calories,
+        proteinG: item.proteinG,
+        carbsG: item.carbsG,
+        fatG: item.fatG,
+        fiberG: item.fiberG,
+        addedSugarG: item.addedSugarG,
+        sodiumMg: item.sodiumMg,
+        captureMethod: 'manual',
+      })
+      playSfx('complete')
+      appState.pushToast(`Logged "${item.title}" (+15 XP)`, 'success', 2500)
+      await Promise.all([loadDashboard(true), habitatRef?.refreshCompanion()])
+    } catch {
+      appState.pushToast('Could not quick-log meal', 'danger')
+    } finally {
+      quickLoggingKey = null
+    }
+  }
+
+  async function quickLogTetrisItem(s: (typeof macroTetris)[number]) {
+    if (!appState.activeMember?.id || quickLoggingKey) return
+    quickLoggingKey = s.id
+    try {
+      await api.createLog({
+        memberId: appState.activeMember.id,
+        logDate: today,
+        title: s.title,
+        productId: s.kind === 'product' ? s.id : null,
+        recipeId: s.kind === 'recipe' ? s.id : null,
+        servings: 1,
+        captureMethod: 'db_search',
+      })
+      playSfx('complete')
+      appState.pushToast(`Added "${s.title}" (+15 XP)`, 'success', 2500)
+      await Promise.all([loadDashboard(true), habitatRef?.refreshCompanion()])
+    } catch {
+      appState.pushToast('Could not log suggestion', 'danger')
+    } finally {
+      quickLoggingKey = null
+    }
+  }
+
+  async function quickToggleHabit(h: (typeof todayHabits)[number]) {
+    if (!appState.activeMember?.id) return
+    const res = await fetch(`/api/habits/${encodeURIComponent(h.id)}/toggle`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ memberId: appState.activeMember.id, date: today }),
+    })
+    const data = await res.json()
+    if (res.ok && data.ok) {
+      if (data.completed) {
+        playSfx('complete')
+        appState.pushToast(`Done: "${h.title}" (+${data.xpAwarded || h.xpValue} XP)`, 'success', 2200)
+      }
+      await Promise.all([loadDashboard(true), habitatRef?.refreshCompanion()])
+    }
+  }
+
+  async function quickAddWater(deltaMl: number) {
+    if (!appState.activeMember?.id) return
+    const nextWater = Math.min(10000, todayWaterMl + deltaMl)
+    const res = await fetch('/api/metrics', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        memberId: appState.activeMember.id,
+        metricDate: today,
+        waterMl: nextWater,
+      }),
+    })
+    if (res.ok) {
+      todayWaterMl = nextWater
+      playSfx('tap')
+      void habitatRef?.refreshCompanion()
     }
   }
 
@@ -328,7 +495,69 @@
     </div>
   {/if}
 
-  <!-- Core App Pillars (Navigation Hub — no inline logging on dashboard) -->
+  <!-- Row 0 (Hero): Morning Briefing & 1-Tap Usuals + Interactive Nomkin Habitat -->
+  <div class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
+    <Card class="xl:col-span-7" title={briefing?.headline ?? 'Daily Pulse'} subtitle={briefing?.summary ?? 'Your food, movement, and quests in one view'}>
+      <div class="space-y-3.5">
+        {#if briefing?.highlights?.length}
+          <ul class="space-y-1.5 text-xs text-fg/90">
+            {#each briefing.highlights as item, idx (idx)}
+              <li class="flex items-start gap-2">
+                <Sparkles class="h-3.5 w-3.5 text-primary shrink-0 mt-0.5" />
+                <span>{item}</span>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+
+        {#if usuals.length > 0}
+          <div class="border-t border-border pt-3 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[11px] font-bold uppercase tracking-wider text-muted">1-Tap Your Usuals</span>
+              <a href="/log" class="text-[11px] font-semibold text-primary hover:underline">Full Timeline →</a>
+            </div>
+            <div class="flex flex-wrap gap-1.5">
+              {#each usuals.slice(0, 6) as u (u.key)}
+                <button
+                  type="button"
+                  disabled={quickLoggingKey === u.key}
+                  onclick={() => void quickLogUsual(u)}
+                  class="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-raised px-3 py-1 text-xs font-semibold text-fg hover:border-primary/50 hover:bg-hover transition cursor-pointer disabled:opacity-60"
+                >
+                  <Plus class="h-3 w-3 text-primary" />
+                  <span class="truncate max-w-[12rem]">{u.title}</span>
+                  {#if !appState.isKidProfile}
+                    <span class="text-[10px] text-muted tabular-nums">{u.calories} kcal</span>
+                  {/if}
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/if}
+
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+          <a href="/log" class="flex items-center gap-2 rounded-xl border border-border bg-surface-raised px-3 py-2 text-xs font-bold text-fg hover:border-primary/50 transition">
+            <UtensilsCrossed class="h-3.5 w-3.5 text-primary shrink-0" /> Log Meal
+          </a>
+          <a href="/move" class="flex items-center gap-2 rounded-xl border border-border bg-surface-raised px-3 py-2 text-xs font-bold text-fg hover:border-primary/50 transition">
+            <Dumbbell class="h-3.5 w-3.5 text-streak shrink-0" /> Move (Bolt)
+          </a>
+          <a href="/quests" class="flex items-center gap-2 rounded-xl border border-border bg-surface-raised px-3 py-2 text-xs font-bold text-fg hover:border-primary/50 transition">
+            <CheckSquare class="h-3.5 w-3.5 text-level shrink-0" /> Quests (Tally)
+          </a>
+          <a href="/chat" class="flex items-center gap-2 rounded-xl border border-border bg-surface-raised px-3 py-2 text-xs font-bold text-fg hover:border-primary/50 transition">
+            <MessageCircle class="h-3.5 w-3.5 text-xp shrink-0" /> Ask Crew
+          </a>
+        </div>
+      </div>
+    </Card>
+
+    <div class="xl:col-span-5">
+      <NomkinHabitat bind:this={habitatRef} />
+    </div>
+  </div>
+
+  <!-- Core App Pillars (Navigation Hub — Meals, Plan, Groceries, Catalog) -->
   <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
     <a
       href="/log"
@@ -551,8 +780,132 @@
     </Card>
   </div>
 
-  <!-- Row 2: Read-Only Today's Meals Rollup + Weekly Plan & Stores Snapshot -->
+  <!-- Row 1.5: Macro Tetris / Growth Boosters + Today's Movement (Bolt) + Quests & Habits (Tally) -->
   <div class="grid grid-cols-1 xl:grid-cols-12 gap-5">
+    <Card
+      class="xl:col-span-4"
+      title={appState.isKidProfile ? 'Growth Boosters' : 'Smart Macro Fits'}
+      subtitle={appState.isKidProfile
+        ? 'Colorful whole-food fuel & fiber snacks'
+        : 'Real foods & recipes that fit your remaining targets cleanly'}
+    >
+      {#if macroTetris.length === 0}
+        <p class="py-4 text-xs text-muted">
+          Save more verified Product Cards or Recipes to unlock personalized smart fits.
+        </p>
+      {:else}
+        <div class="space-y-2">
+          {#each macroTetris as item (item.id)}
+            <div class="flex items-center justify-between gap-2 rounded-xl border border-border bg-surface-raised px-3 py-2">
+              <div class="min-w-0">
+                <p class="text-xs font-bold text-fg truncate">{item.title}</p>
+                <p class="text-[10px] text-muted truncate">
+                  {item.fitReason}{!appState.isKidProfile ? ` · ${item.calories} kcal` : ''}
+                </p>
+              </div>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={quickLoggingKey === item.id}
+                onclick={() => void quickLogTetrisItem(item)}
+              >
+                <Plus class="h-3 w-3" /> Log
+              </Button>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </Card>
+
+    <div data-crew-anchor="workouts" class="xl:col-span-4">
+      <Card
+        title="Movement & Hydration (Bolt)"
+        subtitle={todayWorkouts.length > 0
+          ? `${todayWorkouts.reduce((s, w) => s + w.durationMinutes, 0)} min active today`
+          : 'Log sessions, steps, or hydration for +30 XP'}
+      >
+        {#snippet actions()}
+          <a href="/move" class="text-xs font-semibold text-primary hover:underline">Move HQ →</a>
+        {/snippet}
+        <div class="space-y-3">
+          <div class="flex items-center justify-between rounded-xl border border-border bg-surface-raised px-3 py-2">
+            <span class="text-xs font-bold text-fg flex items-center gap-1.5">
+              <Droplets class="h-3.5 w-3.5 text-xp" /> Water: <span class="tabular-nums text-xp">{todayWaterMl} ml</span>
+            </span>
+            <div class="flex gap-1.5">
+              <Button size="sm" variant="secondary" onclick={() => void quickAddWater(250)}>+250ml</Button>
+              <Button size="sm" variant="outline" onclick={() => void quickAddWater(500)}>+500ml</Button>
+            </div>
+          </div>
+
+          {#if todayWorkouts.length > 0}
+            <div class="space-y-1.5">
+              {#each todayWorkouts.slice(0, 3) as w (w.id)}
+                <div class="flex items-center justify-between rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs">
+                  <span class="font-semibold text-fg truncate">{w.title}</span>
+                  <span class="text-[11px] text-muted tabular-nums shrink-0">{w.durationMinutes} min</span>
+                </div>
+              {/each}
+            </div>
+          {:else}
+            <p class="text-xs text-muted">No workouts logged today yet — jump to Move HQ or ask Bolt!</p>
+          {/if}
+        </div>
+      </Card>
+    </div>
+
+    <div data-crew-anchor="quests" class="xl:col-span-4">
+      <Card
+        title="Today’s Quests & Habits (Tally)"
+        subtitle={todayHabits.length > 0
+          ? `${todayHabits.filter((h) => h.completedToday).length}/${todayHabits.length} done today`
+          : 'Track daily habits with grace-day protection'}
+      >
+        {#snippet actions()}
+          <a href="/quests" class="text-xs font-semibold text-primary hover:underline">Quests →</a>
+        {/snippet}
+        {#if todayHabits.length === 0}
+          <div class="py-3 space-y-2">
+            <p class="text-xs text-muted">No daily habits yet — build your board with Tally!</p>
+            <a href="/quests" class="inline-flex text-xs font-semibold text-primary hover:underline">
+              + Create First Habit →
+            </a>
+          </div>
+        {:else}
+          <div class="space-y-1.5">
+            {#each todayHabits.slice(0, 5) as h (h.id)}
+              <button
+                type="button"
+                onclick={() => void quickToggleHabit(h)}
+                class={`flex w-full items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-left text-xs transition cursor-pointer ${
+                  h.completedToday
+                    ? 'border-success/45 bg-success/10 text-success'
+                    : 'border-border bg-surface-raised text-fg hover:border-primary/40'
+                }`}
+              >
+                <span class="flex items-center gap-2 min-w-0">
+                  <span
+                    class={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                      h.completedToday ? 'border-success bg-success text-primary-fg' : 'border-input bg-surface'
+                    }`}
+                  >
+                    {#if h.completedToday}<Check class="h-3 w-3" />{/if}
+                  </span>
+                  <span class={`truncate font-semibold ${h.completedToday ? 'line-through' : ''}`}>{h.title}</span>
+                </span>
+                <span class="text-[10px] font-bold text-streak shrink-0 tabular-nums">
+                  {h.streak?.currentStreak ?? 0}d
+                </span>
+              </button>
+            {/each}
+          </div>
+        {/if}
+      </Card>
+    </div>
+  </div>
+
+  <!-- Row 2: Read-Only Today's Meals Rollup + Weekly Plan & Stores Snapshot -->
+  <div data-crew-anchor="timeline" class="grid grid-cols-1 xl:grid-cols-12 gap-5">
     <Card
       class="xl:col-span-7"
       title="Today’s Meals Rollup"

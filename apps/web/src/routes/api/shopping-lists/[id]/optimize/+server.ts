@@ -6,6 +6,7 @@ import {
   shoppingLists,
   storeDeals,
 } from '@meal-plan/db'
+import { estimateShoppingLineTotalCents } from '@meal-plan/domain'
 import {
   getSeasonalProduceForMonth,
   splitShoppingHaulByApprovedStores,
@@ -98,8 +99,10 @@ export const POST: RequestHandler = async ({ locals, params }) => {
     }))
     const storeById = new Map(approvedStores.map((s) => [s.id, s]))
 
+    const approvedStoreIds = new Set(approvedStores.map((s) => s.id))
     const listingsByProduct = new Map<string, Array<typeof productStoreListings.$inferSelect>>()
     for (const l of listings) {
+      if (l.storeId && !approvedStoreIds.has(l.storeId)) continue
       const arr = listingsByProduct.get(l.productId) ?? []
       arr.push(l)
       listingsByProduct.set(l.productId, arr)
@@ -164,6 +167,7 @@ export const POST: RequestHandler = async ({ locals, params }) => {
       items.map((i) => [
         i.id,
         {
+          unit: i.unit ?? 'each',
           sourceRecipeId: i.sourceRecipeId ?? null,
           sourceMealPlanEntryId: i.sourceMealPlanEntryId ?? null,
           canonicalKey: i.canonicalKey ?? null,
@@ -171,26 +175,28 @@ export const POST: RequestHandler = async ({ locals, params }) => {
       ]),
     )
 
-    // Persist assignments back to shopping_list_items (explicitly preserving sourceRecipeId & canonicalKey)
-    for (const assignment of assignments) {
-      const meta = itemMetaById.get(assignment.itemId)
-      await db
-        .update(shoppingListItems)
-        .set({
-          assignedStoreId: assignment.storeId,
-          estimatedPriceCents: assignment.unitPriceCents ?? undefined,
-          storeItemUrl: assignment.deepLinkUrl,
-          storeSku: assignment.storeProductId,
-          ...(meta
-            ? {
-                sourceRecipeId: meta.sourceRecipeId,
-                sourceMealPlanEntryId: meta.sourceMealPlanEntryId,
-                canonicalKey: meta.canonicalKey,
-              }
-            : {}),
-        })
-        .where(eq(shoppingListItems.id, assignment.itemId))
-    }
+    // Persist assignments atomically inside a transaction
+    await db.transaction(async (tx) => {
+      for (const assignment of assignments) {
+        const meta = itemMetaById.get(assignment.itemId)
+        await tx
+          .update(shoppingListItems)
+          .set({
+            assignedStoreId: assignment.storeId,
+            estimatedPriceCents: assignment.unitPriceCents ?? undefined,
+            storeItemUrl: assignment.deepLinkUrl,
+            storeSku: assignment.storeProductId,
+            ...(meta
+              ? {
+                  sourceRecipeId: meta.sourceRecipeId,
+                  sourceMealPlanEntryId: meta.sourceMealPlanEntryId,
+                  canonicalKey: meta.canonicalKey,
+                }
+              : {}),
+          })
+          .where(eq(shoppingListItems.id, assignment.itemId))
+      }
+    })
 
     const enrichedAssignments = assignments.map((a) => {
       const meta = itemMetaById.get(a.itemId)
@@ -215,6 +221,7 @@ export const POST: RequestHandler = async ({ locals, params }) => {
     >()
 
     for (const a of enrichedAssignments) {
+      const meta = itemMetaById.get(a.itemId)
       const group = groupedMap.get(a.storeId) ?? {
         storeId: a.storeId,
         storeName: a.storeName,
@@ -224,7 +231,11 @@ export const POST: RequestHandler = async ({ locals, params }) => {
         items: [],
       }
       group.itemCount += 1
-      group.estimatedTotalCents += Math.round((a.unitPriceCents ?? 0) * a.quantity)
+      group.estimatedTotalCents += estimateShoppingLineTotalCents({
+        estimatedPriceCents: a.unitPriceCents,
+        quantity: a.quantity,
+        unit: meta?.unit,
+      })
       group.items.push(a)
       groupedMap.set(a.storeId, group)
     }

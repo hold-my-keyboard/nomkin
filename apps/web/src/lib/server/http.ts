@@ -159,8 +159,6 @@ export function buildExtensionCorsHeaders(request: Request): Record<string, stri
   if (origin && allowed) {
     headers['Access-Control-Allow-Origin'] = origin
     headers['Access-Control-Allow-Credentials'] = 'true'
-  } else {
-    headers['Access-Control-Allow-Origin'] = '*'
   }
 
   return headers

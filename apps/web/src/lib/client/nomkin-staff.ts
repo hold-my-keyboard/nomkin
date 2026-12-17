@@ -1,6 +1,25 @@
-export type NomkinStaffId = 'chef' | 'researcher' | 'vision' | 'shopper' | 'scribe' | 'chat'
+export type NomkinStaffId =
+  | 'chef'
+  | 'researcher'
+  | 'vision'
+  | 'shopper'
+  | 'scribe'
+  | 'chat'
+  | 'coach'
+  | 'keeper'
 
-export type NomkinMood = 'idle' | 'walk' | 'dance' | 'wiggle' | 'think' | 'celebrate' | 'oops'
+export type NomkinMood =
+  | 'idle'
+  | 'walk'
+  | 'dance'
+  | 'wiggle'
+  | 'think'
+  | 'celebrate'
+  | 'oops'
+  | 'eating'
+  | 'workout'
+  | 'sleep'
+  | 'petted'
 
 export interface NomkinStaffMember {
   id: NomkinStaffId
@@ -91,6 +110,34 @@ export const NOMKIN_STAFF: Record<NomkinStaffId, NomkinStaffMember> = {
       'On it — let me take a look!',
     ],
   },
+  coach: {
+    id: 'coach',
+    name: 'Bolt',
+    role: 'Movement Coach',
+    sprite: '/brand/staff/chat.png',
+    defaultMood: 'workout',
+    bubbleAccent: 'border-streak/45',
+    quips: [
+      'Lacing up — let’s move cleanly!',
+      'Tracking reps, time, and PRs!',
+      'Hydration + strong recovery win weeks!',
+      'Checking progressive overload…',
+    ],
+  },
+  keeper: {
+    id: 'keeper',
+    name: 'Tally',
+    role: 'Quest Keeper',
+    sprite: '/brand/staff/chat.png',
+    bubbleAccent: 'border-level/45',
+    defaultMood: 'dance',
+    quips: [
+      'Checking off daily quests!',
+      'Streaks grow one tiny step at a time!',
+      'Organizing today’s routines & boards…',
+      'Keeping the family village humming!',
+    ],
+  },
 }
 
 export const NOMKIN_STAFF_LIST: readonly NomkinStaffMember[] = Object.values(NOMKIN_STAFF)
@@ -106,6 +153,10 @@ export function staffForAgentId(agentId: string | null | undefined): NomkinStaff
       return NOMKIN_STAFF.vision
     case 'store-scout':
       return NOMKIN_STAFF.shopper
+    case 'fitness-coach':
+      return NOMKIN_STAFF.coach
+    case 'quest-keeper':
+      return NOMKIN_STAFF.keeper
     case 'recipe-hunter':
     case 'recipe-canonicalizer':
       return NOMKIN_STAFF.scribe
@@ -142,6 +193,17 @@ export function staffForJobType(jobType: string | null | undefined): NomkinStaff
 
 export function staffForToolName(toolName: string | null | undefined): NomkinStaffMember {
   const name = (toolName ?? '').trim().toLowerCase()
+  if (name === 'log_workout' || name === 'get_workouts' || name === 'suggest_workout' || name === 'log_body_metrics') {
+    return NOMKIN_STAFF.coach
+  }
+  if (
+    name === 'get_habits_today' ||
+    name === 'complete_habit' ||
+    name === 'manage_checklist' ||
+    name === 'create_daily_routine'
+  ) {
+    return NOMKIN_STAFF.keeper
+  }
   if (
     name === 'get_day_food_logs' ||
     name === 'check_day_food_logs' ||
@@ -279,6 +341,18 @@ export function routeIdleTips(pathname: string): readonly string[] {
       'Dash can discover nearby stores, check deals, and split your grocery list!',
     ]
   }
+  if (pathname.startsWith('/move')) {
+    return [
+      'Log any strength session, walk, stretch, or family play — Bolt tracks PRs automatically!',
+      'Tap Hydration or Steps on Move HQ to update today’s recovery pulse.',
+    ]
+  }
+  if (pathname.startsWith('/quests')) {
+    return [
+      'One tap checks off daily habits — missed a rest day? Grace protection keeps streaks fair!',
+      'Try an Auto-Habit like completing automatically when you log 2 meals or 30m of movement.',
+    ]
+  }
   if (pathname.startsWith('/chat')) {
     return [
       'Tell me what you ate or drop in a photo and I’ll log it for you!',
@@ -377,6 +451,27 @@ export function friendlyToolSpeech(toolName: string | null | undefined, detail?:
   }
   if (name === 'get_family_messages') {
     return 'Checking your family inbox…'
+  }
+  if (name === 'log_workout') {
+    return cleanDetail ? `Logging ${cleanDetail} & checking PRs!` : 'Logging your workout & checking PRs!'
+  }
+  if (name === 'get_workouts') {
+    return 'Reviewing recent workouts & progress…'
+  }
+  if (name === 'suggest_workout') {
+    return 'Building a fresh workout matched to today…'
+  }
+  if (name === 'log_body_metrics') {
+    return 'Recording hydration, steps & recovery check-in!'
+  }
+  if (name === 'get_habits_today') {
+    return 'Checking today’s habits & quests board…'
+  }
+  if (name === 'complete_habit') {
+    return cleanDetail ? `Checked off "${cleanDetail}"!` : 'Marking today’s habit complete!'
+  }
+  if (name === 'manage_checklist' || name === 'create_daily_routine') {
+    return 'Updating your quests & checklists…'
   }
   if (name === 'mark_family_message_read') {
     return 'Marking family messages as read…'

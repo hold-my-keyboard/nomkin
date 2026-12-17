@@ -40,7 +40,7 @@ import {
 import { and, asc, desc, eq, isNull, or, sql } from 'drizzle-orm'
 import { callAgentsJson } from './agents-proxy'
 import { syncRecipeToMeili } from './db'
-import { getAgentsUrl } from './env'
+import { getAgentsAuthHeaders, getAgentsUrl } from './env'
 import { isUuid } from './http'
 
 /* ============================================================================
@@ -1021,7 +1021,7 @@ export function triggerRecipeStoreMatchAsync(recipeId: string, householdId: stri
   const url = `${getAgentsUrl()}/api/recipes/${encodeURIComponent(recipeId)}/match-stores`
   void fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...getAgentsAuthHeaders() },
     body: JSON.stringify({ householdId, memberId: memberId ?? undefined, background: true }),
     signal: AbortSignal.timeout(10_000),
   }).catch(() => {

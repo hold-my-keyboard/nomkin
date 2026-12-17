@@ -1,10 +1,17 @@
 <script lang="ts">
-  import { NOMKIN_STAFF, type NomkinMood, type NomkinStaffId, type NomkinStaffMember } from '$lib/client/nomkin-staff'
+  import {
+    NOMKIN_STAFF,
+    type NomkinMood,
+    type NomkinStaffId,
+    type NomkinStaffMember,
+  } from '$lib/client/nomkin-staff'
+  import NomkinPixelSprite from './NomkinPixelSprite.svelte'
 
   interface Props {
     staff?: NomkinStaffId | NomkinStaffMember
     mood?: NomkinMood
     facing?: 'left' | 'right'
+    accessory?: string | null
     speech?: string | null
     subtext?: string | null
     size?: 'sm' | 'md' | 'lg'
@@ -18,6 +25,7 @@
     staff = 'chef',
     mood,
     facing = 'right',
+    accessory = null,
     speech = null,
     subtext = null,
     size = 'md',
@@ -46,18 +54,20 @@
         return 'nomkin-anim-celebrate'
       case 'oops':
         return 'nomkin-anim-oops'
+      case 'eating':
+        return 'nomkin-anim-eating'
+      case 'workout':
+        return 'nomkin-anim-workout'
+      case 'sleep':
+        return 'nomkin-anim-sleep'
+      case 'petted':
+        return 'nomkin-anim-petted'
       case 'idle':
         return 'nomkin-anim-idle'
       default:
         return ''
     }
   })
-
-  const spriteSizes: Record<NonNullable<Props['size']>, string> = {
-    sm: 'h-11 w-11',
-    md: 'h-14 w-14',
-    lg: 'h-20 w-20',
-  }
 
   const shadowSizes: Record<NonNullable<Props['size']>, string> = {
     sm: 'w-7 h-1.5',
@@ -69,12 +79,14 @@
 <div class={`inline-flex items-end gap-2.5 ${className}`}>
   <!-- Animated Pixel Sprite + Ground Shadow -->
   <div class="relative flex flex-col items-center shrink-0 select-none">
-    {#if effectiveMood === 'celebrate'}
+    {#if effectiveMood === 'celebrate' || effectiveMood === 'petted'}
       <span
         aria-hidden="true"
-        class="pointer-events-none absolute -top-2 -right-1 text-xs animate-bounce text-gold"
+        class={`pointer-events-none absolute -top-2 -right-1 text-xs animate-bounce ${
+          effectiveMood === 'petted' ? 'text-danger' : 'text-gold'
+        }`}
       >
-        ★
+        {effectiveMood === 'petted' ? '♥' : '★'}
       </span>
     {:else if effectiveMood === 'oops'}
       <span
@@ -94,18 +106,23 @@
       </span>
     {/if}
 
-    <div class={facing === 'left' ? '-scale-x-100' : ''}>
-      <img
-        src={member.sprite}
-        alt={member.name}
-        draggable="false"
-        class={`${spriteSizes[size]} pixel-art drop-shadow-sm ${animClass}`}
+    <div class={animClass}>
+      <NomkinPixelSprite
+        staff={member.id}
+        mood={effectiveMood}
+        {facing}
+        {accessory}
+        {size}
+        class="drop-shadow-sm"
       />
     </div>
     <span
       aria-hidden="true"
       class={`mt-0.5 rounded-full bg-black/40 blur-[1px] ${shadowSizes[size]} ${
-        effectiveMood === 'dance' || effectiveMood === 'celebrate' || effectiveMood === 'walk'
+        effectiveMood === 'dance' ||
+        effectiveMood === 'celebrate' ||
+        effectiveMood === 'walk' ||
+        effectiveMood === 'workout'
           ? 'nomkin-shadow'
           : 'opacity-25'
       }`}
@@ -118,7 +135,7 @@
       <button
         type="button"
         {onclick}
-        class={`relative min-w-0 max-w-xs sm:max-w-sm rounded-2xl rounded-bl-sm border bg-surface px-3 py-2 text-left shadow-sm transition hover:brightness-105 cursor-pointer ${
+        class={`relative min-w-0 max-w-[min(20rem,calc(100vw-2rem))] rounded-2xl rounded-bl-sm border bg-surface px-3 py-2 text-left shadow-sm transition hover:brightness-105 cursor-pointer ${
           effectiveMood === 'oops' ? 'border-danger/55' : member.bubbleAccent
         }`}
       >
@@ -135,7 +152,7 @@
       </button>
     {:else}
       <div
-        class={`relative min-w-0 max-w-xs sm:max-w-sm rounded-2xl rounded-bl-sm border bg-surface px-3 py-2 text-left shadow-sm ${
+        class={`relative min-w-0 max-w-[min(20rem,calc(100vw-2rem))] rounded-2xl rounded-bl-sm border bg-surface px-3 py-2 text-left shadow-sm ${
           effectiveMood === 'oops' ? 'border-danger/55' : member.bubbleAccent
         }`}
       >

@@ -115,6 +115,7 @@ export function createOAuthManager(
   options?: OAuthManagerOptions,
 ): OAuthManager {
   const sessions = new Map<string, ActiveLoginSession>()
+  const startLocks = new Map<string, Promise<OAuthActionResult>>()
   const deviceCodeWaitMs = options?.deviceCodeWaitMs ?? 5000
 
   function sessionKey(scope: SecretScope, flow: SupportedOAuthFlow): string {
@@ -203,6 +204,28 @@ export function createOAuthManager(
     if (!flow) return unsupported(providerId, scope, true)
 
     const key = sessionKey(scope, flow)
+    const priorLock = startLocks.get(key)
+    const run = (async () => {
+      if (priorLock) {
+        await priorLock.catch(() => undefined)
+      }
+      return await startInternal(flow, scope, key)
+    })()
+    startLocks.set(key, run)
+    try {
+      return await run
+    } finally {
+      if (startLocks.get(key) === run) {
+        startLocks.delete(key)
+      }
+    }
+  }
+
+  async function startInternal(
+    flow: SupportedOAuthFlow,
+    scope: SecretScope,
+    key: string,
+  ): Promise<OAuthActionResult> {
     // Cancel any existing in-flight login for this (scope, flow)
     const existing = sessions.get(key)
     if (existing) {

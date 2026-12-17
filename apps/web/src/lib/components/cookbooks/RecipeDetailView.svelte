@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte'
   import { goto } from '$app/navigation'
+  import { sanitizeHref } from '$lib/client/markdown'
   import {
     Archive,
     ArrowLeft,
@@ -408,14 +409,17 @@
                   </span>
                 {/if}
                 {#if recipe.sourceUrl}
-                  <a
-                    href={recipe.sourceUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class="inline-flex items-center gap-1 text-primary hover:underline"
-                  >
-                    <ExternalLink class="h-3 w-3" /> {recipe.sourceName || 'Source'}
-                  </a>
+                  {@const safeSourceUrl = sanitizeHref(recipe.sourceUrl)}
+                  {#if safeSourceUrl}
+                    <a
+                      href={safeSourceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="inline-flex items-center gap-1 text-primary hover:underline"
+                    >
+                      <ExternalLink class="h-3 w-3" /> {recipe.sourceName || 'Source'}
+                    </a>
+                  {/if}
                 {:else if recipe.sourceName}
                   <span>· {recipe.sourceName}</span>
                 {/if}

@@ -8,6 +8,7 @@ import { requireHousehold } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
 import { ApiError, apiError, apiOk, handleApiError, isUuid, parseJsonBody } from '$lib/server/http'
 import { householdScope } from '$lib/server/providers'
+import { sanitizeSessionOverrides } from '$lib/server/session-overrides'
 
 const ChatRequestSchema = z.object({
   agentId: z.string().trim().min(1).max(64).default('kitchen-chat'),
@@ -39,6 +40,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
         { code: 'BACKGROUND_AGENT' },
       )
     }
+    const safeOverrides = sanitizeSessionOverrides(body.sessionOverrides, { isSiteAdmin: user.isAdmin })
     const db = getDb()
 
     let conversationId = body.conversationId ?? null
@@ -73,7 +75,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
         .update(agentConversations)
         .set({
           updatedAt: new Date(),
-          ...(body.sessionOverrides ? { sessionOverrides: body.sessionOverrides } : {}),
+          ...(safeOverrides ? { sessionOverrides: safeOverrides } : {}),
         })
         .where(
           and(
@@ -93,7 +95,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
           agentId: body.agentId,
           kind: 'user_chat',
           title,
-          sessionOverrides: body.sessionOverrides ?? {},
+          sessionOverrides: safeOverrides ?? {},
         })
         .returning({ id: agentConversations.id })
       conversationId = created?.id ?? null
@@ -134,7 +136,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
           timeZone: clientTimeZone,
           message: body.message,
           attachments: body.attachments,
-          sessionOverrides: body.sessionOverrides,
+          sessionOverrides: safeOverrides,
         },
         timeoutMs: 120_000,
       },

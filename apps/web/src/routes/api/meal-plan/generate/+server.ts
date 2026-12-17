@@ -1,5 +1,6 @@
 import type { RequestHandler } from './$types'
-import { householdMembers, recipes, storeDeals } from '@meal-plan/db'
+import { householdMembers, households, recipes, storeDeals } from '@meal-plan/db'
+import { formatLocalDateKey } from '@meal-plan/domain'
 import { getSeasonalProduceForMonth } from '@meal-plan/stores'
 import { eq } from 'drizzle-orm'
 import { z } from 'zod'
@@ -8,6 +9,7 @@ import { requireHousehold } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
 import { apiError, apiOk, handleApiError, parseOptionalJsonBody } from '$lib/server/http'
 import { householdScope } from '$lib/server/providers'
+import { sanitizeSessionOverrides } from '$lib/server/session-overrides'
 
 const GenerateMealPlanSchema = z.object({
   weekStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
@@ -19,17 +21,54 @@ const GenerateMealPlanSchema = z.object({
 
 export const POST: RequestHandler = async ({ locals, request }) => {
   try {
-    const { householdId } = await requireHousehold(locals)
+    const { user, householdId } = await requireHousehold(locals)
     const body = await parseOptionalJsonBody(request, GenerateMealPlanSchema)
+    const safeOverrides = sanitizeSessionOverrides(body.sessionOverrides, { isSiteAdmin: user.isAdmin })
     const db = getDb()
 
-    const [members, cookbook, deals] = await Promise.all([
-      db.select().from(householdMembers).where(eq(householdMembers.householdId, householdId)),
-      db.select().from(recipes).where(eq(recipes.householdId, householdId)),
-      db.select().from(storeDeals).where(eq(storeDeals.householdId, householdId)),
+    const [householdRow, members, cookbook, deals] = await Promise.all([
+      body.weekStart
+        ? Promise.resolve([] as Array<{ timezone: string | null }>)
+        : Promise.resolve()
+            .then(() =>
+              db
+                .select({ timezone: households.timezone })
+                .from(households)
+                .where(eq(households.id, householdId))
+                .limit(1),
+            )
+            .catch(() => [] as Array<{ timezone: string | null }>),
+      db
+        .select({
+          displayName: householdMembers.displayName,
+          role: householdMembers.role,
+          goalKind: householdMembers.goalKind,
+          dailyCalorieTarget: householdMembers.dailyCalorieTarget,
+          dailyProteinTargetG: householdMembers.dailyProteinTargetG,
+          allergies: householdMembers.allergies,
+          dislikes: householdMembers.dislikes,
+        })
+        .from(householdMembers)
+        .where(eq(householdMembers.householdId, householdId)),
+      db
+        .select({
+          title: recipes.title,
+          effortLevel: recipes.effortLevel,
+          caloriesPerServing: recipes.caloriesPerServing,
+          proteinPerServingG: recipes.proteinPerServingG,
+        })
+        .from(recipes)
+        .where(eq(recipes.householdId, householdId)),
+      db
+        .select({
+          title: storeDeals.title,
+          dealPriceCents: storeDeals.dealPriceCents,
+        })
+        .from(storeDeals)
+        .where(eq(storeDeals.householdId, householdId)),
     ])
 
-    const weekStart = body.weekStart ?? new Date().toISOString().slice(0, 10)
+    const weekStart = body.weekStart ?? formatLocalDateKey(new Date(), householdRow[0]?.timezone)
     const seasonalProduce = getSeasonalProduceForMonth(new Date().getMonth() + 1)
 
     const promptLines = [
@@ -64,7 +103,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
         householdId,
         scope: householdScope(householdId),
         message: promptLines.join('\n'),
-        sessionOverrides: body.sessionOverrides,
+        sessionOverrides: safeOverrides,
       },
       timeoutMs: 90_000,
     })

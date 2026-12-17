@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte'
   import { Loader2, Mic, Square } from '@lucide/svelte'
 
   interface Props {
@@ -35,7 +36,29 @@
   let transcribing = $state(false)
   let sttError = $state<string | null>(null)
   let mediaRecorder: MediaRecorder | null = null
+  let activeStream: MediaStream | null = null
+  let activeSpeechRec: { stop?: () => void } | null = null
   let chunks: Blob[] = []
+
+  onDestroy(() => {
+    try {
+      if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+        mediaRecorder.stop()
+      }
+    } catch {
+      // ignore
+    }
+    if (activeStream) {
+      for (const track of activeStream.getTracks()) track.stop()
+      activeStream = null
+    }
+    try {
+      activeSpeechRec?.stop?.()
+    } catch {
+      // ignore
+    }
+    activeSpeechRec = null
+  })
 
   const micDisabled = $derived(disabled || transcribing || !sttReady)
   const micTitle = $derived(
@@ -58,7 +81,9 @@
       onerror: ((ev: { error: string }) => void) | null
       onend: (() => void) | null
       start: () => void
+      stop?: () => void
     }
+    activeSpeechRec = rec
     rec.lang = 'en-US'
     rec.interimResults = false
     recording = true
@@ -95,6 +120,7 @@
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      activeStream = stream
       chunks = []
       const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm'
       const recorder = new MediaRecorder(stream, { mimeType })
@@ -104,6 +130,7 @@
       }
       recorder.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop())
+        if (activeStream === stream) activeStream = null
         const blob = new Blob(chunks, { type: mimeType })
         if (blob.size < 100) return
         transcribing = true

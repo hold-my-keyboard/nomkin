@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm'
 import {
   boolean,
   check,
+  date,
   doublePrecision,
   foreignKey,
   index,
@@ -9,6 +10,7 @@ import {
   jsonb,
   pgTable,
   primaryKey,
+  real,
   text,
   timestamp,
   uniqueIndex,
@@ -124,6 +126,7 @@ export const sessions = pgTable(
 export const households = pgTable('households', {
   id: uuid('id').defaultRandom().primaryKey(),
   name: text('name').notNull(),
+  timezone: text('timezone').notNull().default('America/New_York'),
   zipCode: text('zip_code'),
   latitude: doublePrecision('latitude'),
   longitude: doublePrecision('longitude'),
@@ -170,9 +173,11 @@ export const householdMembers = pgTable(
     role: text('role').$type<'owner' | 'adult' | 'child'>().notNull().default('adult'),
     isManagedProfile: boolean('is_managed_profile').notNull().default(false),
     birthYear: integer('birth_year'),
+    birthDate: date('birth_date'),
     sex: text('sex').$type<'male' | 'female' | 'unspecified'>().default('unspecified'),
     heightCm: doublePrecision('height_cm'),
     weightKg: doublePrecision('weight_kg'),
+    bodyFatPct: real('body_fat_pct'),
     activityLevel: text('activity_level').$type<'sedentary' | 'light' | 'moderate' | 'active' | 'very_active'>().default('moderate'),
     goalKind: text('goal_kind').$type<'lose_slow' | 'lose_moderate' | 'maintain' | 'lean_gain' | 'child_growth'>().default('maintain'),
     dailyCalorieTarget: integer('daily_calorie_target'),
@@ -184,6 +189,7 @@ export const householdMembers = pgTable(
     dislikes: jsonb('dislikes').$type<string[]>().notNull().default([]),
     medicalNotes: jsonb('medical_notes').$type<string[]>().notNull().default([]),
     dietaryPreferences: jsonb('dietary_preferences').$type<string[]>().notNull().default([]),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -237,6 +243,23 @@ export const familyMessages = pgTable(
   (t) => [
     index('family_messages_household_to_idx').on(t.householdId, t.toMemberId, t.createdAt),
     index('family_messages_household_created_idx').on(t.householdId, t.createdAt),
+  ],
+)
+
+export const familyMessageReads = pgTable(
+  'family_message_reads',
+  {
+    messageId: uuid('message_id')
+      .notNull()
+      .references(() => familyMessages.id, { onDelete: 'cascade' }),
+    memberId: uuid('member_id')
+      .notNull()
+      .references(() => householdMembers.id, { onDelete: 'cascade' }),
+    readAt: timestamp('read_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.messageId, t.memberId] }),
+    index('family_message_reads_member_idx').on(t.memberId),
   ],
 )
 
@@ -495,7 +518,14 @@ export const products = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [
-    uniqueIndex('products_external_id_idx').on(t.externalId),
+    index('products_external_id_idx').on(t.externalId),
+    uniqueIndex('products_global_external_id_uidx')
+      .on(t.externalId)
+      .where(sql`${t.householdId} IS NULL AND ${t.externalId} IS NOT NULL`),
+    uniqueIndex('products_household_external_id_uidx')
+      .on(t.householdId, t.externalId)
+      .where(sql`${t.householdId} IS NOT NULL AND ${t.externalId} IS NOT NULL`),
+    index('products_household_idx').on(t.householdId),
     index('products_upc_idx').on(t.upc),
     index('products_name_idx').on(t.name),
     index('products_source_idx').on(t.source),
@@ -541,7 +571,7 @@ export const productStoreListings = pgTable(
     productId: uuid('product_id')
       .notNull()
       .references(() => products.id, { onDelete: 'cascade' }),
-    storeId: uuid('store_id').references(() => localStores.id, { onDelete: 'set null' }),
+    storeId: uuid('store_id').references(() => localStores.id, { onDelete: 'cascade' }),
     chainSlug: text('chain_slug').notNull(),
     storeProductId: text('store_product_id'),
     productUrl: text('product_url'),
@@ -570,7 +600,7 @@ export const storeDeals = pgTable(
     householdId: uuid('household_id')
       .notNull()
       .references(() => households.id, { onDelete: 'cascade' }),
-    storeId: uuid('store_id').references(() => localStores.id, { onDelete: 'set null' }),
+    storeId: uuid('store_id').references(() => localStores.id, { onDelete: 'cascade' }),
     productId: uuid('product_id').references(() => products.id, { onDelete: 'set null' }),
     title: text('title').notNull(),
     description: text('description'),
@@ -1258,6 +1288,7 @@ export const shoppingListItems = pgTable(
       name: 'shopping_items_meal_plan_fk',
     }).onDelete('set null'),
     index('shopping_list_items_list_idx').on(t.listId),
+    index('shopping_list_items_list_checked_idx').on(t.listId, t.checked),
   ],
 )
 
@@ -1271,3 +1302,372 @@ export const nutritionKnowledgeDocs = pgTable('nutrition_knowledge_docs', {
   tags: jsonb('tags').$type<string[]>().notNull().default([]),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 })
+
+/* ============================================================================
+ * PHASE 3: Exercise & Movement (Bolt) + Checklists, Routines & Auto-Habits (Tally)
+ * ============================================================================ */
+
+export const exerciseCatalog = pgTable(
+  'exercise_catalog',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    slug: text('slug').notNull(),
+    name: text('name').notNull(),
+    category: text('category').notNull(), // 'strength' | 'cardio' | 'mobility' | 'sports' | 'walk' | 'hiit' | 'play'
+    muscleGroup: text('muscle_group').notNull(),
+    equipment: text('equipment').notNull(),
+    metValue: doublePrecision('met_value').notNull().default(4.5),
+    isBodyweight: boolean('is_bodyweight').notNull().default(true),
+    kidFriendly: boolean('kid_friendly').notNull().default(true),
+    instructions: text('instructions').notNull().default(''),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex('exercise_catalog_slug_uidx').on(t.slug),
+    index('exercise_catalog_category_idx').on(t.category),
+  ],
+)
+
+export const workoutRoutines = pgTable(
+  'workout_routines',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    householdId: uuid('household_id')
+      .notNull()
+      .references(() => households.id, { onDelete: 'cascade' }),
+    memberId: uuid('member_id')
+      .notNull()
+      .references(() => householdMembers.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    description: text('description'),
+    scheduleDaysJson: jsonb('schedule_days_json').$type<number[]>().notNull().default([]),
+    exercisesJson: jsonb('exercises_json')
+      .$type<Array<{ exerciseName: string; targetSets?: number; targetReps?: number; targetDurationSec?: number }>>()
+      .notNull()
+      .default([]),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('workout_routines_hh_member_idx').on(t.householdId, t.memberId)],
+)
+
+export const workoutSessions = pgTable(
+  'workout_sessions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    householdId: uuid('household_id')
+      .notNull()
+      .references(() => households.id, { onDelete: 'cascade' }),
+    memberId: uuid('member_id')
+      .notNull()
+      .references(() => householdMembers.id, { onDelete: 'cascade' }),
+    routineId: uuid('routine_id').references(() => workoutRoutines.id, { onDelete: 'set null' }),
+    workoutDate: text('workout_date').notNull(), // YYYY-MM-DD local date
+    startedAt: timestamp('started_at', { withTimezone: true }).defaultNow().notNull(),
+    title: text('title').notNull(),
+    category: text('category').notNull().default('strength'),
+    durationMinutes: integer('duration_minutes').notNull().default(20),
+    rpe: integer('rpe'),
+    /** Strictly NULL for child / <18 / child_growth profiles! */
+    caloriesBurnedEst: integer('calories_burned_est'),
+    notes: text('notes'),
+    source: text('source').notNull().default('manual'), // 'manual' | 'agent' | 'routine'
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('workout_sessions_hh_member_date_idx').on(t.householdId, t.memberId, t.workoutDate)],
+)
+
+export const workoutSets = pgTable(
+  'workout_sets',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    sessionId: uuid('session_id')
+      .notNull()
+      .references(() => workoutSessions.id, { onDelete: 'cascade' }),
+    exerciseId: uuid('exercise_id').references(() => exerciseCatalog.id, { onDelete: 'set null' }),
+    exerciseName: text('exercise_name').notNull(),
+    setIndex: integer('set_index').notNull().default(0),
+    reps: integer('reps'),
+    weightKg: doublePrecision('weight_kg'),
+    durationSec: integer('duration_sec'),
+    distanceMeters: doublePrecision('distance_meters'),
+    rpe: integer('rpe'),
+    isPr: boolean('is_pr').notNull().default(false),
+    notes: text('notes'),
+  },
+  (t) => [index('workout_sets_session_idx').on(t.sessionId, t.setIndex)],
+)
+
+export const memberBodyMetrics = pgTable(
+  'member_body_metrics',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    householdId: uuid('household_id')
+      .notNull()
+      .references(() => households.id, { onDelete: 'cascade' }),
+    memberId: uuid('member_id')
+      .notNull()
+      .references(() => householdMembers.id, { onDelete: 'cascade' }),
+    metricDate: text('metric_date').notNull(), // YYYY-MM-DD
+    weightKg: doublePrecision('weight_kg'),
+    bodyFatPct: doublePrecision('body_fat_pct'),
+    waistCm: doublePrecision('waist_cm'),
+    restingHrBpm: integer('resting_hr_bpm'),
+    steps: integer('steps'),
+    sleepMinutes: integer('sleep_minutes'),
+    waterMl: integer('water_ml'),
+    moodScore: integer('mood_score'),
+    energyScore: integer('energy_score'),
+    notes: text('notes'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex('member_body_metrics_member_date_uidx').on(t.memberId, t.metricDate),
+    index('member_body_metrics_hh_member_date_idx').on(t.householdId, t.memberId, t.metricDate),
+  ],
+)
+
+export const habitDefinitions = pgTable(
+  'habit_definitions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    householdId: uuid('household_id')
+      .notNull()
+      .references(() => households.id, { onDelete: 'cascade' }),
+    memberId: uuid('member_id').references(() => householdMembers.id, { onDelete: 'cascade' }),
+    title: text('title').notNull(),
+    icon: text('icon').notNull().default('sparkles'),
+    category: text('category').notNull().default('custom'),
+    cadence: text('cadence').notNull().default('daily'), // 'daily' | 'weekdays' | 'weekends' | 'weekly_target'
+    targetCount: integer('target_count').notNull().default(1),
+    autoRuleType: text('auto_rule_type'), // 'log_meals' | 'hit_protein' | 'hit_fiber' | 'workout_minutes' | 'water_ml'
+    autoRuleThreshold: doublePrecision('auto_rule_threshold'),
+    xpValue: integer('xp_value').notNull().default(15),
+    isFamilyShared: boolean('is_family_shared').notNull().default(false),
+    sortOrder: integer('sort_order').notNull().default(0),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('habit_definitions_hh_member_idx').on(t.householdId, t.memberId)],
+)
+
+export const habitCompletions = pgTable(
+  'habit_completions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    habitId: uuid('habit_id')
+      .notNull()
+      .references(() => habitDefinitions.id, { onDelete: 'cascade' }),
+    householdId: uuid('household_id')
+      .notNull()
+      .references(() => households.id, { onDelete: 'cascade' }),
+    memberId: uuid('member_id')
+      .notNull()
+      .references(() => householdMembers.id, { onDelete: 'cascade' }),
+    completedDate: text('completed_date').notNull(), // YYYY-MM-DD
+    count: integer('count').notNull().default(1),
+    autoCompleted: boolean('auto_completed').notNull().default(false),
+    completedAt: timestamp('completed_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex('habit_completions_habit_member_date_uidx').on(t.habitId, t.memberId, t.completedDate),
+    index('habit_completions_hh_member_date_idx').on(t.householdId, t.memberId, t.completedDate),
+  ],
+)
+
+export const checklists = pgTable(
+  'checklists',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    householdId: uuid('household_id')
+      .notNull()
+      .references(() => households.id, { onDelete: 'cascade' }),
+    memberId: uuid('member_id').references(() => householdMembers.id, { onDelete: 'cascade' }),
+    title: text('title').notNull(),
+    kind: text('kind').notNull().default('daily'), // 'daily' | 'prep' | 'packing' | 'chore' | 'custom'
+    targetDate: text('target_date'),
+    isTemplate: boolean('is_template').notNull().default(false),
+    recurrenceRule: text('recurrence_rule'),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('checklists_hh_member_idx').on(t.householdId, t.memberId)],
+)
+
+export const checklistItems = pgTable(
+  'checklist_items',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    checklistId: uuid('checklist_id')
+      .notNull()
+      .references(() => checklists.id, { onDelete: 'cascade' }),
+    title: text('title').notNull(),
+    notes: text('notes'),
+    checked: boolean('checked').notNull().default(false),
+    checkedAt: timestamp('checked_at', { withTimezone: true }),
+    checkedByMemberId: uuid('checked_by_member_id').references(() => householdMembers.id, {
+      onDelete: 'set null',
+    }),
+    dueTime: text('due_time'),
+    sortOrder: integer('sort_order').notNull().default(0),
+    xpValue: integer('xp_value').notNull().default(10),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('checklist_items_list_sort_idx').on(t.checklistId, t.sortOrder)],
+)
+
+/* ============================================================================
+ * PHASE 4: Tamagotchi Companion Loop, AI Memories & Coaching Check-ins
+ * ============================================================================ */
+
+export const xpLedgerEvents = pgTable(
+  'xp_ledger_events',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    householdId: uuid('household_id')
+      .notNull()
+      .references(() => households.id, { onDelete: 'cascade' }),
+    memberId: uuid('member_id')
+      .notNull()
+      .references(() => householdMembers.id, { onDelete: 'cascade' }),
+    eventKey: text('event_key').notNull(),
+    category: text('category').notNull(), // 'meal' | 'workout' | 'habit' | 'checklist' | 'hydration' | 'quest' | 'pet' | 'bonus'
+    xpDelta: integer('xp_delta').notNull().default(0),
+    coinsDelta: integer('coins_delta').notNull().default(0),
+    label: text('label').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex('xp_ledger_member_event_uidx').on(t.memberId, t.eventKey),
+    index('xp_ledger_hh_member_created_idx').on(t.householdId, t.memberId, t.createdAt),
+  ],
+)
+
+export const memberCompanionProfiles = pgTable(
+  'member_companion_profiles',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    householdId: uuid('household_id')
+      .notNull()
+      .references(() => households.id, { onDelete: 'cascade' }),
+    memberId: uuid('member_id')
+      .notNull()
+      .references(() => householdMembers.id, { onDelete: 'cascade' }),
+    companionName: text('companion_name').notNull().default('Pip'),
+    species: text('species').notNull().default('sprout'),
+    xpTotal: integer('xp_total').notNull().default(0),
+    level: integer('level').notNull().default(1),
+    coins: integer('coins').notNull().default(0),
+    mood: text('mood').notNull().default('idle'),
+    energyPct: integer('energy_pct').notNull().default(80),
+    happinessPct: integer('happiness_pct').notNull().default(80),
+    equippedAccessory: text('equipped_accessory'),
+    unlockedAccessoriesJson: jsonb('unlocked_accessories_json').$type<string[]>().notNull().default([]),
+    lastPettedAt: timestamp('last_petted_at', { withTimezone: true }),
+    lastFedAt: timestamp('last_fed_at', { withTimezone: true }),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [uniqueIndex('member_companion_profiles_member_uidx').on(t.memberId)],
+)
+
+export const memberDailyActivityRollup = pgTable(
+  'member_daily_activity_rollup',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    householdId: uuid('household_id')
+      .notNull()
+      .references(() => households.id, { onDelete: 'cascade' }),
+    memberId: uuid('member_id')
+      .notNull()
+      .references(() => householdMembers.id, { onDelete: 'cascade' }),
+    activityDate: text('activity_date').notNull(), // YYYY-MM-DD
+    mealsLogged: integer('meals_logged').notNull().default(0),
+    workoutsLogged: integer('workouts_logged').notNull().default(0),
+    workoutMinutes: integer('workout_minutes').notNull().default(0),
+    habitsCompleted: integer('habits_completed').notNull().default(0),
+    checklistsCompleted: integer('checklists_completed').notNull().default(0),
+    xpEarned: integer('xp_earned').notNull().default(0),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [uniqueIndex('member_daily_activity_member_date_uidx').on(t.memberId, t.activityDate)],
+)
+
+export const memberBadges = pgTable(
+  'member_badges',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    householdId: uuid('household_id')
+      .notNull()
+      .references(() => households.id, { onDelete: 'cascade' }),
+    memberId: uuid('member_id')
+      .notNull()
+      .references(() => householdMembers.id, { onDelete: 'cascade' }),
+    badgeCode: text('badge_code').notNull(),
+    title: text('title').notNull(),
+    description: text('description').notNull(),
+    icon: text('icon').notNull().default('sparkles'),
+    earnedAt: timestamp('earned_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [uniqueIndex('member_badges_member_code_uidx').on(t.memberId, t.badgeCode)],
+)
+
+export const familyQuests = pgTable(
+  'family_quests',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    householdId: uuid('household_id')
+      .notNull()
+      .references(() => households.id, { onDelete: 'cascade' }),
+    weekStart: text('week_start').notNull(), // YYYY-MM-DD Monday
+    title: text('title').notNull(),
+    description: text('description').notNull(),
+    metricKind: text('metric_kind').notNull(), // 'family_meals' | 'family_workouts' | 'family_habits' | 'produce_logs'
+    targetValue: integer('target_value').notNull().default(5),
+    currentValue: integer('current_value').notNull().default(0),
+    rewardCoins: integer('reward_coins').notNull().default(50),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('family_quests_hh_week_idx').on(t.householdId, t.weekStart)],
+)
+
+export const memberAiMemories = pgTable(
+  'member_ai_memories',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    householdId: uuid('household_id')
+      .notNull()
+      .references(() => households.id, { onDelete: 'cascade' }),
+    memberId: uuid('member_id').references(() => householdMembers.id, { onDelete: 'cascade' }),
+    category: text('category').notNull().default('preference'),
+    fact: text('fact').notNull(),
+    source: text('source').notNull().default('user'), // 'user' | 'agent'
+    active: boolean('active').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('member_ai_memories_hh_member_active_idx').on(t.householdId, t.memberId, t.active)],
+)
+
+export const coachingCheckins = pgTable(
+  'coaching_checkins',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    householdId: uuid('household_id')
+      .notNull()
+      .references(() => households.id, { onDelete: 'cascade' }),
+    memberId: uuid('member_id')
+      .notNull()
+      .references(() => householdMembers.id, { onDelete: 'cascade' }),
+    checkinDate: text('checkin_date').notNull(),
+    kind: text('kind').notNull().default('morning_briefing'),
+    headline: text('headline').notNull(),
+    bodyMarkdown: text('body_markdown').notNull(),
+    highlightsJson: jsonb('highlights_json').$type<string[]>().notNull().default([]),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('coaching_checkins_hh_member_date_idx').on(t.householdId, t.memberId, t.checkinDate)],
+)

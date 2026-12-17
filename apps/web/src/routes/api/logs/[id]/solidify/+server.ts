@@ -8,6 +8,7 @@ import { getDb } from '$lib/server/db'
 import { hydrateSingleFoodLog } from '$lib/server/food-logs'
 import { ApiError, apiOk, handleApiError, isUuid, parseOptionalJsonBody } from '$lib/server/http'
 import { householdScope } from '$lib/server/providers'
+import { sanitizeSessionOverrides } from '$lib/server/session-overrides'
 
 const SolidifyActionSchema = z.object({
   action: z.enum(['solidify', 'confirm']).optional(),
@@ -18,9 +19,10 @@ const SolidifyActionSchema = z.object({
 
 export const POST: RequestHandler = async ({ locals, params, request }) => {
   try {
-    const { householdId } = await requireHousehold(locals)
+    const { user, householdId } = await requireHousehold(locals)
     if (!isUuid(params.id)) throw new ApiError(400, 'Invalid food log ID')
     const body = await parseOptionalJsonBody(request, SolidifyActionSchema)
+    const safeOverrides = sanitizeSessionOverrides(body.sessionOverrides, { isSiteAdmin: user.isAdmin })
     const db = getDb()
 
     const [existing] = await db
@@ -130,7 +132,7 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
           scope: householdScope(householdId),
           memberId: existing.memberId,
           forceReset: Boolean(body.forceReset),
-          sessionOverrides: body.sessionOverrides,
+          sessionOverrides: safeOverrides,
         },
         timeoutMs: 5_000,
       },

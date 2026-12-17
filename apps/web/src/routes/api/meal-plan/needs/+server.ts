@@ -1,5 +1,5 @@
 import type { RequestHandler } from './$types'
-import { mealPlanNeedStates } from '@meal-plan/db'
+import { households, mealPlanNeedStates } from '@meal-plan/db'
 import { and, eq, inArray } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireHousehold } from '$lib/server/auth'
@@ -33,7 +33,18 @@ const PatchMealPlanNeedsSchema = z.union([
 export const GET: RequestHandler = async ({ locals, url }) => {
   try {
     const { householdId } = await requireHousehold(locals)
-    const weekStart = url.searchParams.get('weekStart')?.trim() || getCurrentMondayIso()
+    const db = getDb()
+    const explicitWeekStart = url.searchParams.get('weekStart')?.trim()
+    let tz: string | null = null
+    if (!explicitWeekStart) {
+      const [hh] = await db
+        .select({ timezone: households.timezone })
+        .from(households)
+        .where(eq(households.id, householdId))
+        .limit(1)
+      tz = hh?.timezone ?? null
+    }
+    const weekStart = explicitWeekStart || getCurrentMondayIso(new Date(), tz)
     if (!ISO_DATE_RE.test(weekStart)) {
       throw new ApiError(400, 'weekStart must be formatted as YYYY-MM-DD')
     }
@@ -44,7 +55,7 @@ export const GET: RequestHandler = async ({ locals, url }) => {
     }
     const weekEnd = endDateParam || addDaysIso(weekStart, 6)
 
-    const result = await computeMealPlanNeeds(getDb(), householdId, weekStart, weekEnd)
+    const result = await computeMealPlanNeeds(db, householdId, weekStart, weekEnd)
 
     return apiOk({
       weekStart: result.weekStart,

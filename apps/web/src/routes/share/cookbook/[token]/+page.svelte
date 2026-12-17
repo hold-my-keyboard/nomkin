@@ -2,6 +2,7 @@
   import { getContext, onMount } from 'svelte'
   import { goto } from '$app/navigation'
   import { page } from '$app/state'
+  import { sanitizeHref } from '$lib/client/markdown'
   import {
     ArrowLeft,
     BookOpen,
@@ -273,14 +274,17 @@
                     </span>
                   {/if}
                   {#if activeRecipe.sourceUrl}
-                    <a
-                      href={activeRecipe.sourceUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      class="inline-flex items-center gap-1 text-primary hover:underline"
-                    >
-                      <ExternalLink class="h-3 w-3" /> {activeRecipe.sourceName || 'Source'}
-                    </a>
+                    {@const safeSourceUrl = sanitizeHref(activeRecipe.sourceUrl)}
+                    {#if safeSourceUrl}
+                      <a
+                        href={safeSourceUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="inline-flex items-center gap-1 text-primary hover:underline"
+                      >
+                        <ExternalLink class="h-3 w-3" /> {activeRecipe.sourceName || 'Source'}
+                      </a>
+                    {/if}
                   {/if}
                 </div>
 

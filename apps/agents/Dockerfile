@@ -4,6 +4,7 @@ FROM oven/bun:1.4.5-slim@sha256:b780593f3e10918cbdaec3d5a08d52224b9198069a65eb47
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
+    gosu \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -26,8 +27,9 @@ RUN PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 bun install --frozen-lockfile
 COPY packages ./packages
 COPY apps/agents ./apps/agents
 
-RUN chmod +x /app/apps/agents/docker-entrypoint.sh
+RUN chmod +x /app/apps/agents/docker-entrypoint.sh && chown -R bun:bun /app
 
+ENV HOME=/tmp
 ENV NODE_ENV=production
 ENV PORT=4100
 

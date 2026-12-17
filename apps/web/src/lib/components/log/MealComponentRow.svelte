@@ -40,7 +40,7 @@
     type ResearchLogItemActivity,
     type ResearchLogItemStep,
   } from '$lib/client/meal-breakdown-api'
-  import ProductThumb from '../../../routes/m/_components/ProductThumb.svelte'
+  import ProductThumb from '$lib/components/ProductThumb.svelte'
   import NomkinActor from '$lib/components/nomkin/NomkinActor.svelte'
 
   interface Props {

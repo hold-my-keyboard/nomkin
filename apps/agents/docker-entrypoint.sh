@@ -37,4 +37,7 @@ if [ -n "${DATABASE_URL:-}" ] && [ "${SKIP_DB_PUSH:-false}" != "true" ]; then
   echo "[mealplan-agents] PostgreSQL schema and post-migrations are up to date."
 fi
 
+if [ "$(id -u)" = "0" ] && command -v gosu >/dev/null 2>&1; then
+  exec gosu bun bun /app/apps/agents/src/index.ts
+fi
 exec bun /app/apps/agents/src/index.ts

@@ -1,8 +1,12 @@
 <script lang="ts">
   import {
     Calendar,
+    Check,
     ChevronLeft,
     ChevronRight,
+    Coins,
+    Flame,
+    Heart,
     Loader2,
     Plus,
     RefreshCw,
@@ -10,10 +14,15 @@
     WifiOff,
   } from '@lucide/svelte'
   import { Badge, Button, Card, MacroRing } from '@meal-plan/ui'
+  import { api as webApi } from '$lib/client/api'
   import { fetchDayLogsWithItems } from '$lib/client/meal-breakdown-api'
+  import { playSfx } from '$lib/client/nomkin-sfx'
+  import { appState } from '$lib/client/state.svelte'
+  import type { NomkinMood } from '$lib/client/nomkin-staff'
   import AddFoodModal, { type AddFoodMode } from '$lib/components/log/AddFoodModal.svelte'
   import DayTimeline, { type TimelineEntry } from '$lib/components/log/DayTimeline.svelte'
   import PromoteToGlobalModal from '$lib/components/cookbooks/PromoteToGlobalModal.svelte'
+  import NomkinPixelSprite from '$lib/components/nomkin/NomkinPixelSprite.svelte'
   import {
     computeTotals,
     formatFriendlyDate,
@@ -71,6 +80,129 @@
   let promoteOpen = $state(false)
   let promoteRecipeId = $state<string | null>(null)
   let promoteRecipeTitle = $state('')
+
+  // Mobile Companion, Usuals & Habits Strip state
+  let companionMini = $state<{
+    companionName: string
+    level: number
+    coins: number
+    mood: string
+    equippedAccessory: string | null
+    bestStreak: number
+  } | null>(null)
+  let mUsuals = $state<
+    Array<{
+      key: string
+      title: string
+      mealSlot: 'breakfast' | 'lunch' | 'dinner' | 'snack' | 'drink'
+      productId: string | null
+      recipeId: string | null
+      servings: number
+      grams: number | null
+      calories: number
+      proteinG: number
+      carbsG: number
+      fatG: number
+      fiberG: number
+      addedSugarG: number
+      sodiumMg: number
+    }>
+  >([])
+  let mHabits = $state<Array<{ id: string; title: string; category: string; completedToday: boolean; xpValue: number }>>([])
+  let petActive = $state(false)
+
+  async function refreshMobilePulse() {
+    const mid = shell.activeMember?.id
+    if (!mid || !shell.online) return
+    const qs = `memberId=${encodeURIComponent(mid)}`
+    try {
+      const [cRes, uRes, hRes] = await Promise.all([
+        fetch(`/api/companion?${qs}`),
+        fetch(`/api/logs/usuals?${qs}&limit=6`),
+        fetch(`/api/habits?${qs}&date=${encodeURIComponent(selectedDate)}`),
+      ])
+      if (cRes.ok) {
+        const d = await cRes.json()
+        if (d.profile) {
+          companionMini = {
+            companionName: d.profile.companionName,
+            level: d.profile.level,
+            coins: d.profile.coins,
+            mood: d.profile.mood,
+            equippedAccessory: d.profile.equippedAccessory,
+            bestStreak: d.bestStreak ?? 0,
+          }
+        }
+      }
+      if (uRes.ok) {
+        const d = await uRes.json()
+        mUsuals = d.usuals ?? []
+      }
+      if (hRes.ok) {
+        const d = await hRes.json()
+        mHabits = d.habits ?? []
+      }
+    } catch {
+      // non-fatal offline fallback
+    }
+  }
+
+  $effect(() => {
+    void shell.activeMember?.id
+    void selectedDate
+    void refreshMobilePulse()
+  })
+
+  async function tapMobilePet() {
+    if (!shell.activeMember?.id) return
+    petActive = true
+    playSfx('pet')
+    setTimeout(() => (petActive = false), 1400)
+    const res = await fetch('/api/companion/interact', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'pet', memberId: shell.activeMember.id }),
+    })
+    if (res.ok) await refreshMobilePulse()
+  }
+
+  async function tapMobileUsual(u: (typeof mUsuals)[number]) {
+    if (!shell.activeMember?.id) return
+    await webApi.createLog({
+      memberId: shell.activeMember.id,
+      logDate: selectedDate,
+      mealSlot: u.mealSlot,
+      title: u.title,
+      productId: u.productId,
+      recipeId: u.recipeId,
+      servings: u.servings,
+      grams: u.grams,
+      calories: u.calories,
+      proteinG: u.proteinG,
+      carbsG: u.carbsG,
+      fatG: u.fatG,
+      fiberG: u.fiberG,
+      addedSugarG: u.addedSugarG,
+      sodiumMg: u.sodiumMg,
+      captureMethod: 'manual',
+    })
+    playSfx('complete')
+    appState.pushToast(`Logged "${u.title}" (+15 XP)`, 'success', 2000)
+    await Promise.all([loadDay(true), refreshMobilePulse()])
+  }
+
+  async function tapMobileHabit(h: (typeof mHabits)[number]) {
+    if (!shell.activeMember?.id) return
+    const res = await fetch(`/api/habits/${encodeURIComponent(h.id)}/toggle`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ memberId: shell.activeMember.id, date: selectedDate }),
+    })
+    if (res.ok) {
+      playSfx('complete')
+      await refreshMobilePulse()
+    }
+  }
 
   const isViewingPast = $derived(selectedDate < todayIso)
   const isViewingToday = $derived(selectedDate === todayIso)
@@ -387,6 +519,72 @@
     </div>
   {/if}
 
+  <!-- Mobile Tamagotchi Companion Strip + 1-Tap Usuals & Habits -->
+  {#if companionMini}
+    <div class="flex items-center justify-between gap-2 rounded-2xl border border-border bg-surface px-3 py-2">
+      <button type="button" onclick={() => void tapMobilePet()} class="flex items-center gap-2.5 text-left cursor-pointer">
+        <div class={petActive ? 'nomkin-anim-petted' : 'nomkin-anim-idle'}>
+          <NomkinPixelSprite
+            staff="chat"
+            mood={petActive ? 'petted' : (companionMini.mood as NomkinMood)}
+            accessory={companionMini.equippedAccessory}
+            size="sm"
+          />
+        </div>
+        <div>
+          <p class="text-xs font-extrabold text-fg flex items-center gap-1.5">
+            <span>{companionMini.companionName}</span>
+            <Badge tone="primary">Lv.{companionMini.level}</Badge>
+          </p>
+          <p class="text-[10px] text-muted flex items-center gap-2 tabular-nums">
+            {#if companionMini.bestStreak > 0}
+              <span class="inline-flex items-center gap-0.5 text-streak font-semibold"><Flame class="h-2.5 w-2.5" /> {companionMini.bestStreak}d</span>
+            {/if}
+            <span class="inline-flex items-center gap-0.5 text-gold font-semibold"><Coins class="h-2.5 w-2.5" /> {companionMini.coins}</span>
+          </p>
+        </div>
+      </button>
+      <Button size="sm" variant="secondary" onclick={() => void tapMobilePet()}>
+        <Heart class="h-3.5 w-3.5 text-danger" /> Pet
+      </Button>
+    </div>
+  {/if}
+
+  {#if mUsuals.length > 0 && shell.online}
+    <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+      <span class="text-[10px] font-bold uppercase tracking-wider text-muted shrink-0">Usuals:</span>
+      {#each mUsuals as u (u.key)}
+        <button
+          type="button"
+          onclick={() => void tapMobileUsual(u)}
+          class="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-surface px-2.5 py-1 text-[11px] font-semibold text-fg hover:border-primary cursor-pointer"
+        >
+          <Plus class="h-3 w-3 text-primary" /> {u.title}
+        </button>
+      {/each}
+    </div>
+  {/if}
+
+  {#if mHabits.length > 0 && shell.online}
+    <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+      <span class="text-[10px] font-bold uppercase tracking-wider text-muted shrink-0">Habits:</span>
+      {#each mHabits as h (h.id)}
+        <button
+          type="button"
+          onclick={() => void tapMobileHabit(h)}
+          class={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+            h.completedToday
+              ? 'border-success/50 bg-success/15 text-success'
+              : 'border-border bg-surface text-fg'
+          }`}
+        >
+          {#if h.completedToday}<Check class="h-3 w-3" />{/if}
+          <span>{h.title}</span>
+        </button>
+      {/each}
+    </div>
+  {/if}
+
   <!-- Top-Down Chronological Day Timeline -->
   <section class="space-y-2.5">
     <div class="flex items-center justify-between px-0.5">
@@ -411,6 +609,7 @@
       {selectedDate}
       isPediatric={shell.isPediatric}
       compact={false}
+      habits={mHabits}
       selectedLogId={editingItemId}
       onAddAtTime={(hhmm) => openAddModal(hhmm, 'describe')}
       onSelectLog={handleSelectTimelineLog}

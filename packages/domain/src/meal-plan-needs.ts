@@ -69,8 +69,13 @@ export function classifyGroceryAisle(name: string, productCategory?: string | nu
     return 'Frozen'
   }
 
-  // Check broths, nut butters, and canned/dry items before meat/dairy substring collisions
-  if (/\b(?:broth|stock|bouillon|peanut butter|almond butter|cashew butter|sunflower butter|nut butter)\b/.test(text)) {
+  // Check dried spices, powders, broths, nut butters, and canned/pantry goods before Produce/Dairy so compound keywords
+  // like "garlic powder", "onion powder", "canned diced tomatoes", "tomato paste", or "ground ginger" don't land in Produce
+  if (
+    /\b(?:broth|stock|bouillon|peanut butter|almond butter|cashew butter|sunflower butter|nut butter|garlic powder|onion powder|chili powder|curry powder|cocoa powder|protein powder|dried\s+[a-z]+|ground\s+[a-z]+|smoked paprika|canned\s+[a-z]+|tomato paste|diced tomato(?:es)?|crushed tomato(?:es)?|stewed tomato(?:es)?|sun[- ]dried tomato(?:es)?|applesauce|coconut milk|seasoning|spice)\b/.test(
+      text,
+    )
+  ) {
     return 'Dry Goods & Staples'
   }
 
@@ -444,9 +449,8 @@ export function aggregateMealPlanNeeds(
   const results: AggregatedMealPlanNeed[] = []
 
   for (const bucket of buckets.values()) {
-    const familyCount = familiesByBaseKey.get(bucket.baseKey)?.size ?? 1
-    const needKey =
-      familyCount > 1 ? `${bucket.baseKey}:${bucket.unitFamily}` : bucket.baseKey
+    // Keep needKey invariant even when additional unit families are added later
+    const needKey = `${bucket.baseKey}:${bucket.unitFamily}`
 
     let quantity = 0
     let unit: string | null = null

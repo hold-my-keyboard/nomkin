@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto'
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 import { eq } from 'drizzle-orm'
@@ -17,7 +18,7 @@ import { createAgentDbRuntime, isUuid, type InMemoryAgentStore } from './db'
 import { createAgentDocsManager } from './docs'
 import { createJobsRouter } from './jobs'
 import { createOAuthManager, type OAuthManagerOptions } from './oauth'
-import { createProviderManager, parseProviderScope, type ProviderManagerOptions } from './providers'
+import { createProviderManager, getAgentsApiToken, parseProviderScope, type ProviderManagerOptions } from './providers'
 import { createRecipeHunter, type RecipeHunterDependencies } from './recipe-hunter'
 import { createAgentRunner, type AgentTurnAttachment } from './runner'
 import { createLogSolidifier } from './solidifier'
@@ -256,7 +257,53 @@ export function createAgentsApp(options?: CreateAgentsAppOptions) {
 
   const app = new Hono()
 
-  app.use('*', cors())
+  const allowedCorsOrigins = new Set(
+    [
+      process.env.WEB_ORIGIN,
+      process.env.APP_URL,
+      process.env.CORS_ALLOWED_ORIGINS?.split(',').map((s) => s.trim()),
+    ]
+      .flat()
+      .filter((v): v is string => typeof v === 'string' && v.length > 0),
+  )
+
+  app.use(
+    '*',
+    cors({
+      origin: (origin) => {
+        if (!origin) return ''
+        if (allowedCorsOrigins.has(origin)) return origin
+        if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) return origin
+        if (/^https:\/\/[a-z0-9.-]+\.home\.lab(:\d+)?$/i.test(origin)) return origin
+        return ''
+      },
+      allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowHeaders: ['Content-Type', 'Authorization', 'X-Timezone'],
+    }),
+  )
+
+  app.use('/api/*', async (c, next) => {
+    const expectedToken = getAgentsApiToken()
+    if (!expectedToken) {
+      if (process.env.NODE_ENV === 'production' && process.env.npm_lifecycle_event !== 'build') {
+        return c.json({ error: 'Service misconfigured: AGENTS_API_TOKEN is required in production' }, 503)
+      }
+      return await next()
+    }
+    const authHeader = c.req.header('authorization') ?? ''
+    const match = authHeader.match(/^Bearer\s+(.+)$/i)
+    const provided = match?.[1]?.trim() ?? ''
+    const expectedBuf = Buffer.from(expectedToken, 'utf8')
+    const providedBuf = Buffer.from(provided, 'utf8')
+    const valid =
+      providedBuf.length === expectedBuf.length &&
+      expectedBuf.length > 0 &&
+      timingSafeEqual(providedBuf, expectedBuf)
+    if (!valid) {
+      return c.json({ error: 'Unauthorized: invalid or missing service bearer token' }, 401)
+    }
+    return await next()
+  })
 
   app.onError((err, c) => {
     const message = err instanceof Error ? err.message : String(err)

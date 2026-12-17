@@ -28,6 +28,7 @@
     Volume2,
   } from '@lucide/svelte'
   import { ApiError, api, toProductCardData, type ProductDTO, type ProviderRecordDTO } from '$lib/client/api'
+  import { RealtimeVoiceClient } from '$lib/client/realtime-voice'
   import { appState, todayIso } from '$lib/client/state.svelte'
 
   interface Props {
@@ -108,7 +109,7 @@
   let chunks: Blob[] = []
   let player: HTMLAudioElement | null = null
   let activeAudioUrl: string | null = null
-  let realtimeWs: WebSocket | null = null
+  let realtimeClient: RealtimeVoiceClient | null = null
   let silenceStartedAt = 0
   let hadSpeech = false
   let wasOpen = false
@@ -521,17 +522,9 @@
   }
 
   function closeRealtimeSocket() {
-    if (realtimeWs) {
-      realtimeWs.onopen = null
-      realtimeWs.onmessage = null
-      realtimeWs.onerror = null
-      realtimeWs.onclose = null
-      try {
-        realtimeWs.close()
-      } catch {
-        // ignore
-      }
-      realtimeWs = null
+    if (realtimeClient) {
+      realtimeClient.close()
+      realtimeClient = null
     }
   }
 
@@ -608,87 +601,68 @@
       if (session.mode === 'realtime' && wsUrl && secret && !session.fallbackModular) {
         statusNote = modelLabel ? `Connected to ${providerLabel} (${modelLabel})` : `Connected to ${providerLabel}`
         try {
-          const ws = new WebSocket(wsUrl, ['realtime', `openai-insecure-api-key.${secret}`])
-          realtimeWs = ws
-          ws.onopen = () => {
-            if (!open || mySessionSeq !== sessionInitSeq || realtimeWs !== ws) {
-              if (realtimeWs === ws) {
-                closeRealtimeSocket()
-              } else {
-                try {
-                  ws.close()
-                } catch {
-                  // ignore
-                }
-              }
-              return
-            }
-            ws.send(
-              JSON.stringify({
-                type: 'session.update',
-                session: {
-                  ...(voiceName ? { voice: voiceName } : {}),
-                  turn_detection: { type: 'server_vad' },
-                },
-              }),
-            )
-            appendEntry({
-              role: 'system',
-              text: `Realtime voice session active (${providerLabel}). Speak naturally or interrupt anytime.`,
-            })
-            voiceLoopActive = true
-            void startMicCapture()
-          }
-          ws.onmessage = (ev) => {
-            if (!open || mySessionSeq !== sessionInitSeq || realtimeWs !== ws) return
-            try {
-              const msg = JSON.parse(String(ev.data)) as { type?: string; transcript?: string; delta?: string }
-              if (msg.type === 'response.audio_transcript.done' && msg.transcript) {
-                appendEntry({ role: 'assistant', text: msg.transcript })
-              }
-            } catch {
-              // binary or non-json frame
-            }
-          }
-          ws.onerror = () => {
-            if (realtimeWs !== ws) return
-            closeRealtimeSocket()
-            if (!open || mySessionSeq !== sessionInitSeq) return
-            if (modularReady) {
-              statusNote = 'Realtime connection unavailable — switched to Modular Voice.'
-              mode = 'modular'
-              voiceLoopActive = true
-              void startMicCapture()
-            } else {
+          closeRealtimeSocket()
+          const client = new RealtimeVoiceClient({
+            wsUrl,
+            secret,
+            voice: voiceName || undefined,
+            muted,
+            speakerEnabled: speakReplies,
+            onPhase: (nextPhase) => {
+              if (!open || mySessionSeq !== sessionInitSeq || realtimeClient !== client) return
+              phase = nextPhase
+            },
+            onLevel: (lvl) => {
+              if (!open || realtimeClient !== client) return
+              audioLevel = lvl
+              levelBars = levelBars.map((_, i) =>
+                Math.min(1, Math.max(0.08, lvl * (0.65 + 0.55 * Math.sin(i * 0.8 + Date.now() * 0.01)))),
+              )
+            },
+            onUserTranscript: (text) => {
+              if (!open || realtimeClient !== client) return
+              appendEntry({ role: 'user', text })
+            },
+            onAssistantDone: (text) => {
+              if (!open || realtimeClient !== client) return
+              appendEntry({ role: 'assistant', text })
+            },
+            onError: (msg) => {
+              if (!open || mySessionSeq !== sessionInitSeq || realtimeClient !== client) return
+              errorMsg = msg
+            },
+            onClose: () => {
+              if (realtimeClient !== client) return
+              realtimeClient = null
+              if (!open || mySessionSeq !== sessionInitSeq) return
               voiceLoopActive = false
-              teardownMic()
               phase = 'idle'
-              errorMsg = appState.chatReady
-                ? 'Realtime audio connection failed. Restart, or type a message below.'
-                : 'Realtime audio connection failed. Please close and check your family voice settings.'
-            }
+            },
+          })
+          realtimeClient = client
+          await client.start()
+          if (!open || mySessionSeq !== sessionInitSeq || realtimeClient !== client) {
+            client.close()
+            return
           }
-          ws.onclose = () => {
-            if (realtimeWs !== ws) return
-            realtimeWs = null
-            if (!open || mySessionSeq !== sessionInitSeq) return
-            voiceLoopActive = false
-            teardownMic()
-            phase = 'idle'
-          }
+          appendEntry({
+            role: 'system',
+            text: `Realtime voice session active (${providerLabel}). Speak naturally or interrupt anytime.`,
+          })
+          voiceLoopActive = true
           return
         } catch {
           closeRealtimeSocket()
           if (!open || mySessionSeq !== sessionInitSeq) return
           if (modularReady) {
-            statusNote = 'Realtime socket blocked — switched to Modular Voice.'
+            statusNote = 'Realtime connection unavailable — switched to Modular Voice.'
             mode = 'modular'
           } else {
             voiceLoopActive = false
             phase = 'idle'
             errorMsg = appState.chatReady
               ? 'Could not open realtime audio connection. Restart, or type below.'
-              : 'Could not open realtime audio connection.'
+              : 'Realtime audio connection failed. Please close and check your family voice settings.'
             return
           }
         }
@@ -1066,13 +1040,15 @@
 
   function handleBargeIn() {
     unlockAudio()
+    if (realtimeClient) {
+      realtimeClient.interrupt()
+      statusNote = 'Interrupted — listening to you now.'
+      return
+    }
     sessionInitSeq++
     turnSeq++
     stopAudioPlayback()
     teardownMic()
-    if (realtimeWs && realtimeWs.readyState === WebSocket.OPEN) {
-      realtimeWs.send(JSON.stringify({ type: 'response.cancel' }))
-    }
     phase = 'connecting'
     statusNote = 'Interrupted — listening to you now.'
     voiceLoopActive = true
@@ -1087,6 +1063,7 @@
 
   function toggleMute() {
     muted = !muted
+    realtimeClient?.setMuted(muted)
     if (mediaStream) {
       mediaStream.getAudioTracks().forEach((t) => {
         t.enabled = !muted

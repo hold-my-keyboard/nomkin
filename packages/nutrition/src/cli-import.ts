@@ -1,5 +1,6 @@
 import { createReadStream } from 'node:fs'
 import { createInterface } from 'node:readline'
+import { sql as drizzleSql } from 'drizzle-orm'
 import { createDb, createMeiliClient, ensureMeiliIndexes, MEILI_INDEXES, products } from '@meal-plan/db'
 import { parseOpenNutritionTsvRow, type NormalizedProductRecord } from './opennutrition'
 
@@ -31,37 +32,54 @@ async function main() {
     if (!batch.length) return
     const rows = batch
     batch = []
-    await db
+    const inserted = await db
       .insert(products)
       .values(rows)
-      .onConflictDoNothing({ target: products.externalId })
+      .onConflictDoNothing({
+        target: products.externalId,
+        where: drizzleSql`household_id IS NULL AND external_id IS NOT NULL`,
+      })
+      .returning({ id: products.id, externalId: products.externalId })
+
+    const idByExt = new Map(
+      inserted
+        .filter((r): r is { id: string; externalId: string } => Boolean(r.externalId))
+        .map((r) => [r.externalId, r.id]),
+    )
 
     try {
-      await meili.index(MEILI_INDEXES.products).addDocuments(
-        rows.map((r) => ({
-          id: r.externalId.replace(/[^a-zA-Z0-9_-]/g, '_'),
-          externalId: r.externalId,
-          source: r.source,
-          name: r.name,
-          brand: r.brand,
-          category: r.category,
-          upc: r.upc,
-          servingSizeText: r.servingSizeText,
-          calories: r.calories,
-          proteinG: r.proteinG,
-          carbsG: r.carbsG,
-          fatG: r.fatG,
-          fiberG: r.fiberG,
-          addedSugarG: r.addedSugarG,
-          sodiumMg: r.sodiumMg,
-          novaGroup: r.novaGroup,
-          ingredientFlags: r.ingredientFlags,
-          allergens: r.allergens,
-          stores: [],
-          verified: r.verified,
-        })),
-        { primaryKey: 'id' },
-      )
+      const meiliDocs = rows
+        .map((r) => {
+          const pgId = idByExt.get(r.externalId)
+          if (!pgId) return null
+          return {
+            id: pgId,
+            externalId: r.externalId,
+            source: r.source,
+            name: r.name,
+            brand: r.brand,
+            category: r.category,
+            upc: r.upc,
+            servingSizeText: r.servingSizeText,
+            calories: r.calories,
+            proteinG: r.proteinG,
+            carbsG: r.carbsG,
+            fatG: r.fatG,
+            fiberG: r.fiberG,
+            addedSugarG: r.addedSugarG,
+            sodiumMg: r.sodiumMg,
+            novaGroup: r.novaGroup,
+            ingredientFlags: r.ingredientFlags,
+            allergens: r.allergens,
+            stores: [],
+            verified: r.verified,
+          }
+        })
+        .filter((d): d is NonNullable<typeof d> => d !== null)
+
+      if (meiliDocs.length > 0) {
+        await meili.index(MEILI_INDEXES.products).addDocuments(meiliDocs, { primaryKey: 'id' })
+      }
     } catch {
       // Meilisearch indexing is best-effort during offline Postgres seeding
     }

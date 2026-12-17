@@ -4,6 +4,7 @@ FROM oven/bun:1.4.5-slim@sha256:b780593f3e10918cbdaec3d5a08d52224b9198069a65eb47
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
+    gosu \
     chromium \
     fonts-liberation \
     fonts-noto-color-emoji \
@@ -40,6 +41,9 @@ RUN bun install --frozen-lockfile
 COPY packages/crawler ./packages/crawler
 COPY apps/browser ./apps/browser
 
+RUN chmod +x /app/apps/browser/docker-entrypoint.sh && chown -R bun:bun /app
+
+ENV HOME=/tmp
 ENV NODE_ENV=production
 ENV PORT=4200
 ENV BROWSER_CHROMIUM_PATH=/usr/bin/chromium
@@ -49,4 +53,4 @@ EXPOSE 4200
 HEALTHCHECK --interval=15s --timeout=5s --start-period=15s --retries=6 \
   CMD curl -fsS http://127.0.0.1:4200/health >/dev/null || exit 1
 
-CMD ["bun", "apps/browser/src/index.ts"]
+ENTRYPOINT ["/app/apps/browser/docker-entrypoint.sh"]

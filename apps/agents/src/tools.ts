@@ -1,22 +1,17 @@
 import { randomUUID } from 'node:crypto'
 import { and, asc, desc, eq, gt, ilike, isNull, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
-import type { Tool as PiTool } from '@earendil-works/pi-ai'
 import {
   runDecisionQuery,
   type AgentDocsRegistry,
-  type AgentTraceEntry,
   type DecisionQuestion,
   type TemplateValue,
 } from '@meal-plan/ai'
 import type { SecretScope } from '@meal-plan/ai/secrets'
 import {
   BrowserServiceClient,
-  extractJsonLdBlocks,
-  extractProductFromJsonLd,
   extractRecipeFromJsonLd,
   safePublicFetch,
-  searchWeb as crawlerSearchWeb,
   validatePublicHttpUrl,
 } from '@meal-plan/crawler'
 import {
@@ -67,7 +62,6 @@ import {
   type ShoppingBoundary,
   type ShoppingCandidateItem,
 } from '@meal-plan/stores'
-import type { RecipeCanonicalizer } from './canonicalizer'
 import {
   isUuid,
   type AgentDbRuntime,
@@ -75,11 +69,7 @@ import {
   type StoredProductRecord,
 } from './db'
 import type { AgentDocsManager } from './docs'
-import type { AiJobManager } from './jobs'
 import type { ProviderManager } from './providers'
-import type { RecipeHunter } from './recipe-hunter'
-import type { AgentRunner } from './runner'
-import type { LocalStoreMatcher } from './store-matcher'
 import { formatClock12hInTimeZone, formatDateInTimeZone } from './timezone'
 import { buildAppWideTools } from './tools-app-wide'
 import { buildCookbookTools } from './tools-cookbook'
@@ -89,137 +79,40 @@ import {
   findPossibleDuplicateFoodLogs,
   inferMealSlotFromDate,
   parseNaturalEatenTime,
-  type SolidifyEnqueuer,
 } from './tools-food-log'
+import { buildPiToolsFromRegistry, dispatchToolFromRegistry } from './tools/dispatch'
+import type {
+  LoggedItemSummary,
+  ProductCardSummary,
+  RegisteredTool,
+  ScoutDiscoveredStore,
+  ScoutRejectedStore,
+  ToolExecutionContext,
+} from './tools/types'
+import { EXERCISE_TOOLS } from './tools/exercise'
+import { TODO_TOOLS } from './tools/todos'
+import {
+  browserSessionTool,
+  extractHtmlTitle,
+  extractPageImageUrl,
+  extractPageTool,
+  isHttpsImageUrl,
+  normalizeImageCandidate,
+  searchWebTool,
+} from './tools/web'
 
-export interface ProductCardSummary {
-  id: string
-  externalId: string | null
-  source: string
-  name: string
-  brand: string | null
-  category: string | null
-  upc: string | null
-  imageUrl: string | null
-  servingSizeText: string
-  servingWeightGrams: number
-  calories: number
-  proteinG: number
-  carbsG: number
-  fatG: number
-  fiberG: number
-  sugarG: number
-  addedSugarG: number
-  sodiumMg: number
-  proteinPer100Kcal: number
-  novaGroup: number | null
-  ingredientFlags: string[]
-  allergens: string[]
-  verified: boolean
-  aiResearchNotes: string | null
+export type {
+  LoggedItemSummary,
+  ProductCardSummary,
+  RegisteredTool,
+  ScoutDiscoveredStore,
+  ScoutRejectedStore,
+  ToolExecutionContext,
 }
-
-export interface LoggedItemSummary {
-  id: string
-  title: string
-  logDate: string
-  mealSlot: string
-  servings: number
-  grams: number | null
-  calories: number
-  proteinG: number
-  carbsG: number
-  fatG: number
-  fiberG: number
-  addedSugarG: number
-  sodiumMg: number
-  enrichmentStatus: string
-  productId: string | null
-}
-
-export interface ScoutDiscoveredStore {
-  name: string
-  chainSlug: string
-  storeRole: 'primary' | 'bulk' | 'deals' | 'farmers_market' | 'specialty' | 'delivery'
-  address: string | null
-  zipCode: string | null
-  latitude: number
-  longitude: number
-  distanceMiles: number
-  websiteUrl: string | null
-  supportsPickup: boolean
-  supportsDelivery: boolean
-  insideBoundary: boolean
-  reason?: string | null
-  source: 'store-scout'
-}
-
-export interface ScoutRejectedStore {
-  name: string
-  reason: string
-}
-
-export interface ToolExecutionContext {
-  dbRuntime: AgentDbRuntime
-  providers: ProviderManager
-  browserClient: BrowserServiceClient
-  docsManager?: AgentDocsManager
-  jobs?: AiJobManager
-  runner?: AgentRunner
-  canonicalizer?: RecipeCanonicalizer
-  hunter?: RecipeHunter
-  storeMatcher?: LocalStoreMatcher
-  enqueueSolidify?: SolidifyEnqueuer
-  householdId?: string
-  userId?: string | null
-  scope?: SecretScope
-  memberId?: string
-  /** Optional IANA timezone for the active user/browser (e.g. "America/New_York"). */
-  timeZone?: string
-  sessionId: string
-  decisionProviderId?: string | null
-  decisionModelId?: string | null
-  collectedProductCards: ProductCardSummary[]
-  collectedLoggedItems: LoggedItemSummary[]
-  collectedFamilyMessages?: Array<Record<string, unknown>>
-  collectedHuntedRecipes?: unknown[]
-  collectedRecipeMatches?: unknown[]
-  collectedStores?: ScoutDiscoveredStore[]
-  rejectedStores?: ScoutRejectedStore[]
-  onStoreFound?: (store: ScoutDiscoveredStore) => void
-  onStoresRejected?: (entries: ScoutRejectedStore[]) => void
-  trace: AgentTraceEntry[]
-}
-
-export interface RegisteredTool {
-  name: string
-  description?: string
-  parameters: Record<string, unknown>
-  execute(args: unknown, ctx: ToolExecutionContext): Promise<unknown>
-}
-
-const CHALLENGE_RE = /(verify you are human|just a moment\.\.\.|attention required! \| cloudflare|robot or human\?|press & hold|recaptcha|hcaptcha|turnstile)/i
+export { extractPageImageUrl }
 
 function todayIsoDate(timeZone?: string): string {
   return formatDateInTimeZone(new Date(), timeZone)
-}
-
-function stripHtmlToText(html: string): string {
-  return html
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
-function extractHtmlTitle(html: string): string {
-  const m = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)
-  return m?.[1]?.replace(/\s+/g, ' ').trim() ?? ''
 }
 
 function toProductCardSummary(p: StoredProductRecord): ProductCardSummary {
@@ -344,95 +237,6 @@ function tokenMatchScore(queryTokens: string[], candidate: string): number {
     if (hay.has(t) || (t.length >= 4 && hayJoined.includes(t))) hits += 1
   }
   return hits / queryTokens.length
-}
-
-function isHttpsImageUrl(raw: unknown): raw is string {
-  if (typeof raw !== 'string' || !raw.trim()) return false
-  try {
-    const u = new URL(raw.trim())
-    if (u.protocol !== 'https:') return false
-    if (/\.(svg|gif)(\?|$)/i.test(u.pathname)) return false
-    return validatePublicHttpUrl(u.toString()).ok
-  } catch {
-    return false
-  }
-}
-
-function normalizeImageCandidate(raw: unknown, baseUrl?: string): string | null {
-  if (typeof raw !== 'string') return null
-  const trimmed = raw.trim().replace(/&amp;/gi, '&')
-  if (!trimmed || trimmed.startsWith('data:')) return null
-  try {
-    const abs = new URL(trimmed.startsWith('//') ? `https:${trimmed}` : trimmed, baseUrl)
-    if (abs.protocol === 'http:') abs.protocol = 'https:'
-    const url = abs.toString()
-    return isHttpsImageUrl(url) ? url : null
-  } catch {
-    return null
-  }
-}
-
-function jsonLdImageValue(image: unknown): unknown {
-  if (!image) return null
-  if (typeof image === 'string') return image
-  if (Array.isArray(image)) return jsonLdImageValue(image[0])
-  if (typeof image === 'object') {
-    const obj = image as Record<string, unknown>
-    return obj.contentUrl ?? obj.url ?? null
-  }
-  return null
-}
-
-function findJsonLdProductImage(blocks: readonly unknown[]): unknown {
-  const stack: unknown[] = [...blocks]
-  let guard = 0
-  while (stack.length && guard < 400) {
-    guard += 1
-    const node = stack.shift()
-    if (!node || typeof node !== 'object') continue
-    if (Array.isArray(node)) {
-      stack.push(...node)
-      continue
-    }
-    const rec = node as Record<string, unknown>
-    const type = rec['@type']
-    const types = Array.isArray(type) ? type.map(String) : [String(type ?? '')]
-    if (types.some((t) => /product/i.test(t)) && rec.image) return jsonLdImageValue(rec.image)
-    if (rec['@graph']) stack.push(rec['@graph'])
-  }
-  return null
-}
-
-function metaContent(html: string, attr: 'property' | 'name', key: string): string | null {
-  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const a = new RegExp(`<meta[^>]+${attr}=["']${escaped}["'][^>]*content=["']([^"']+)["']`, 'i').exec(html)
-  if (a?.[1]) return a[1]
-  const b = new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]*${attr}=["']${escaped}["']`, 'i').exec(html)
-  return b?.[1] ?? null
-}
-
-/** Extracts the best product image from a fetched HTML page (JSON-LD Product.image → og:image → twitter:image). */
-export function extractPageImageUrl(html: string, baseUrl?: string): string | null {
-  try {
-    const fromJsonLd = normalizeImageCandidate(jsonLdImageValue(findJsonLdProductImage(extractJsonLdBlocks(html))), baseUrl)
-    if (fromJsonLd) return fromJsonLd
-  } catch {
-    // ignore malformed JSON-LD
-  }
-  const candidates = [
-    metaContent(html, 'property', 'og:image:secure_url'),
-    metaContent(html, 'property', 'og:image'),
-    metaContent(html, 'name', 'og:image'),
-    metaContent(html, 'name', 'twitter:image'),
-    metaContent(html, 'property', 'twitter:image'),
-    metaContent(html, 'name', 'twitter:image:src'),
-    /<link[^>]+rel=["']image_src["'][^>]*href=["']([^"']+)["']/i.exec(html)?.[1] ?? null,
-  ]
-  for (const c of candidates) {
-    const url = normalizeImageCandidate(c, baseUrl)
-    if (url && !/(logo|favicon|sprite|placeholder|default[-_]?image)/i.test(url)) return url
-  }
-  return null
 }
 
 /** Lightweight GET probe confirming a URL actually serves an image via SSRF-safe DNS-validated manual redirects. */
@@ -901,161 +705,6 @@ const searchCatalogTool: RegisteredTool = {
     }
 
     return { ok: true, source: 'none', count: 0, products: [] }
-  },
-}
-
-const searchWebTool: RegisteredTool = {
-  name: 'search_web',
-  parameters: {
-    type: 'object',
-    properties: {
-      query: { type: 'string', description: 'Focused web search query' },
-      limit: { type: 'number', description: 'Max search hits (default 8)' },
-      includeEnrich: { type: 'boolean', description: 'Include Kagi Enrich web index when Kagi is configured' },
-    },
-    required: ['query'],
-  },
-  async execute(rawArgs, ctx) {
-    const args = z
-      .object({
-        query: z.string().min(1),
-        limit: z.number().int().min(1).max(20).default(8),
-        includeEnrich: z.boolean().default(false),
-      })
-      .parse(rawArgs)
-    const [kagiApiKey, searxngUrl] = await Promise.all([
-      ctx.providers.resolveKagiApiKey(),
-      ctx.providers.resolveSearxngUrl(),
-    ])
-    return await crawlerSearchWeb({
-      query: args.query,
-      limit: args.limit,
-      kagiApiKey,
-      searxngUrl,
-      includeEnrich: args.includeEnrich,
-    })
-  },
-}
-
-const extractPageTool: RegisteredTool = {
-  name: 'extract_page',
-  parameters: {
-    type: 'object',
-    properties: {
-      url: { type: 'string', description: 'Public HTTP(S) URL to fetch and parse for JSON-LD and readable text' },
-    },
-    required: ['url'],
-  },
-  async execute(rawArgs) {
-    const args = z.object({ url: z.string().url() }).parse(rawArgs)
-    try {
-      const res = await safePublicFetch(args.url, {
-        method: 'GET',
-        headers: {
-          'User-Agent': 'MealPlanOS/0.1 (+https://home.lab; nutrition-research)',
-          Accept: 'text/html,application/xhtml+xml,application/json',
-        },
-        timeoutMs: 15_000,
-        maxRedirects: 4,
-        maxBytes: 2 * 1024 * 1024,
-        responseMode: 'text',
-      })
-
-      if (!res.ok) {
-        return {
-          ok: false,
-          url: res.finalUrl ?? args.url,
-          status: res.status,
-          blocked: Boolean(res.blocked),
-          ...(res.blocked ? { blockReason: res.reason } : {}),
-          error: res.reason,
-        }
-      }
-
-      const html = res.text
-      const title = extractHtmlTitle(html)
-      const text = stripHtmlToText(html)
-
-      if (CHALLENGE_RE.test(`${title} ${text.slice(0, 1000)}`)) {
-        return {
-          ok: false,
-          url: res.finalUrl,
-          status: res.status,
-          blocked: true,
-          blockReason: `Target site presented an anti-bot or access gate (HTTP ${res.status}).`,
-        }
-      }
-
-      const jsonLd = extractJsonLdBlocks(html)
-      const product = extractProductFromJsonLd(jsonLd)
-      const recipe = extractRecipeFromJsonLd(jsonLd)
-      const imageUrl =
-        normalizeImageCandidate(product?.imageUrl, res.finalUrl) ??
-        extractPageImageUrl(html, res.finalUrl)
-
-      return {
-        ok: true,
-        url: res.finalUrl,
-        status: res.status,
-        title,
-        imageUrl,
-        product: product ? { ...product, imageUrl: imageUrl ?? product.imageUrl } : product,
-        recipe,
-        textExcerpt: text.slice(0, 6000),
-        totalLength: text.length,
-      }
-    } catch (error) {
-      return { ok: false, url: args.url, error: error instanceof Error ? error.message : String(error) }
-    }
-  },
-}
-
-const browserSessionTool: RegisteredTool = {
-  name: 'browser_session',
-  parameters: {
-    type: 'object',
-    properties: {
-      action: { type: 'string', enum: ['open', 'read', 'find', 'close'] },
-      url: { type: 'string', description: 'Public URL for open action' },
-      query: { type: 'string', description: 'Search substring for find action' },
-      offset: { type: 'number', description: 'Character offset for read action' },
-      length: { type: 'number', description: 'Character length for read action' },
-    },
-    required: ['action'],
-  },
-  async execute(rawArgs, ctx) {
-    const args = z
-      .object({
-        action: z.enum(['open', 'read', 'find', 'close']),
-        url: z.string().optional(),
-        query: z.string().optional(),
-        offset: z.number().int().min(0).optional(),
-        length: z.number().int().min(200).max(24000).optional(),
-      })
-      .parse(rawArgs)
-
-    const sessionId = ctx.sessionId.replace(/[^A-Za-z0-9._:-]/g, '_').slice(0, 96) || 'agent-session'
-    try {
-      if (args.action === 'open') {
-        if (!args.url) return { ok: false, error: 'url is required for browser_session open' }
-        const check = validatePublicHttpUrl(args.url)
-        if (!check.ok) return { ok: false, blocked: true, error: check.reason }
-        return await ctx.browserClient.open(sessionId, check.url.toString())
-      }
-      if (args.action === 'read') {
-        return await ctx.browserClient.read(sessionId, args.offset ?? 0, args.length ?? 8000)
-      }
-      if (args.action === 'find') {
-        if (!args.query) return { ok: false, error: 'query is required for browser_session find' }
-        return await ctx.browserClient.find(sessionId, args.query)
-      }
-      return await ctx.browserClient.close(sessionId)
-    } catch (error) {
-      return {
-        ok: false,
-        error: error instanceof Error ? error.message : String(error),
-      }
-    }
   },
 }
 
@@ -3602,6 +3251,8 @@ export const TOOL_REGISTRY: Record<string, RegisteredTool> = {
   get_store_deals: getStoreDealsTool,
   save_store_deal: saveStoreDealTool,
   optimize_haul: optimizeHaulTool,
+  ...EXERCISE_TOOLS,
+  ...TODO_TOOLS,
 }
 
 export function buildPiTools(params: {
@@ -3609,21 +3260,8 @@ export function buildPiTools(params: {
   docsManager: AgentDocsManager
   registry: AgentDocsRegistry
   templateValues: Record<string, TemplateValue>
-}): PiTool[] {
-  const result: PiTool[] = []
-  for (const name of params.enabledToolNames) {
-    const tool = TOOL_REGISTRY[name]
-    if (!tool) continue
-    const docDesc = params.docsManager.getToolDescription(params.registry, tool.name, params.templateValues)
-    const description =
-      docDesc === `Execute the ${tool.name} tool.` && tool.description ? tool.description : docDesc
-    result.push({
-      name: tool.name,
-      description,
-      parameters: tool.parameters,
-    })
-  }
-  return result
+}) {
+  return buildPiToolsFromRegistry(TOOL_REGISTRY, params)
 }
 
 export async function dispatchTool(
@@ -3631,18 +3269,5 @@ export async function dispatchTool(
   args: unknown,
   ctx: ToolExecutionContext,
 ): Promise<{ ok: boolean; output: string; raw: unknown }> {
-  const tool = TOOL_REGISTRY[name]
-  if (!tool) {
-    const err = { ok: false, error: `Unknown tool: ${name}` }
-    return { ok: false, output: JSON.stringify(err), raw: err }
-  }
-  try {
-    const raw = await tool.execute(args, ctx)
-    const output = JSON.stringify(raw)
-    const ok = typeof raw === 'object' && raw !== null && 'ok' in raw ? Boolean((raw as { ok: unknown }).ok) : true
-    return { ok, output, raw }
-  } catch (error) {
-    const err = { ok: false, error: error instanceof Error ? error.message : String(error) }
-    return { ok: false, output: JSON.stringify(err), raw: err }
-  }
+  return await dispatchToolFromRegistry(TOOL_REGISTRY, name, args, ctx)
 }
