@@ -152,7 +152,7 @@
         {/if}
       </div>
     {:else}
-      {#each results as match (match.product.id)}
+      {#each results as match, idx (`${match.product.id}-${idx}`)}
         {@const prod = match.product}
         <button
           type="button"

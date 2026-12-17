@@ -815,7 +815,7 @@
 
                 <p class="text-xs text-fg mb-2.5">{doc.summary}</p>
                 <div class="flex flex-wrap gap-1.5 mb-2">
-                  {#each doc.tags as tag (tag)}
+                  {#each doc.tags as tag, tIdx (`${tag}-${tIdx}`)}
                     <Badge tone="neutral">#{tag}</Badge>
                   {/each}
                 </div>
@@ -1038,7 +1038,7 @@
       {@const added = Math.max(0, genLiveCount - genBaselineCount)}
       <div class="space-y-3">
         <ol class="space-y-2">
-          {#each steps as step, i (step.label)}
+          {#each steps as step, i (`${step.label}-${i}`)}
             {@const next = steps[i + 1]}
             {@const reached = genDone || genElapsed >= step.at}
             {@const active = generatingPlan && reached && (!next || genElapsed < next.at)}

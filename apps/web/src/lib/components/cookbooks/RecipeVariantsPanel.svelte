@@ -326,10 +326,10 @@
       <div class="rounded-xl border border-border bg-surface-raised p-3 space-y-2">
         <p class="font-semibold text-fg">Ingredient Changes (compared to {recipe.title})</p>
         <div class="flex flex-wrap gap-1.5">
-          {#each compareIngredientDiff.added as item (item)}
+          {#each compareIngredientDiff.added as item, idx (`${item}-${idx}`)}
             <Badge tone="success">+ {item}</Badge>
           {/each}
-          {#each compareIngredientDiff.removed as item (item)}
+          {#each compareIngredientDiff.removed as item, idx (`${item}-${idx}`)}
             <Badge tone="danger">− {item}</Badge>
           {/each}
           {#if compareIngredientDiff.added.length === 0 && compareIngredientDiff.removed.length === 0}

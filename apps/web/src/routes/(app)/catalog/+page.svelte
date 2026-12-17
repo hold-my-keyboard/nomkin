@@ -1037,10 +1037,10 @@
           {#if p.novaGroup}
             <Badge tone={p.novaGroup >= 4 ? 'warning' : 'neutral'}>NOVA {p.novaGroup}</Badge>
           {/if}
-          {#each p.ingredientFlags ?? [] as flag (flag)}
+          {#each p.ingredientFlags ?? [] as flag, idx (`${flag}-${idx}`)}
             <Badge tone={flag === 'high_protein' || flag === 'high_fiber' ? 'success' : 'warning'}>{flag.replace(/_/g, ' ')}</Badge>
           {/each}
-          {#each p.allergens ?? [] as allergen (allergen)}
+          {#each p.allergens ?? [] as allergen, idx (`${allergen}-${idx}`)}
             <Badge tone="danger">{allergen}</Badge>
           {/each}
           <Badge tone="neutral">{p.source.replace(/_/g, ' ')}</Badge>

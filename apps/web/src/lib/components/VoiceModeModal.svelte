@@ -1206,7 +1206,7 @@
           <div class="flex items-center gap-1.5 text-xs font-semibold text-success">
             <CheckCircle2 class="h-4 w-4 shrink-0" /> Logged to Food Journal
           </div>
-          {#each item.loggedItems as logged, idx (logged.id ?? idx)}
+          {#each item.loggedItems as logged, idx (`${logged.id ?? logged.title}-${idx}`)}
             <div class="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs text-fg">
               <span class="min-w-0 font-medium break-words">{logged.title}</span>
               <span class="tabular-nums text-muted">{Math.round(logged.calories)} kcal · {logged.proteinG}g P</span>
@@ -1217,7 +1217,7 @@
 
       {#if item.productCards && item.productCards.length > 0}
         <div class="grid w-full min-w-0 grid-cols-1 gap-2">
-          {#each item.productCards as card (card.id)}
+          {#each item.productCards as card, idx (`${card.id}-${idx}`)}
             <ProductCard
               product={toProductCardData(card)}
               onlog={() => quickLogProduct(card)}

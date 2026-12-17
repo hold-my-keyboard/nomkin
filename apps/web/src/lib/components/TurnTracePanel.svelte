@@ -47,8 +47,13 @@
   const toolCalls = $derived(entries.filter((e) => e.kind === 'tool'))
   const decisionCalls = $derived(entries.filter((e) => e.kind === 'decision'))
 
+  const safeContextTokens = $derived(Number.isFinite(Number(contextTokens)) ? Number(contextTokens) : 0)
+  const safeContextWindow = $derived(
+    Number.isFinite(Number(contextWindow)) && Number(contextWindow) > 0 ? Number(contextWindow) : 256000,
+  )
+
   const ctxPct = $derived(
-    contextWindow > 0 ? Math.min(100, Math.round((contextTokens / contextWindow) * 1000) / 10) : 0,
+    safeContextWindow > 0 ? Math.min(100, Math.round((safeContextTokens / safeContextWindow) * 1000) / 10) : 0,
   )
 
   const ctxBarTone = $derived(
@@ -66,7 +71,7 @@
   }
 </script>
 
-{#if reasoning || entries.length > 0 || contextTokens > 0 || provider}
+{#if reasoning || entries.length > 0 || safeContextTokens > 0 || provider}
   <div class="rounded-xl border border-border bg-surface-raised/70 text-xs">
     <button
       type="button"
@@ -102,10 +107,10 @@
         {/if}
       </div>
 
-      {#if contextTokens > 0}
+      {#if safeContextTokens > 0}
         <div class="flex items-center gap-2 shrink-0">
           <span class="text-[11px] text-muted tabular-nums">
-            {contextTokens.toLocaleString()} / {contextWindow.toLocaleString()} ctx ({ctxPct}%)
+            {safeContextTokens.toLocaleString()} / {safeContextWindow.toLocaleString()} ctx ({ctxPct}%)
           </span>
           <div class="h-1.5 w-20 overflow-hidden rounded-full bg-border">
             <div class={`h-full rounded-full transition-all ${ctxBarTone}`} style={`width:${ctxPct}%`}></div>
@@ -117,12 +122,12 @@
     {#if expanded}
       <div class="border-t border-border p-3 space-y-3">
         <!-- Context Window Full Bar -->
-        {#if contextTokens > 0}
+        {#if safeContextTokens > 0}
           <div class="rounded-lg border border-border bg-surface p-2.5">
             <div class="flex items-center justify-between text-[11px] mb-1">
               <span class="font-medium text-fg">Live Context Window Usage</span>
               <span class="text-muted tabular-nums">
-                {contextTokens.toLocaleString()} / {contextWindow.toLocaleString()} tokens ({ctxPct}%)
+                {safeContextTokens.toLocaleString()} / {safeContextWindow.toLocaleString()} tokens ({ctxPct}%)
               </span>
             </div>
             <div class="h-2 w-full overflow-hidden rounded-full bg-border">
@@ -157,12 +162,13 @@
         <!-- Trace Entries -->
         {#if entries.length > 0}
           <div class="space-y-1.5">
-            {#each entries as entry (entry.id)}
+            {#each entries as entry, idx (`${entry.id || entry.kind}-${idx}`)}
+              {@const toolToggleKey = `${entry.id || entry.kind}-${idx}`}
               {#if entry.kind === 'tool'}
                 <div class="rounded-lg border border-border bg-surface">
                   <button
                     type="button"
-                    onclick={() => toggleTool(entry.id)}
+                    onclick={() => toggleTool(toolToggleKey)}
                     class="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left hover:bg-hover/60 rounded-lg cursor-pointer"
                   >
                     <div class="flex items-center gap-1.5 min-w-0">
@@ -177,14 +183,14 @@
                     <div class="flex items-center gap-1.5 text-[11px] text-muted shrink-0 tabular-nums">
                       <Clock class="h-3 w-3" />
                       <span>{durationLabel(entry.at, entry.finishedAt)}</span>
-                      {#if expandedToolIds[entry.id]}
+                      {#if expandedToolIds[toolToggleKey]}
                         <ChevronDown class="h-3 w-3" />
                       {:else}
                         <ChevronRight class="h-3 w-3" />
                       {/if}
                     </div>
                   </button>
-                  {#if expandedToolIds[entry.id]}
+                  {#if expandedToolIds[toolToggleKey]}
                     <div class="border-t border-border p-2.5 space-y-2">
                       <div>
                         <p class="text-[10px] font-semibold uppercase tracking-wide text-muted mb-1">Input</p>
@@ -221,7 +227,7 @@
                       <span class="text-[10px]">({entry.effort})</span>
                     {/if}
                   </span>
-                  <span class="truncate max-w-64 text-[11px] text-muted">{entry.text.slice(0, 80)}</span>
+                  <span class="truncate max-w-64 text-[11px] text-muted">{(entry.text ?? '').slice(0, 80)}</span>
                 </div>
               {/if}
             {/each}

@@ -841,7 +841,7 @@
             In your product catalog — click to swap
           </p>
           <div class="max-h-48 overflow-y-auto divide-y divide-border/40 rounded-lg bg-surface-raised/65">
-            {#each catalogMatches as match (match.product.id)}
+            {#each catalogMatches as match, idx (`${match.product.id}-${idx}`)}
               {@const p = match.product}
               <button
                 type="button"

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte'
   import { Button, Sheet } from '@meal-plan/ui'
   import {
     ArrowUpRight,
@@ -97,7 +98,12 @@
     if (!silent) loading = true
     try {
       const res = await api.listFamilyMessages()
-      messages = res.messages
+      const seen = new Set<string>()
+      messages = (res.messages ?? []).filter((m) => {
+        if (!m?.id || seen.has(m.id)) return false
+        seen.add(m.id)
+        return true
+      })
       myMemberId = res.myMemberId
       hasLoadedOnce = true
     } catch {
@@ -116,7 +122,7 @@
       return
     }
 
-    void refreshMessages(!hasLoadedOnce)
+    void refreshMessages(untrack(() => !hasLoadedOnce))
 
     const pollTimer = setInterval(() => {
       void refreshMessages(true)
@@ -160,7 +166,7 @@
   $effect(() => {
     if (!open) return
     now = Date.now()
-    void refreshMessages(!hasLoadedOnce)
+    void refreshMessages(untrack(() => !hasLoadedOnce))
     const clock = setInterval(() => {
       now = Date.now()
     }, 30_000)
@@ -446,7 +452,7 @@
         </div>
       {:else}
         <ul class="divide-y divide-border/50">
-          {#each displayedMessages as msg (msg.id)}
+          {#each displayedMessages as msg, idx (`${msg.id}-${idx}`)}
             {@const catMeta = CATEGORY_META[msg.category] ?? CATEGORY_META.note}
             {@const isBusy = Boolean(busyIds[msg.id])}
             <li

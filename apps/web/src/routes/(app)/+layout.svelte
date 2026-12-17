@@ -12,6 +12,7 @@
     type ThemePreset,
   } from '@meal-plan/ui'
   import {
+    AlertTriangle,
     AudioWaveform,
     ChefHat,
     ChevronDown,
@@ -20,6 +21,7 @@
     LogOut,
     Menu,
     PackageSearch,
+    RefreshCw,
     Settings,
     ShieldCheck,
     ShoppingBasket,
@@ -451,9 +453,23 @@
 
       <div class="flex items-center gap-2 shrink-0">
         {#if appState.user}
-          <FamilyInboxDrawer />
+          <svelte:boundary
+            onerror={(err) => {
+              console.error('[nomkin:boundary:family-inbox]', err)
+            }}
+          >
+            <FamilyInboxDrawer />
+            {#snippet failed()}{/snippet}
+          </svelte:boundary>
           <!-- Unified AI Job Queue pill + slide-over drawer (live SSE) -->
-          <JobQueueDrawer />
+          <svelte:boundary
+            onerror={(err) => {
+              console.error('[nomkin:boundary:job-queue]', err)
+            }}
+          >
+            <JobQueueDrawer />
+            {#snippet failed()}{/snippet}
+          </svelte:boundary>
         {/if}
         {#if !appState.loadingSession && !appState.user}
           <a
@@ -487,7 +503,46 @@
         ? 'flex-1 min-h-0 min-w-0 flex flex-col w-full'
         : 'flex-1 min-w-0 p-4 lg:p-6 max-w-[1440px] w-full mx-auto'}
     >
-      {@render children?.()}
+      <svelte:boundary
+        onerror={(err) => {
+          console.error('[nomkin:boundary:page]', currentPath, err)
+        }}
+      >
+        {@render children?.()}
+        {#snippet failed(error, reset)}
+          <div class="mx-auto my-auto flex w-full max-w-md flex-col justify-center p-4">
+            <div class="rounded-2xl border border-border bg-surface p-5 shadow-md space-y-4">
+              <div class="flex items-start gap-3">
+                <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-danger/15 text-danger">
+                  <AlertTriangle class="h-4 w-4" />
+                </span>
+                <div class="min-w-0 flex-1 space-y-1">
+                  <h2 class="text-sm font-bold text-fg">This view hit an unexpected error</h2>
+                  <p class="text-xs leading-relaxed text-muted">
+                    {error instanceof Error ? error.message : 'Something went wrong while rendering this view.'}
+                  </p>
+                </div>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <Button type="button" size="sm" variant="primary" onclick={reset}>
+                  <RefreshCw class="h-3.5 w-3.5" />
+                  <span>Try Again</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onclick={() => {
+                    if (typeof window !== 'undefined') window.location.reload()
+                  }}
+                >
+                  Reload Page
+                </Button>
+              </div>
+            </div>
+          </div>
+        {/snippet}
+      </svelte:boundary>
     </main>
   </div>
 </div>

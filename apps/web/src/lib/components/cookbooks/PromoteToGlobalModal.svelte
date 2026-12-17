@@ -893,7 +893,7 @@
             </span>
           </div>
           <ul class="list-disc pl-5 space-y-0.5 text-[11px] text-muted">
-            {#each warnings as warn (warn.canonicalKey + warn.reason)}
+            {#each warnings as warn, idx (`${warn.canonicalKey}-${warn.reason}-${idx}`)}
               <li>{warn.message}</li>
             {/each}
           </ul>
@@ -1282,7 +1282,7 @@
           </p>
           <div class="space-y-1.5 max-h-44 overflow-y-auto pr-1">
             {#if analysis.globalPreview.strippedPrivateItems.length > 0}
-              {#each analysis.globalPreview.strippedPrivateItems as item (item.kind + item.label)}
+              {#each analysis.globalPreview.strippedPrivateItems as item, idx (`${item.kind}-${item.label}-${idx}`)}
                 <div class="rounded-lg border border-border/70 bg-surface px-2.5 py-1.5 text-[11px]">
                   <p class="font-semibold text-fg">{item.label}</p>
                   <p class="text-muted text-[10px] mt-0.5">{item.detail}</p>

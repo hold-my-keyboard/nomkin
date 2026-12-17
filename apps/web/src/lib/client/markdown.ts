@@ -268,18 +268,24 @@ const safeMarked = new Marked({
  * on BOTH SSR and CSR.
  */
 export function renderMarkdown(md: string): string {
-  if (!md) return ''
-  const rendered = safeMarked.parse(md, { async: false }) as string
-  const sanitized = sanitizeMarkdownHtml(rendered)
+  if (md == null) return ''
+  const text = typeof md === 'string' ? md : String(md)
+  if (!text) return ''
+  try {
+    const rendered = safeMarked.parse(text, { async: false }) as string
+    const sanitized = sanitizeMarkdownHtml(rendered)
 
-  if (typeof window !== 'undefined' && typeof DOMPurify?.sanitize === 'function') {
-    return DOMPurify.sanitize(sanitized, {
-      ALLOWED_TAGS: [...ALLOWED_TAGS],
-      ALLOWED_ATTR: ['href', 'title', 'target', 'rel', 'align', 'class'],
-      ALLOWED_URI_REGEXP: /^(?:https?:|mailto:)/i,
-      ALLOW_DATA_ATTR: false,
-    })
+    if (typeof window !== 'undefined' && typeof DOMPurify?.sanitize === 'function') {
+      return DOMPurify.sanitize(sanitized, {
+        ALLOWED_TAGS: [...ALLOWED_TAGS],
+        ALLOWED_ATTR: ['href', 'title', 'target', 'rel', 'align', 'class'],
+        ALLOWED_URI_REGEXP: /^(?:https?:|mailto:)/i,
+        ALLOW_DATA_ATTR: false,
+      })
+    }
+
+    return sanitized
+  } catch {
+    return `<p>${escapeHtml(text).replace(/\n/g, '<br>')}</p>`
   }
-
-  return sanitized
 }

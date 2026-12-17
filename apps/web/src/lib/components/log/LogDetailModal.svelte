@@ -601,7 +601,7 @@
                   </div>
                 {:else if standaloneMatches.length > 0}
                   <div class="max-h-48 overflow-y-auto divide-y divide-border/40 rounded-lg bg-surface-raised/65">
-                    {#each standaloneMatches as match (match.product.id)}
+                    {#each standaloneMatches as match, idx (`${match.product.id}-${idx}`)}
                       {@const p = match.product}
                       <button
                         type="button"

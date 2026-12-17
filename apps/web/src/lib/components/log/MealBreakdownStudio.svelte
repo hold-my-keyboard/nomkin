@@ -581,7 +581,7 @@
           </div>
         {:else if addSearchResults.length > 0}
           <div class="max-h-48 overflow-y-auto divide-y divide-border/40 rounded-lg bg-surface-raised/65">
-            {#each addSearchResults as match (match.product.id)}
+            {#each addSearchResults as match, idx (`${match.product.id}-${idx}`)}
               {@const p = match.product}
               <button
                 type="button"

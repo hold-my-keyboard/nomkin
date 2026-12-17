@@ -1,5 +1,10 @@
 declare global {
   namespace App {
+    interface Error {
+      message: string
+      errorId?: string
+      detail?: string
+    }
     interface Locals {
       user: {
         id: string

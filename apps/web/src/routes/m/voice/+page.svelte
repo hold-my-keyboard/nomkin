@@ -1693,7 +1693,7 @@
             <!-- Visual Meal Logged Confirmation Cards -->
             {#if entry.loggedItems && entry.loggedItems.length > 0}
               <div class="w-full min-w-0 space-y-2">
-                {#each entry.loggedItems as logged, idx (logged.id ?? idx)}
+                {#each entry.loggedItems as logged, idx (`${logged.id ?? logged.title}-${idx}`)}
                   <div class="min-w-0 rounded-xl border border-success/40 bg-success/10 p-3 flex items-center justify-between gap-2">
                     <div class="min-w-0">
                       <div class="flex flex-wrap items-center gap-1.5 text-xs font-bold text-success">
@@ -1721,7 +1721,7 @@
             <!-- Visual Product Cards returned by AI tool calls -->
             {#if entry.productCards && entry.productCards.length > 0}
               <div class="w-full min-w-0 space-y-2">
-                {#each entry.productCards as card (card.id)}
+                {#each entry.productCards as card, idx (`${card.id}-${idx}`)}
                   <ProductCard
                     product={card}
                     onlog={(p) => handleCardLog(p)}

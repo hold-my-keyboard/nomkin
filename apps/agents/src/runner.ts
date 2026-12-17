@@ -1105,6 +1105,17 @@ export function createAgentRunner(params: {
     ]
 
     const trace: AgentTraceEntry[] = []
+    const usedTraceIds = new Set<string>()
+    const nextUniqueTraceId = (candidate: string | undefined, fallbackPrefix: string): string => {
+      const base = (candidate ?? '').trim()
+      if (base && !usedTraceIds.has(base)) {
+        usedTraceIds.add(base)
+        return base
+      }
+      const unique = `${base || fallbackPrefix}-${randomUUID().slice(0, 8)}`
+      usedTraceIds.add(unique)
+      return unique
+    }
     const collectedProductCards: ProductCardSummary[] = []
     const collectedLoggedItems: LoggedItemSummary[] = []
     const collectedFamilyMessages: Array<Record<string, unknown>> = []
@@ -1306,7 +1317,7 @@ export function createAgentRunner(params: {
           return {
             traceEntry: {
               kind: 'tool',
-              id: call.id,
+              id: nextUniqueTraceId(call.id, call.name || 'tool'),
               at: toolStart,
               agent: req.agentId,
               name: call.name,
@@ -1392,7 +1403,7 @@ export function createAgentRunner(params: {
         return {
           traceEntry: {
             kind: 'tool',
-            id: call.id,
+            id: nextUniqueTraceId(call.id, call.name || 'tool'),
             at: toolStart,
             agent: req.agentId,
             name: call.name,
@@ -1537,12 +1548,54 @@ export function createAgentRunner(params: {
       }
     }
 
+    const dedupeKeepLatest = <T>(items: readonly T[], keyOf: (item: T) => string | null | undefined): T[] => {
+      const order: Array<{ key: string | null; item: T }> = []
+      const indexByKey = new Map<string, number>()
+      for (const item of items) {
+        const key = keyOf(item)
+        if (!key) {
+          order.push({ key: null, item })
+          continue
+        }
+        const existingIdx = indexByKey.get(key)
+        if (existingIdx !== undefined) {
+          order[existingIdx] = { key, item }
+        } else {
+          indexByKey.set(key, order.length)
+          order.push({ key, item })
+        }
+      }
+      return order.map((entry) => entry.item)
+    }
+
+    const dedupedProductCards = dedupeKeepLatest(collectedProductCards, (c) => c?.id)
+    const dedupedLoggedItems = dedupeKeepLatest(collectedLoggedItems, (l) => l?.id)
+    const dedupedFamilyMessages = dedupeKeepLatest(collectedFamilyMessages, (m) => {
+      const id = typeof m?.id === 'string' ? m.id : ''
+      if (id) return id
+      const to = typeof m?.toMemberName === 'string' ? m.toMemberName : 'all'
+      const body = typeof m?.body === 'string' ? m.body : ''
+      return body ? `${to}:${body}` : null
+    })
+    const dedupedHuntedRecipes = dedupeKeepLatest(collectedHuntedRecipes, (r) => {
+      if (!r || typeof r !== 'object') return null
+      const obj = r as { id?: unknown; url?: unknown }
+      if (typeof obj.id === 'string' && obj.id) return obj.id
+      if (typeof obj.url === 'string' && obj.url) return obj.url
+      return null
+    })
+    const dedupedRecipeMatches = dedupeKeepLatest(collectedRecipeMatches, (r) => {
+      if (!r || typeof r !== 'object') return null
+      const obj = r as { recipeId?: unknown }
+      return typeof obj.recipeId === 'string' && obj.recipeId ? obj.recipeId : null
+    })
+
     const combinedReasoning = reasoningParts.join('\n\n')
 
     if (lastError) {
       const partialActionNote =
-        collectedLoggedItems.length > 0 || collectedFamilyMessages.length > 0 || lastSuccessfulTool
-          ? buildDeterministicToolFallback(lastSuccessfulTool, collectedLoggedItems, collectedFamilyMessages)
+        dedupedLoggedItems.length > 0 || dedupedFamilyMessages.length > 0 || lastSuccessfulTool
+          ? buildDeterministicToolFallback(lastSuccessfulTool, dedupedLoggedItems, dedupedFamilyMessages)
           : ''
       const persistedErrReply = finalResponseText.trim()
         ? `${finalResponseText.trim()}\n\n*(Interrupted: ${lastError})*`
@@ -1577,11 +1630,11 @@ export function createAgentRunner(params: {
         effort: clampedEffort,
         speed,
         trace,
-        productCards: collectedProductCards,
-        loggedItems: collectedLoggedItems,
-        ...(collectedFamilyMessages.length > 0 ? { familyMessages: collectedFamilyMessages } : {}),
-        ...(collectedHuntedRecipes.length > 0 ? { huntedRecipes: collectedHuntedRecipes } : {}),
-        ...(collectedRecipeMatches.length > 0 ? { recipeMatches: collectedRecipeMatches } : {}),
+        productCards: dedupedProductCards,
+        loggedItems: dedupedLoggedItems,
+        ...(dedupedFamilyMessages.length > 0 ? { familyMessages: dedupedFamilyMessages } : {}),
+        ...(dedupedHuntedRecipes.length > 0 ? { huntedRecipes: dedupedHuntedRecipes } : {}),
+        ...(dedupedRecipeMatches.length > 0 ? { recipeMatches: dedupedRecipeMatches } : {}),
         discoveredStores: collectedStores,
         rejectedStores,
         contextTokens: latestContextTokens,
@@ -1617,11 +1670,11 @@ export function createAgentRunner(params: {
       effort: clampedEffort,
       speed,
       trace,
-      productCards: collectedProductCards,
-      loggedItems: collectedLoggedItems,
-      ...(collectedFamilyMessages.length > 0 ? { familyMessages: collectedFamilyMessages } : {}),
-      ...(collectedHuntedRecipes.length > 0 ? { huntedRecipes: collectedHuntedRecipes } : {}),
-      ...(collectedRecipeMatches.length > 0 ? { recipeMatches: collectedRecipeMatches } : {}),
+      productCards: dedupedProductCards,
+      loggedItems: dedupedLoggedItems,
+      ...(dedupedFamilyMessages.length > 0 ? { familyMessages: dedupedFamilyMessages } : {}),
+      ...(dedupedHuntedRecipes.length > 0 ? { huntedRecipes: dedupedHuntedRecipes } : {}),
+      ...(dedupedRecipeMatches.length > 0 ? { recipeMatches: dedupedRecipeMatches } : {}),
       discoveredStores: collectedStores,
       rejectedStores,
       contextTokens: latestContextTokens,

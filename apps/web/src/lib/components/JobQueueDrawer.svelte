@@ -84,8 +84,17 @@
   }
 
   function applySnapshot(list: AiJobDTO[]) {
-    for (const j of list) notifyTransition(j)
-    jobs = list
+    const byId = new Map<string, AiJobDTO>()
+    for (const j of list) {
+      if (!j?.id) continue
+      const existing = byId.get(j.id)
+      if (!existing || j.updatedAt >= existing.updatedAt) {
+        byId.set(j.id, j)
+      }
+    }
+    const deduped = [...byId.values()]
+    for (const j of deduped) notifyTransition(j)
+    jobs = deduped
   }
 
   function applyJob(job: AiJobDTO) {
@@ -293,7 +302,7 @@
             <span>Nothing running right now. Quick logs, product research and store scans show up here live.</span>
           </div>
         {:else}
-          {#each activeJobs as job (job.id)}
+          {#each activeJobs as job, idx (`${job.id}-${idx}`)}
             {@const isOpen = expanded[job.id] ?? false}
             <article class="rounded-xl border border-primary/25 bg-surface-raised p-3 space-y-2.5 shadow-2xs">
               <div class="flex items-start justify-between gap-2">
@@ -360,7 +369,7 @@
         {#if recentJobs.length === 0}
           <p class="px-1 text-xs text-muted">No finished jobs yet.</p>
         {:else}
-          {#each recentJobs as job (job.id)}
+          {#each recentJobs as job, idx (`${job.id}-${idx}`)}
             {@const isOpen = expanded[job.id] ?? false}
             {@const targetHref = resolvedJobHref(job)}
             <article class="group rounded-xl border border-border bg-surface p-3 space-y-1.5">

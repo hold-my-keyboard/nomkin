@@ -301,7 +301,7 @@
           NOVA {product.novaGroup}
         </span>
       {/if}
-      {#each shownFlags as flag (flag)}
+      {#each shownFlags as flag, idx (`${flag}-${idx}`)}
         <span class={`inline-flex min-w-0 shrink items-center truncate rounded-full border px-2 py-0.5 text-[10px] font-medium ${flagTone(flag)}`}>
           {FLAG_LABELS[flag] ?? flag.replace(/_/g, ' ')}
         </span>

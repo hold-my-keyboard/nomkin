@@ -289,6 +289,7 @@
   let loadingThread = $state(false)
   let threadLoadError = $state<string | null>(null)
   let threadLoadSeq = 0
+  let localMsgSeq = 0
   let loadingList = $state(true)
   let sidebarOpen = $state(true)
   let mobileHistoryOpen = $state(false)
@@ -462,116 +463,157 @@
     return { id, toMemberId, toMemberName, category, body, linkedHref }
   }
 
-  /** Recover inline Product Cards, logged meals, family messages, hunted recipes & store matches from persisted tool traces. */
+  /** Recover & deduplicate inline Product Cards, logged meals, family messages, hunted recipes & store matches. */
   function hydrateFromTrace(msg: RichChatMessage): RichChatMessage {
-    if (msg.role !== 'assistant' || !Array.isArray(msg.traceJson)) return msg
+    if (msg.role !== 'assistant') return msg
 
-    const cards: ProductDTO[] = [...(msg.productCards ?? [])]
-    const logged: LoggedItem[] = [...(msg.loggedItems ?? [])]
-    const famMsgs: SentFamilyMessageView[] = [...(msg.familyMessages ?? [])]
-    const hunted: HuntedRecipeCardView[] = [...(msg.huntedRecipes ?? [])]
-    const matches: RecipeStoreMatchView[] = [...(msg.recipeMatches ?? [])]
-
-    const seenLoggedIds = new Set(logged.map((l) => l.id).filter(Boolean))
-    const seenCardIds = new Set(cards.map((c) => c.id))
-    const seenFamKeys = new Set(famMsgs.map((f) => f.id || `${f.toMemberName ?? 'all'}:${f.body ?? ''}`))
-    const seenHuntedUrls = new Set(hunted.map((h) => h.url))
-    const seenMatchIds = new Set(matches.map((m) => m.recipeId))
-
-    const pushLogged = (item: LoggedItem | undefined, itemCount?: number) => {
-      if (!item?.title) return
-      if (item.id && seenLoggedIds.has(item.id)) return
-      if (item.id) seenLoggedIds.add(item.id)
-      logged.push(itemCount && itemCount > 1 ? { ...item, itemCount } : item)
-    }
-
-    for (const entry of msg.traceJson as AgentTraceEntry[]) {
-      if (entry.kind !== 'tool' || entry.error) continue
-      const out = (entry as { output?: string }).output
-      if (!out) continue
-      try {
-        const parsed = JSON.parse(out) as Record<string, unknown> & {
-          product?: ProductDTO
-          loggedItem?: LoggedItem
-          updatedLog?: LoggedItem
-          log?: LoggedItem
-          primaryLog?: LoggedItem
-          siblingLogs?: LoggedItem[]
-          items?: unknown[]
-          cards?: HuntedRecipeCardView[]
-          recipeId?: string
-          recipeTitle?: string
-          step1MatchedCount?: number
-          unmatchedCount?: number
-          handedOffToBackground?: boolean
-          remainingResearchCount?: number
-          estimatedLocalCostPerServingCents?: number | null
-          costCoverage?: RecipeStoreMatchView['costCoverage']
-          outOfPocketToShopCents?: number | null
-        }
-        if (entry.name === 'save_product_card' && parsed.product?.id && !seenCardIds.has(parsed.product.id)) {
-          seenCardIds.add(parsed.product.id)
-          cards.push(parsed.product)
-        }
-        if (entry.name === 'log_food' || entry.name === 'log_meal_capture' || entry.name === 'update_food_log') {
-          if (parsed.primaryLog?.title) {
-            pushLogged(parsed.primaryLog, Array.isArray(parsed.items) ? parsed.items.length : undefined)
-            for (const sib of parsed.siblingLogs ?? []) {
-              pushLogged(sib)
-            }
-          } else if (parsed.loggedItem?.title) {
-            pushLogged(parsed.loggedItem)
-          } else if (parsed.updatedLog?.title) {
-            pushLogged(parsed.updatedLog)
-          } else if (parsed.log?.title) {
-            pushLogged(parsed.log)
-          }
-        }
-        if (entry.name === 'send_family_message') {
-          const fm = parseFamilyMessageFromPayload(parsed, entry.input)
-          if (fm) {
-            const key = fm.id || `${fm.toMemberName ?? 'all'}:${fm.body ?? ''}`
-            if (!seenFamKeys.has(key)) {
-              seenFamKeys.add(key)
-              famMsgs.push(fm)
-            }
-          }
-        }
-        if (entry.name === 'hunt_recipes' && Array.isArray(parsed.cards)) {
-          for (const card of parsed.cards) {
-            if (card?.url && card?.title && !seenHuntedUrls.has(card.url)) {
-              seenHuntedUrls.add(card.url)
-              hunted.push(card)
-            }
-          }
-        }
-        if (entry.name === 'match_recipe_to_stores' && parsed.recipeId && !seenMatchIds.has(parsed.recipeId)) {
-          seenMatchIds.add(parsed.recipeId)
-          matches.push({
-            recipeId: parsed.recipeId,
-            recipeTitle: parsed.recipeTitle,
-            step1MatchedCount: parsed.step1MatchedCount,
-            unmatchedCount: parsed.unmatchedCount,
-            handedOffToBackground: parsed.handedOffToBackground,
-            remainingResearchCount: parsed.remainingResearchCount,
-            estimatedLocalCostPerServingCents: parsed.estimatedLocalCostPerServingCents,
-            costCoverage: parsed.costCoverage,
-            outOfPocketToShopCents: parsed.outOfPocketToShopCents,
-          })
-        }
-      } catch {
-        // truncated or non-JSON tool output
+    const cards: ProductDTO[] = []
+    const cardIdxById = new Map<string, number>()
+    const upsertCard = (card: ProductDTO | undefined) => {
+      if (!card?.id) return
+      const existing = cardIdxById.get(card.id)
+      if (existing !== undefined) cards[existing] = card
+      else {
+        cardIdxById.set(card.id, cards.length)
+        cards.push(card)
       }
     }
 
-    if (!cards.length && !logged.length && !famMsgs.length && !hunted.length && !matches.length) return msg
+    const logged: LoggedItem[] = []
+    const loggedIdxById = new Map<string, number>()
+    const upsertLogged = (item: LoggedItem | undefined, itemCount?: number) => {
+      if (!item?.title) return
+      const normalized = itemCount && itemCount > 1 ? { ...item, itemCount } : item
+      if (normalized.id) {
+        const existing = loggedIdxById.get(normalized.id)
+        if (existing !== undefined) {
+          logged[existing] = { ...logged[existing], ...normalized }
+          return
+        }
+        loggedIdxById.set(normalized.id, logged.length)
+      }
+      logged.push(normalized)
+    }
+
+    const famMsgs: SentFamilyMessageView[] = []
+    const seenFamKeys = new Set<string>()
+    const pushFam = (fm: SentFamilyMessageView | undefined) => {
+      if (!fm) return
+      const key = fm.id || `${fm.toMemberName ?? 'all'}:${fm.body ?? ''}`
+      if (seenFamKeys.has(key)) return
+      seenFamKeys.add(key)
+      famMsgs.push(fm)
+    }
+
+    const hunted: HuntedRecipeCardView[] = []
+    const seenHuntedKeys = new Set<string>()
+    const pushHunted = (card: HuntedRecipeCardView | undefined) => {
+      if (!card?.url || !card?.title) return
+      const key = card.id || card.url
+      if (seenHuntedKeys.has(key) || seenHuntedKeys.has(card.url)) return
+      seenHuntedKeys.add(key)
+      seenHuntedKeys.add(card.url)
+      hunted.push(card)
+    }
+
+    const matches: RecipeStoreMatchView[] = []
+    const matchIdxById = new Map<string, number>()
+    const upsertMatch = (match: RecipeStoreMatchView | undefined) => {
+      if (!match?.recipeId) return
+      const existing = matchIdxById.get(match.recipeId)
+      if (existing !== undefined) matches[existing] = match
+      else {
+        matchIdxById.set(match.recipeId, matches.length)
+        matches.push(match)
+      }
+    }
+
+    for (const c of msg.productCards ?? []) upsertCard(c)
+    for (const l of msg.loggedItems ?? []) upsertLogged(l)
+    for (const f of msg.familyMessages ?? []) pushFam(f)
+    for (const h of msg.huntedRecipes ?? []) pushHunted(h)
+    for (const m of msg.recipeMatches ?? []) upsertMatch(m)
+
+    if (Array.isArray(msg.traceJson)) {
+      for (const entry of msg.traceJson as AgentTraceEntry[]) {
+        if (entry.kind !== 'tool' || entry.error) continue
+        const out = (entry as { output?: string }).output
+        if (!out) continue
+        try {
+          const parsed = JSON.parse(out) as Record<string, unknown> & {
+            product?: ProductDTO
+            loggedItem?: LoggedItem
+            updatedLog?: LoggedItem
+            log?: LoggedItem
+            primaryLog?: LoggedItem
+            siblingLogs?: LoggedItem[]
+            items?: unknown[]
+            cards?: HuntedRecipeCardView[]
+            recipeId?: string
+            recipeTitle?: string
+            step1MatchedCount?: number
+            unmatchedCount?: number
+            handedOffToBackground?: boolean
+            remainingResearchCount?: number
+            estimatedLocalCostPerServingCents?: number | null
+            costCoverage?: RecipeStoreMatchView['costCoverage']
+            outOfPocketToShopCents?: number | null
+          }
+          if (entry.name === 'save_product_card' && parsed.product?.id) {
+            upsertCard(parsed.product)
+          }
+          if (
+            entry.name === 'log_food' ||
+            entry.name === 'log_meal_capture' ||
+            entry.name === 'update_food_log' ||
+            entry.name === 'solidify_meal_log'
+          ) {
+            if (parsed.primaryLog?.title) {
+              upsertLogged(parsed.primaryLog, Array.isArray(parsed.items) ? parsed.items.length : undefined)
+              for (const sib of parsed.siblingLogs ?? []) {
+                upsertLogged(sib)
+              }
+            } else if (parsed.loggedItem?.title) {
+              upsertLogged(parsed.loggedItem)
+            } else if (parsed.updatedLog?.title) {
+              upsertLogged(parsed.updatedLog)
+            } else if (parsed.log?.title) {
+              upsertLogged(parsed.log)
+            }
+          }
+          if (entry.name === 'send_family_message') {
+            const fm = parseFamilyMessageFromPayload(parsed, entry.input)
+            if (fm) pushFam(fm)
+          }
+          if (entry.name === 'hunt_recipes' && Array.isArray(parsed.cards)) {
+            for (const card of parsed.cards) pushHunted(card)
+          }
+          if (entry.name === 'match_recipe_to_stores' && parsed.recipeId) {
+            upsertMatch({
+              recipeId: parsed.recipeId,
+              recipeTitle: parsed.recipeTitle,
+              step1MatchedCount: parsed.step1MatchedCount,
+              unmatchedCount: parsed.unmatchedCount,
+              handedOffToBackground: parsed.handedOffToBackground,
+              remainingResearchCount: parsed.remainingResearchCount,
+              estimatedLocalCostPerServingCents: parsed.estimatedLocalCostPerServingCents,
+              costCoverage: parsed.costCoverage,
+              outOfPocketToShopCents: parsed.outOfPocketToShopCents,
+            })
+          }
+        } catch {
+          // truncated or non-JSON tool output
+        }
+      }
+    }
+
     return {
       ...msg,
-      productCards: cards.length ? cards : msg.productCards,
-      loggedItems: logged.length ? logged : msg.loggedItems,
-      familyMessages: famMsgs.length ? famMsgs : msg.familyMessages,
-      huntedRecipes: hunted.length ? hunted : msg.huntedRecipes,
-      recipeMatches: matches.length ? matches : msg.recipeMatches,
+      productCards: cards.length ? cards : undefined,
+      loggedItems: logged.length ? logged : undefined,
+      familyMessages: famMsgs.length ? famMsgs : undefined,
+      huntedRecipes: hunted.length ? hunted : undefined,
+      recipeMatches: matches.length ? matches : undefined,
     }
   }
 
@@ -1024,7 +1066,7 @@
     messages = [
       ...messages,
       {
-        id: `local-user-${Date.now()}`,
+        id: `local-user-${Date.now()}-${++localMsgSeq}`,
         conversationId: activeConversationId ?? 'pending',
         role: 'user',
         content: trimmed,
@@ -1217,7 +1259,7 @@
         : undefined
 
       const nextAssistantMsg = hydrateFromTrace({
-        id: `local-asst-${Date.now()}`,
+        id: `local-asst-${Date.now()}-${++localMsgSeq}`,
         conversationId: activeConversationId ?? 'pending',
         role: 'assistant',
         content: turn.response || liveStreamedText || turn.error || 'No response returned.',
@@ -1266,7 +1308,7 @@
       messages = [
         ...messages,
         {
-          id: `local-err-${Date.now()}`,
+          id: `local-err-${Date.now()}-${++localMsgSeq}`,
           conversationId: activeConversationId ?? 'pending',
           role: 'assistant',
           content: `**I couldn’t answer that just now.** ${errMsg}\n\nIf this keeps happening, check your connection in **Family Settings › Family AI Providers** (\`/settings/providers\`) or pick another model from the model menu above.`,
@@ -1442,7 +1484,7 @@
       {#each groupedConversations as group (group.label)}
         <div class="space-y-0.5">
           <p class="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted">{group.label}</p>
-          {#each group.items as conv (conv.id)}
+          {#each group.items as conv, cIdx (`${conv.id}-${cIdx}`)}
             {@const a = assistantFor(conv.agentId)}
             {@const st = NOMKIN_STAFF[a.staffId]}
             <div
@@ -1812,7 +1854,7 @@
         </div>
       {:else}
         <div class="mx-auto w-full max-w-3xl space-y-6 px-4 py-6 sm:px-6">
-          {#each messages as msg (msg.id)}
+          {#each messages as msg, mIdx (`${msg.id}-${mIdx}`)}
             {#if msg.role === 'user'}
               <div class="flex justify-end">
                 <div class="max-w-[82%] space-y-2 rounded-2xl rounded-br-sm border border-primary/20 bg-sidebar-accent/85 px-4 py-2.5 text-sm text-fg">
@@ -1851,7 +1893,7 @@
                         <a href="/log" class="text-[11px] font-medium text-primary hover:underline">Open timeline →</a>
                       </div>
                       <ul class="divide-y divide-border/50">
-                        {#each msg.loggedItems as item, i (item.id ?? `${item.title}-${i}`)}
+                        {#each msg.loggedItems as item, i (`${item.id ?? item.title}-${i}`)}
                           {@const focusUrl = item.id
                             ? `/log?date=${encodeURIComponent(item.logDate ?? todayIso())}&focus=${encodeURIComponent(item.id)}`
                             : '/log'}
@@ -1885,7 +1927,7 @@
                   <!-- Inline Sent Family Message Confirmation Pills -->
                   {#if msg.familyMessages && msg.familyMessages.length > 0}
                     <div class="space-y-1.5">
-                      {#each msg.familyMessages as fm, idx (fm.id ?? idx)}
+                      {#each msg.familyMessages as fm, idx (`${fm.id ?? 'fm'}-${idx}`)}
                         <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/25 bg-sidebar-accent/45 px-3 py-2 text-xs">
                           <div class="flex min-w-0 items-center gap-2">
                             <Mail class="h-3.5 w-3.5 shrink-0 text-primary" />
@@ -1921,7 +1963,7 @@
                         <a href="/meals" class="text-[11px] font-medium text-primary hover:underline">Open Cookbooks →</a>
                       </div>
                       <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                        {#each msg.huntedRecipes as card, idx (card.id || card.url || idx)}
+                        {#each msg.huntedRecipes as card, idx (`${card.id || card.url || 'hr'}-${idx}`)}
                           {@const impState = importingRecipes[card.url]}
                           {@const savedId =
                             impState && impState !== 'importing'
@@ -2002,7 +2044,7 @@
                   <!-- Inline Recipe Store Matches -->
                   {#if msg.recipeMatches && msg.recipeMatches.length > 0}
                     <div class="space-y-2">
-                      {#each msg.recipeMatches as match (match.recipeId)}
+                      {#each msg.recipeMatches as match, idx (`${match.recipeId}-${idx}`)}
                         <div class="rounded-xl border border-primary/25 bg-sidebar-accent/35 p-3 text-xs space-y-1.5">
                           <div class="flex flex-wrap items-center justify-between gap-2">
                             <span class="flex items-center gap-1.5 font-semibold text-fg">
@@ -2039,7 +2081,7 @@
                   <!-- Inline Product Cards -->
                   {#if msg.productCards && msg.productCards.length > 0}
                     <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
-                      {#each msg.productCards as card (card.id)}
+                      {#each msg.productCards as card, idx (`${card.id}-${idx}`)}
                         {@const cardState = busyCards[card.id]}
                         <div class="space-y-1.5">
                           <ProductCard
@@ -2068,7 +2110,7 @@
                         {#if crew.length > 0}
                           <span class="inline-flex items-center gap-1.5 rounded-full bg-surface-raised/80 border border-border/60 px-2 py-0.5">
                             <span class="flex -space-x-1">
-                              {#each crew as c (c.id)}
+                              {#each crew as c, idx (`${c.id}-${idx}`)}
                                 <img src={c.sprite} alt={c.name} class="h-4 w-4 pixel-art" />
                               {/each}
                             </span>
@@ -2186,7 +2228,7 @@
           <!-- Attached Photo Thumbnails Inside Composer -->
           {#if pendingPhotos.length > 0}
             <div class="mb-2 flex flex-wrap items-center gap-2 px-0.5">
-              {#each pendingPhotos as photo (photo.id)}
+              {#each pendingPhotos as photo, idx (`${photo.id}-${idx}`)}
                 <div class="relative group">
                   <img
                     src={photo.dataUrl}

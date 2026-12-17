@@ -372,10 +372,10 @@
                   {recipeComparison.macroDelta.proteinG > 0 ? '+' : ''}{recipeComparison.macroDelta.proteinG}g protein
                 </Badge>
               {/if}
-              {#each recipeComparison.ingredientDiff.added as added (added)}
+              {#each recipeComparison.ingredientDiff.added as added, idx (`${added}-${idx}`)}
                 <Badge tone="success">+ {added}</Badge>
               {/each}
-              {#each recipeComparison.ingredientDiff.removed as removed (removed)}
+              {#each recipeComparison.ingredientDiff.removed as removed, idx (`${removed}-${idx}`)}
                 <Badge tone="danger">− {removed}</Badge>
               {/each}
             </div>

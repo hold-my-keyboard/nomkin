@@ -228,7 +228,7 @@
           <div class="relative flex min-w-0 flex-1 items-center justify-between gap-2 px-2 py-1 sm:px-2.5">
             {#if hasItems}
               <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                {#each slot.items as entry (entry.id)}
+                {#each slot.items as entry, idx (`${entry.id}-${idx}`)}
                   {@const clock = displayClockForLog(entry)}
                   {@const pending = isPending(entry)}
                   {@const review = needsAttention(entry)}

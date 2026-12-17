@@ -27,7 +27,9 @@
     class: className = '',
   }: Props = $props()
 
-  const member = $derived(typeof staff === 'string' ? NOMKIN_STAFF[staff] : staff)
+  const member = $derived(
+    (typeof staff === 'string' ? NOMKIN_STAFF[staff] : staff) ?? NOMKIN_STAFF.chef,
+  )
   const effectiveMood = $derived(mood ?? member.defaultMood)
 
   const animClass = $derived.by(() => {

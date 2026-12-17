@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte'
+  import { onDestroy, onMount, untrack } from 'svelte'
   import { page } from '$app/state'
   import {
     AlertTriangle,
@@ -124,9 +124,11 @@
     if (typeof document !== 'undefined') {
       // 1. Exact food log pill on the timeline or dashboard rollup!
       if (job.entityId) {
-        const exactEl = document.querySelector<HTMLElement>(
-          `[data-log-id="${CSS.escape(job.entityId)}"]`,
-        )
+        const escapedId =
+          typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+            ? CSS.escape(job.entityId)
+            : job.entityId.replace(/["\\]/g, '\\$&')
+        const exactEl = document.querySelector<HTMLElement>(`[data-log-id="${escapedId}"]`)
         if (exactEl) {
           const rect = exactEl.getBoundingClientRect()
           const visible = rect.width > 0 && rect.height > 0 && rect.bottom > b.minY && rect.top < b.maxY
@@ -240,58 +242,64 @@
     }
   })
 
-  // Ensure actors spawn at smart targets immediately when jobs / failures appear
+  // Ensure actors spawn at smart targets immediately when jobs / failures appear.
+  // IMPORTANT: Read `positions`, viewport, and `quipTick` inside `untrack(...)` so mutating
+  // `positions` never feeds back into this effect as a self-dependency cycle.
   $effect(() => {
     const failed = visibleFailedJobs
     const running = visibleActiveJobs
     const celeb = showCelebrate ? celebrateJob : null
     const idle = showIdlePip
 
-    for (let i = 0; i < failed.length; i++) {
-      const j = failed[i]!
-      const key = `fail:${j.id}`
-      if (!positions[key]) {
-        const start = defaultHomePoint(i)
-        positions = {
-          ...positions,
-          [key]: { x: start.x, y: start.y, facing: 'left', walking: false, pinnedByUser: false },
-        }
-        queueMicrotask(() => moveActor(key, findTargetPointForJob(j, i, 0), true))
+    untrack(() => {
+      let nextPositions: Record<string, ActorMotion> | null = null
+      const ensure = () => {
+        if (!nextPositions) nextPositions = { ...positions }
+        return nextPositions
       }
-    }
+      const pendingMoves: Array<{ key: string; job: AiJobDTO; idx: number; step: number }> = []
 
-    for (let i = 0; i < running.length; i++) {
-      const j = running[i]!
-      const key = `job:${j.id}`
-      if (!positions[key]) {
-        const start = defaultHomePoint(i)
-        positions = {
-          ...positions,
-          [key]: { x: start.x, y: start.y, facing: 'left', walking: false, pinnedByUser: false },
-        }
-        queueMicrotask(() => moveActor(key, findTargetPointForJob(j, i, quipTick), true))
-      }
-    }
-
-    if (celeb) {
-      const key = `done:${celeb.id}`
-      if (!positions[key]) {
-        const inherited = positions[`job:${celeb.id}`]
-        const pt = inherited ? { x: inherited.x, y: inherited.y } : findTargetPointForJob(celeb, 0, 0)
-        positions = {
-          ...positions,
-          [key]: { x: pt.x, y: pt.y, facing: 'left', walking: false, pinnedByUser: false },
+      for (let i = 0; i < failed.length; i++) {
+        const j = failed[i]!
+        const key = `fail:${j.id}`
+        if (!positions[key] && !nextPositions?.[key]) {
+          const start = defaultHomePoint(i)
+          ensure()[key] = { x: start.x, y: start.y, facing: 'left', walking: false, pinnedByUser: false }
+          pendingMoves.push({ key, job: j, idx: i, step: 0 })
         }
       }
-    }
 
-    if (idle && !positions['idle:pip']) {
-      const home = defaultHomePoint(0)
-      positions = {
-        ...positions,
-        'idle:pip': { x: home.x, y: home.y, facing: 'left', walking: false, pinnedByUser: false },
+      for (let i = 0; i < running.length; i++) {
+        const j = running[i]!
+        const key = `job:${j.id}`
+        if (!positions[key] && !nextPositions?.[key]) {
+          const start = defaultHomePoint(i)
+          ensure()[key] = { x: start.x, y: start.y, facing: 'left', walking: false, pinnedByUser: false }
+          pendingMoves.push({ key, job: j, idx: i, step: quipTick })
+        }
       }
-    }
+
+      if (celeb) {
+        const key = `done:${celeb.id}`
+        if (!positions[key] && !nextPositions?.[key]) {
+          const inherited = positions[`job:${celeb.id}`]
+          const pt = inherited ? { x: inherited.x, y: inherited.y } : findTargetPointForJob(celeb, 0, 0)
+          ensure()[key] = { x: pt.x, y: pt.y, facing: 'left', walking: false, pinnedByUser: false }
+        }
+      }
+
+      if (idle && !positions['idle:pip'] && !nextPositions?.['idle:pip']) {
+        const home = defaultHomePoint(0)
+        ensure()['idle:pip'] = { x: home.x, y: home.y, facing: 'left', walking: false, pinnedByUser: false }
+      }
+
+      if (nextPositions) {
+        positions = nextPositions
+      }
+      for (const m of pendingMoves) {
+        queueMicrotask(() => moveActor(m.key, findTargetPointForJob(m.job, m.idx, m.step), true))
+      }
+    })
   })
 
   // Live clock + roaming patrol loop + idle Pip strolls
@@ -464,7 +472,7 @@
   class="pointer-events-none fixed inset-0 z-[45] overflow-hidden"
 >
   <!-- 1. FAILED JOB ALERT (Unmissable, Plain-English Reason + Retry / Details / Dismiss) -->
-  {#each visibleFailedJobs as job, idx (job.id)}
+  {#each visibleFailedJobs as job, idx (`${job.id}-${idx}`)}
     {@const staff = staffForJobType(job.jobType)}
     {@const key = `fail:${job.id}`}
     {@const motion = positions[key] ?? { ...defaultHomePoint(idx), facing: 'left', walking: false, pinnedByUser: false }}
@@ -568,7 +576,7 @@
   {/each}
 
   <!-- 2. ACTIVE RUNNING / QUEUED JOBS (Roaming & Interacting with Page Elements!) -->
-  {#each visibleActiveJobs as job, idx (job.id)}
+  {#each visibleActiveJobs as job, idx (`${job.id}-${idx}`)}
     {@const staff = staffForJobType(job.jobType)}
     {@const key = `job:${job.id}`}
     {@const motion = positions[key] ?? { ...defaultHomePoint(idx), facing: 'left', walking: false, pinnedByUser: false }}
