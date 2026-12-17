@@ -28,8 +28,10 @@ import {
   checkAtomicProductCandidate,
   cleanClausePrefix,
   constraintsToUserMacroLocks,
+  estimateFoodMacros,
   extractUserStatedConstraints,
   heuristicDecomposeCapture,
+  isNaturallyZeroCalorieFood,
   multiplyServingMacros,
   normalizeCanonicalIngredientKey,
   normalizeCommonFoodTypos,
@@ -431,9 +433,15 @@ function scoreProductNameMatch(
   }
   const recall = hits / qTokens.length
 
-  // For short queries (e.g. "wheat bread", "tuna can"), require EVERY core token to match
-  // so "wheat bread" NEVER matches "Bread, fruit"!
-  const coreQueryTokens = tokenize(cleanQuery).filter((t) => !['can', 'box', 'bag', 'pack', 'slice', 'piece', 'pieces', 'tbsp', 'tsp', 'cup', 'oz'].includes(t))
+  // For short queries (e.g. "wheat bread", "tuna can"), require EVERY core token to match,
+  // ignoring cooking-prep & packaging modifiers ("cooked", "skinless", "in a packet") so USDA entries match cleanly!
+  const PREP_OR_UNIT_NOISE = new Set([
+    'can', 'box', 'bag', 'pack', 'packet', 'pouch', 'jar', 'bottle', 'slice', 'slices', 'piece', 'pieces',
+    'tbsp', 'tsp', 'cup', 'oz', 'cooked', 'raw', 'fresh', 'frozen', 'boiled', 'steamed', 'baked',
+    'grilled', 'roasted', 'shredded', 'diced', 'chopped', 'sliced', 'minced', 'skinless', 'boneless',
+    'homemade', 'regular', 'plain', 'moderate', 'small', 'medium', 'large', 'portion', 'light',
+  ])
+  const coreQueryTokens = tokenize(cleanQuery).filter((t) => !PREP_OR_UNIT_NOISE.has(t))
   if (coreQueryTokens.length >= 2 && coreQueryTokens.length <= 4) {
     const coreHits = coreQueryTokens.filter((t) => tokenMatchesWords(t, hayWords)).length
     if (coreHits < coreQueryTokens.length) return 0
@@ -1437,6 +1445,12 @@ export function createLogSolidifier(params: {
           try {
             // Query ONLY USDA whole-food/generic datasets (NEVER Branded Easter candy like "MILKY WAY EGGS"!)
             const cleanedUsdaName = cleanClausePrefix(comp.name)
+              .replace(
+                /\b(?:cooked|raw|skinless|boneless|fresh|frozen|boiled|steamed|baked|grilled|roasted|shredded|diced|chopped|sliced|minced|in\s+a\s+packet|in\s+a\s+box|packet|pouch)\b/gi,
+                ' ',
+              )
+              .replace(/\s+/g, ' ')
+              .trim() || cleanClausePrefix(comp.name)
             const usdaQuery = WHOLE_FOOD_UNAMBIGUOUS_RE.test(cleanedUsdaName) && /\beggs?\b/i.test(cleanedUsdaName)
               ? 'egg whole cooked hard-boiled'
               : cleanedUsdaName
@@ -1475,7 +1489,7 @@ export function createLogSolidifier(params: {
                   canonicalKey,
                 ),
               }))
-              .filter((x) => x.score >= 0.72)
+              .filter((x) => x.score >= 0.56)
               .sort((a, b) => b.score - a.score)
 
             const topUsda = scoredUsda[0]?.hit
@@ -1745,22 +1759,40 @@ export function createLogSolidifier(params: {
       }
     }
 
-    // No linked SKU — check if AI/USDA gave grounded nutrition for a whole/homemade/locked ingredient!
-    const reconciled = reconcileComponentMacros(comp.estimatedMacros ?? {}, mergedLocks, {
+    // No linked SKU — guarantee sensible approximate nutrition (AI estimate or deterministic USDA estimator)
+    // so components NEVER land at 0 kcal or demand brand entry from the user!
+    const zeroCalAllowed = isNaturallyZeroCalorieFood(comp.name)
+    const fallbackEst =
+      comp.estimatedMacros && comp.estimatedMacros.calories > 0
+        ? null
+        : estimateFoodMacros({
+            name: comp.name,
+            quantity: comp.quantity,
+            unit: comp.unit,
+            grams: comp.grams,
+          })
+
+    const baseEstimated = fallbackEst
+      ? {
+          calories: fallbackEst.calories,
+          proteinG: fallbackEst.proteinG,
+          carbsG: fallbackEst.carbsG,
+          fatG: fallbackEst.fatG,
+          fiberG: fallbackEst.fiberG,
+          sugarG: fallbackEst.sugarG,
+          addedSugarG: fallbackEst.addedSugarG,
+          saturatedFatG: fallbackEst.saturatedFatG,
+          sodiumMg: fallbackEst.sodiumMg,
+        }
+      : (comp.estimatedMacros ?? {})
+
+    const reconciled = reconcileComponentMacros(baseEstimated, mergedLocks, {
       quantity: comp.quantity,
       productName: comp.name,
     })
 
-    const isWholeOrHomemadeUnlinked =
-      comp.productKind === 'whole_food' ||
-      WHOLE_FOOD_UNAMBIGUOUS_RE.test(comp.name) ||
-      HOMEMADE_OR_WHOLE_PREP_RE.test(comp.name) ||
-      HOMEMADE_OR_WHOLE_PREP_RE.test(comp.rawText ?? '')
-    const hasGroundedCalories = reconciled.effectiveMacros.calories > 0
-    const acceptWithoutBrand =
-      !failedReason &&
-      hasGroundedCalories &&
-      (isWholeOrHomemadeUnlinked || Boolean(mergedLocks.calories) || comp.isAmbiguous === false)
+    const resolvedGrams = comp.grams ?? fallbackEst?.grams ?? null
+    const hasGroundedCalories = reconciled.effectiveMacros.calories > 0 || zeroCalAllowed
 
     return {
       productId: null,
@@ -1770,30 +1802,81 @@ export function createLogSolidifier(params: {
       quantity: comp.quantity,
       unit: comp.unit || 'serving',
       servings: comp.quantity,
-      grams: comp.grams ?? null,
+      grams: resolvedGrams,
       ...reconciled.effectiveMacros,
-      enrichmentStatus: acceptWithoutBrand ? 'verified' : 'needs_confirm',
-      matchConfidence: acceptWithoutBrand ? 'medium' : 'unresolved',
-      isAmbiguous: !acceptWithoutBrand,
-      ambiguityReason: acceptWithoutBrand
+      enrichmentStatus: hasGroundedCalories ? 'estimated' : 'needs_confirm',
+      matchConfidence: hasGroundedCalories ? 'medium' : 'unresolved',
+      isAmbiguous: !hasGroundedCalories,
+      ambiguityReason: hasGroundedCalories
         ? null
         : failedReason
           ? `Research incomplete (${failedReason.slice(0, 120)})`
-          : comp.ambiguityReason ?? 'Could not verify macros yet — confirm portion or pick a product',
-      clarifyingQuestion: acceptWithoutBrand
-        ? null
-        : comp.clarifyingQuestion ??
-          (isWholeOrHomemadeUnlinked
-            ? `Adjust portion/macros for ${comp.name} if needed, or tap Looks Good.`
-            : `Optional: clarify details or brand for ${comp.name}, or tap Looks Good.`),
+          : 'Estimated nutrition facts',
+      clarifyingQuestion: null,
       candidateProductIds: resolution?.candidateIds ?? [],
       officialLabelMacrosJson: reconciled.officialLabelNotice,
       userLocksJson: reconciled.userLocks,
       notes: failedReason
-        ? `Partial failure fallback: ${failedReason.slice(0, 140)}`
-        : acceptWithoutBrand
-          ? 'Whole-food / homemade nutrition estimate'
-          : null,
+        ? `Estimated fallback (${fallbackEst?.note ?? 'USDA estimate'})`
+        : fallbackEst?.note ?? 'AI nutrition estimate',
+    }
+  }
+
+  async function estimateMissingComponentsWithAi(params: {
+    items: Array<{ name: string; quantity: number; unit: string; grams: number | null }>
+    scope: SecretScope
+    providerId?: string
+    modelId?: string
+    sessionOverrides?: AgentSessionOverrides
+  }): Promise<Array<NonNullable<DecomposedComponent['estimatedMacros']>> | null> {
+    if (params.items.length === 0) return null
+    try {
+      const resolved =
+        params.providerId && params.modelId
+          ? await providers.resolveChatExecution(params.providerId, params.modelId, params.scope)
+          : null
+      if (!resolved?.ok) return null
+
+      const msg = await withTimeout(
+        providers.models.completeSimple(
+          resolved.piModel,
+          {
+            systemPrompt:
+              'You estimate realistic calories and macros for everyday foods when exact brand SKUs were not found. Return ONLY valid JSON: {"items":[{"calories":number,"proteinG":number,"carbsG":number,"fatG":number,"fiberG":number,"grams":number}]}. Never return 0 calories unless the food is water, black coffee, unsweetened tea, or zero-calorie soda.',
+            messages: [
+              {
+                role: 'user',
+                content: `Estimate nutrition for the exact quantities below (same array length ${params.items.length}):\n${JSON.stringify(params.items)}`,
+                timestamp: Date.now(),
+              },
+            ],
+          },
+          {
+            sessionId: `solidify-est-${Date.now()}`,
+            reasoning: clampEffort(resolved.supportedEfforts, 'low') === 'off' ? undefined : 'low',
+            temperature: 0.1,
+            maxTokens: 700,
+          },
+        ),
+        10_000,
+        'STAGE_B_AI_ESTIMATE',
+      )
+      if (!msg || msg.stopReason === 'error') return null
+      const txt = msg.content
+        .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+        .map((b) => b.text)
+        .join('\n')
+      const obj = extractJsonObject(txt) as { items?: Array<Record<string, unknown>> } | null
+      if (!obj || !Array.isArray(obj.items) || obj.items.length !== params.items.length) return null
+      return obj.items.map((it) => ({
+        calories: Math.max(0, Math.round(Number(it.calories) || 0)),
+        proteinG: Math.max(0, Math.round((Number(it.proteinG) || 0) * 10) / 10),
+        carbsG: Math.max(0, Math.round((Number(it.carbsG) || 0) * 10) / 10),
+        fatG: Math.max(0, Math.round((Number(it.fatG) || 0) * 10) / 10),
+        fiberG: Math.max(0, Math.round((Number(it.fiberG) || 0) * 10) / 10),
+      }))
+    } catch {
+      return null
     }
   }
 
@@ -2332,6 +2415,49 @@ export function createLogSolidifier(params: {
         }
       }
 
+      // Guarantee every unlinked component gets realistic AI / USDA nutrition estimates (never 0 kcal!)
+      const needsFallbackEstimation: Array<{ entryIdx: number; compIdx: number; comp: DecomposedComponent }> = []
+      plan.entries.forEach((entry, entryIdx) => {
+        entry.components.forEach((comp, compIdx) => {
+          const cur = resolvedByEntry[entryIdx]?.[compIdx]
+          if (cur && !cur.productId && cur.calories <= 0 && !isNaturallyZeroCalorieFood(cur.name)) {
+            needsFallbackEstimation.push({ entryIdx, compIdx, comp })
+          }
+        })
+      })
+
+      if (needsFallbackEstimation.length > 0 && canRunAgent) {
+        const batchAi = await estimateMissingComponentsWithAi({
+          items: needsFallbackEstimation.map((x) => ({
+            name: x.comp.name,
+            quantity: x.comp.quantity,
+            unit: x.comp.unit || 'serving',
+            grams: x.comp.grams ?? null,
+          })),
+          scope: effectiveScope,
+          providerId: effectiveProviderId,
+          modelId: effectiveModelId,
+          sessionOverrides: options?.sessionOverrides,
+        })
+        if (batchAi) {
+          anyAgentUsed = true
+          needsFallbackEstimation.forEach((item, i) => {
+            const est = batchAi[i]
+            if (est && est.calories > 0) {
+              const enrichedComp: DecomposedComponent = { ...item.comp, estimatedMacros: est }
+              resolvedByEntry[item.entryIdx]![item.compIdx] = buildReconciledComponent({
+                comp: enrichedComp,
+                resolution: null,
+                existingLocks:
+                  item.entryIdx === 0 && plan.entries[item.entryIdx]!.components.length === 1
+                    ? log.userLocksJson
+                    : undefined,
+              })
+            }
+          })
+        }
+      }
+
       // STAGE C: Assemble entries with exact rollups & lock fidelity
       const finalEntries: SolidifiedEntryInput[] = plan.entries.map((entry, idx) => {
         const comps = resolvedByEntry[idx]!
@@ -2348,10 +2474,14 @@ export function createLogSolidifier(params: {
           }
           const rollup = recomputeFoodLogRollup({ servings: entry.servings || 1, userLocksJson: parentLocks }, comps)
           const allVerified = comps.every((c) => c.enrichmentStatus === 'verified' && !c.isAmbiguous)
+          const anyAmbiguous = comps.some((c) => c.isAmbiguous || c.enrichmentStatus === 'needs_confirm')
+          const allResolved = !anyAmbiguous
           const verifiedCount = comps.filter((c) => c.enrichmentStatus === 'verified').length
           const note = allVerified
             ? `Matched ${comps.length} ingredients (${rollup.effectiveMacros.calories} kcal).`
-            : `Matched ${verifiedCount}/${comps.length} ingredients — review uncertain items to confirm.`
+            : allResolved
+              ? `Ready: ${comps.length} ingredients (${verifiedCount} verified, ${comps.length - verifiedCount} estimated · ${rollup.effectiveMacros.calories} kcal).`
+              : `Matched ${verifiedCount}/${comps.length} ingredients — review uncertain items to confirm.`
 
           return {
             entryKind: entry.entryKind === 'recipe' ? 'recipe' : 'meal',
@@ -2360,7 +2490,7 @@ export function createLogSolidifier(params: {
             recipeId: entry.recipeMatch?.recipeId ?? null,
             servings: entry.servings || 1,
             ...rollup.effectiveMacros,
-            enrichmentStatus: allVerified ? 'verified' : 'needs_confirm',
+            enrichmentStatus: allVerified ? 'verified' : allResolved ? 'estimated' : 'needs_confirm',
             enrichmentNotes: note.slice(0, 240),
             userLocksJson: parentLocks,
             hasAmbiguousItems: rollup.hasAmbiguousItems,
@@ -2375,17 +2505,21 @@ export function createLogSolidifier(params: {
           ...single.userLocksJson,
           ...(idx === 0 ? (log.userLocksJson ?? {}) : {}),
         }
-        const status: 'verified' | 'needs_confirm' =
+        const status: 'verified' | 'estimated' | 'needs_confirm' =
           single.enrichmentStatus === 'verified' && !single.isAmbiguous && (single.productId !== null || single.calories > 0)
             ? 'verified'
-            : 'needs_confirm'
+            : single.enrichmentStatus === 'estimated' && !single.isAmbiguous
+              ? 'estimated'
+              : 'needs_confirm'
         const note = single.officialLabelMacrosJson
           ? `${single.notes ?? single.name} — ${single.officialLabelMacrosJson.note ?? 'Kept user-locked calories.'}`
           : single.productId
             ? `Matched "${single.name}" (${single.notes ?? 'catalog'}).`
-            : stageA.agentError
-              ? `AI research note: ${stageA.agentError.slice(0, 160)}`
-              : 'Could not find an exact active catalog match yet. Edit macros or pick a product to confirm.'
+            : single.enrichmentStatus === 'estimated'
+              ? `Estimated "${single.name}" (${single.calories} kcal).`
+              : stageA.agentError
+                ? `AI research note: ${stageA.agentError.slice(0, 160)}`
+                : 'Could not find an exact active catalog match yet. Edit macros or pick a product to confirm.'
 
         return {
           entryKind: single.productId ? 'product' : 'quick_manual',

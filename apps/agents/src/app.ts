@@ -8,11 +8,17 @@ import {
   AGENT_EFFORTS,
   AGENT_ROSTER,
   AGENT_SPEEDS,
+  clampEffort,
   type AgentSessionOverrides,
 } from '@meal-plan/ai'
 import type { SecretScope } from '@meal-plan/ai/secrets'
 import { BrowserServiceClient } from '@meal-plan/crawler'
-import { DinnerwareProfileSchema, ScaleReferenceKindSchema } from '@meal-plan/domain'
+import {
+  DinnerwareProfileSchema,
+  ScaleReferenceKindSchema,
+  estimateFoodMacros,
+  isNaturallyZeroCalorieFood,
+} from '@meal-plan/domain'
 import { createRecipeCanonicalizer } from './canonicalizer'
 import { createAgentDbRuntime, isUuid, type InMemoryAgentStore } from './db'
 import { createAgentDocsManager } from './docs'
@@ -1007,6 +1013,140 @@ export function createAgentsApp(options?: CreateAgentsAppOptions) {
         ...(result.provider ? { 'X-Voice-Provider': result.provider } : {}),
       },
     })
+  })
+
+  const EstimateNutritionBodySchema = z.object({
+    query: z.string().trim().min(1).max(300),
+    quantity: z.number().positive().max(1000).optional(),
+    unit: z.string().trim().max(40).nullable().optional(),
+    grams: z.number().positive().max(50000).nullable().optional(),
+    householdId: z.string().optional(),
+    scope: z.string().optional(),
+    sessionOverrides: z.record(z.string(), z.unknown()).optional(),
+  })
+
+  app.post('/api/estimate-nutrition', async (c) => {
+    const raw = await c.req.json().catch(() => null)
+    const parsedBody = EstimateNutritionBodySchema.safeParse(raw)
+    if (!parsedBody.success) {
+      return c.json({ ok: false, error: parsedBody.error.issues[0]?.message ?? 'Invalid request' }, 400)
+    }
+
+    const { query, quantity = 1, unit = 'serving', grams = null } = parsedBody.data
+    const scopeCheck = resolveHttpScope(parsedBody.data.scope, c.req.query('scope'))
+    if (!scopeCheck.ok) {
+      return c.json({ ok: false, error: scopeCheck.error }, 400)
+    }
+
+    const deterministic = estimateFoodMacros({ name: query, quantity, unit, grams })
+    const zeroAllowed = isNaturallyZeroCalorieFood(query)
+
+    const resolvedScope: SecretScope =
+      scopeCheck.scope ??
+      (isUuid(parsedBody.data.householdId) ? parseProviderScope(`household:${parsedBody.data.householdId}`) : 'site')
+
+    const tryAiEstimate = async (): Promise<(typeof deterministic & { source: 'ai' }) | null> => {
+      const cfg = await providers.getAgentConfig('product-researcher').catch(() => null)
+      const fallbackProvider = cfg?.providerId
+      const fallbackModel = cfg?.modelId
+      if (!fallbackProvider || !fallbackModel) return null
+
+      let exec = await providers.resolveChatExecution(fallbackProvider, fallbackModel, resolvedScope)
+      if (!exec.ok && resolvedScope !== 'site') {
+        exec = await providers.resolveChatExecution(fallbackProvider, fallbackModel, 'site')
+      }
+      if (!exec.ok) {
+        const records = await providers.listProviderRecords('chat', resolvedScope).catch(() => [])
+        for (const rec of records) {
+          if (!rec.enabled) continue
+          const m = rec.configJson?.defaultModel || rec.configJson?.modelIds?.[0]
+          if (!m) continue
+          const probe = await providers.resolveChatExecution(rec.id, m, resolvedScope)
+          if (probe.ok) {
+            exec = probe
+            break
+          }
+        }
+      }
+      if (!exec.ok) return null
+
+      const prompt = [
+        `Estimate realistic nutrition facts for: "${query}"`,
+        `Quantity & unit consumed: ${quantity} ${unit || 'serving'}${grams ? ` (${Math.round(grams)}g)` : ''}.`,
+        'If no brand was specified, use an iconic everyday US grocery/homemade portion (e.g. Knorr Cheddar Broccoli pasta/rice side prepared, Sweet Baby Ray’s BBQ sauce, skinless cooked chicken breast, USDA cooked rice).',
+        'Return ONLY a compact JSON object with these exact numeric keys:',
+        '{ "name": string, "grams": number, "servingSizeText": string, "calories": number, "proteinG": number, "carbsG": number, "fatG": number, "fiberG": number, "sugarG": number, "addedSugarG": number, "saturatedFatG": number, "sodiumMg": number, "note": string }',
+      ].join('\n')
+
+      const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 12_000))
+      const aiMsg = await Promise.race([
+        providers.models
+          .completeSimple(
+            exec.piModel,
+            {
+              systemPrompt:
+                'You are a fast precision nutrition estimator. Return ONLY valid JSON with non-negative numeric nutrition facts for the exact quantity consumed.',
+              messages: [{ role: 'user', content: prompt, timestamp: Date.now() }],
+            },
+            {
+              sessionId: `estimate-${Date.now()}`,
+              reasoning: clampEffort(exec.supportedEfforts, 'low') === 'off' ? undefined : 'low',
+              temperature: 0.1,
+              maxTokens: 450,
+            },
+          )
+          .catch(() => null),
+        timeoutPromise,
+      ])
+      if (!aiMsg || aiMsg.stopReason === 'error') return null
+
+      const rawText = aiMsg.content
+        .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+        .map((b) => b.text)
+        .join('\n')
+      const fenced = rawText.match(/```json\s*([\s\S]*?)```/i) ?? rawText.match(/```([\s\S]*?)```/)
+      const candidateStr = fenced?.[1]?.trim() ?? rawText.slice(rawText.indexOf('{'), rawText.lastIndexOf('}') + 1)
+      if (!candidateStr) return null
+      try {
+        const obj = JSON.parse(candidateStr) as Record<string, unknown>
+        const cal = Number(obj.calories)
+        if (!Number.isFinite(cal) || cal < 0 || (!zeroAllowed && cal <= 0)) return null
+        const pos = (v: unknown, fb = 0) => {
+          const n = Number(v)
+          return Number.isFinite(n) && n >= 0 ? Math.round(n * 10) / 10 : fb
+        }
+        return {
+          name: typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : deterministic.name,
+          grams: pos(obj.grams, deterministic.grams) || deterministic.grams,
+          servingSizeText:
+            typeof obj.servingSizeText === 'string' && obj.servingSizeText.trim()
+              ? obj.servingSizeText.trim()
+              : deterministic.servingSizeText,
+          calories: Math.round(cal),
+          proteinG: pos(obj.proteinG),
+          carbsG: pos(obj.carbsG),
+          fatG: pos(obj.fatG),
+          fiberG: pos(obj.fiberG),
+          sugarG: pos(obj.sugarG),
+          addedSugarG: pos(obj.addedSugarG),
+          saturatedFatG: pos(obj.saturatedFatG),
+          sodiumMg: Math.round(pos(obj.sodiumMg)),
+          note:
+            typeof obj.note === 'string' && obj.note.trim()
+              ? obj.note.trim().slice(0, 140)
+              : 'AI nutrition estimate',
+          source: 'ai',
+        }
+      } catch {
+        return null
+      }
+    }
+
+    const aiEstimate = await tryAiEstimate().catch(() => null)
+    if (aiEstimate) {
+      return c.json({ ok: true, estimate: aiEstimate })
+    }
+    return c.json({ ok: true, estimate: { ...deterministic, source: 'heuristic' as const } })
   })
 
   app.post('/api/ai/voice/session', async (c) => {

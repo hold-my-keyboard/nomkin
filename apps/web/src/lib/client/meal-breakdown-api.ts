@@ -228,7 +228,7 @@ export interface CreateMealOrProductLogPayload {
 export interface ResearchLogItemResult {
   ok: boolean
   matched: boolean
-  via: 'product-researcher' | 'catalog' | 'none'
+  via: 'product-researcher' | 'catalog' | 'ai-estimate' | 'none'
   warning?: string
   item: HydratedFoodLogItemDTO
   product: HydratedProductPreviewDTO | null
@@ -435,7 +435,9 @@ export function isMealLikeLog(
 export function itemNeedsBrand(
   item: Pick<FoodLogItemDTO, 'isAmbiguous' | 'enrichmentStatus' | 'productId'>,
 ): boolean {
-  if (item.enrichmentStatus === 'verified' && !item.isAmbiguous) return false
+  if ((item.enrichmentStatus === 'verified' || item.enrichmentStatus === 'estimated') && !item.isAmbiguous) {
+    return false
+  }
   if (item.enrichmentStatus === 'queued' || item.enrichmentStatus === 'researching') return false
   return Boolean(item.isAmbiguous || item.enrichmentStatus === 'needs_confirm' || !item.productId)
 }
@@ -1130,7 +1132,7 @@ export async function researchLogItem(
   const res = await apiJson<{
     ok: boolean
     matched: boolean
-    via: 'product-researcher' | 'catalog' | 'none'
+    via: 'product-researcher' | 'catalog' | 'ai-estimate' | 'none'
     warning?: string
     item: Record<string, unknown>
     product: HydratedProductPreviewDTO | null

@@ -1,5 +1,5 @@
 {
-  "versionCode": 5,
-  "versionName": "0.5.0",
-  "notes": "Major Nomkin update: Bolt Move HQ workout & metrics tracker, Tally Quests & habits, Tamagotchi companion habitat with crisp pixel sprites & Hearth Dock, AI memories, adaptive dark/light Android themes, and security hardening."
+  "versionCode": 6,
+  "versionName": "0.5.1",
+  "notes": "Unified green-dumpling pixel mascot crew across every screen (including Bolt & Tally), streamlined Crew Chat streaming without Hearth overlays, and instant AI nutrition estimation with zero 0 kcal fallbacks."
 }

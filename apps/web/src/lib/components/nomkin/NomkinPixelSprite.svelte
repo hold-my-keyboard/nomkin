@@ -1,6 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte'
-  import type { NomkinMood, NomkinStaffId } from '$lib/client/nomkin-staff'
+  import { NOMKIN_STAFF, type NomkinMood, type NomkinStaffId } from '$lib/client/nomkin-staff'
 
   interface Props {
     staff?: NomkinStaffId
@@ -8,6 +7,7 @@
     facing?: 'left' | 'right'
     accessory?: string | null
     size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl'
+    animate?: boolean
     class?: string
   }
 
@@ -17,12 +17,9 @@
     facing = 'right',
     accessory = null,
     size = 'md',
+    animate = false,
     class: className = '',
   }: Props = $props()
-
-  let frame = $state<0 | 1 | 2 | 3>(0)
-  let reduceMotion = $state(false)
-  let frameTimer: ReturnType<typeof setInterval> | null = null
 
   const sizeClass: Record<NonNullable<Props['size']>, string> = {
     xs: 'h-6 w-6',
@@ -32,258 +29,93 @@
     xl: 'h-24 w-24',
   }
 
-  onMount(() => {
-    if (typeof window === 'undefined') return
-    reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    if (reduceMotion) return
-    frameTimer = setInterval(() => {
-      frame = ((frame + 1) % 4) as 0 | 1 | 2 | 3
-    }, 340)
-  })
+  const member = $derived(NOMKIN_STAFF[staff] ?? NOMKIN_STAFF.chat)
 
-  onDestroy(() => {
-    if (frameTimer) {
-      clearInterval(frameTimer)
-      frameTimer = null
-    }
-  })
-
-  /** Palette anchored strictly to @meal-plan/ui CSS theme variables */
-  const bodyColor = $derived.by(() => {
-    switch (staff) {
-      case 'chef':
-        return 'var(--mp-primary)'
-      case 'researcher':
-        return 'var(--mp-xp)'
-      case 'vision':
-        return 'var(--mp-level)'
-      case 'shopper':
-        return 'var(--mp-gold)'
-      case 'scribe':
-        return 'var(--mp-warning)'
-      case 'coach':
-        return 'var(--mp-streak)'
-      case 'keeper':
-        return 'var(--mp-success)'
+  const animClass = $derived.by(() => {
+    if (!animate) return ''
+    switch (mood) {
+      case 'walk':
+        return 'nomkin-anim-walk'
+      case 'dance':
+        return 'nomkin-anim-dance'
+      case 'wiggle':
+        return 'nomkin-anim-wiggle'
+      case 'think':
+        return 'nomkin-anim-think'
+      case 'celebrate':
+        return 'nomkin-anim-celebrate'
+      case 'oops':
+        return 'nomkin-anim-oops'
+      case 'workout':
+        return 'nomkin-anim-workout'
+      case 'eating':
+        return 'nomkin-anim-eating'
+      case 'sleep':
+        return 'nomkin-anim-sleep'
+      case 'petted':
+        return 'nomkin-anim-petted'
+      case 'idle':
+        return 'nomkin-anim-idle'
       default:
-        return 'var(--mp-primary)'
+        return ''
     }
   })
-
-  const accentColor = $derived.by(() => {
-    switch (staff) {
-      case 'chef':
-        return 'var(--mp-gold)'
-      case 'researcher':
-        return 'var(--mp-primary)'
-      case 'vision':
-        return 'var(--mp-gold)'
-      case 'shopper':
-        return 'var(--mp-primary)'
-      case 'scribe':
-        return 'var(--mp-xp)'
-      case 'coach':
-        return 'var(--mp-gold)'
-      case 'keeper':
-        return 'var(--mp-xp)'
-      default:
-        return 'var(--mp-gold)'
-    }
-  })
-
-  const isBlink = $derived(!reduceMotion && mood === 'idle' && frame === 3)
-  const isSleep = $derived(mood === 'sleep')
-  const isWalking = $derived(mood === 'walk')
-  const isCelebrating = $derived(mood === 'celebrate' || mood === 'dance' || mood === 'petted')
-  const isOops = $derived(mood === 'oops')
-  const isWorkout = $derived(mood === 'workout')
-  const isEating = $derived(mood === 'eating')
-  const bounceY = $derived(
-    reduceMotion
-      ? 0
-      : mood === 'celebrate' || mood === 'workout'
-        ? frame % 2 === 1
-          ? -2
-          : 0
-        : mood === 'walk' || mood === 'dance'
-          ? frame % 2 === 1
-            ? -1
-            : 0
-          : frame === 2
-            ? -1
-            : 0,
-  )
-  const leftFootY = $derived(isWalking && !reduceMotion && frame % 2 === 0 ? 25 : 26)
-  const rightFootY = $derived(isWalking && !reduceMotion && frame % 2 === 1 ? 25 : 26)
-  const effAcc = $derived(accessory ?? null)
 </script>
 
-<svg
-  viewBox="0 0 32 32"
-  shape-rendering="crispEdges"
+<span
   aria-hidden="true"
-  class={`pixel-art select-none ${sizeClass[size]} ${facing === 'left' ? '-scale-x-100' : ''} ${className}`}
+  class={`relative inline-flex shrink-0 items-center justify-center select-none ${sizeClass[size]} ${animClass} ${className}`}
 >
-  <!-- Soft Ground Shadow -->
-  <rect x="8" y="29" width="16" height="2" rx="1" fill="var(--mp-fg)" opacity="0.18" />
+  <img
+    src={member.sprite}
+    alt={member.name}
+    draggable="false"
+    class={`h-full w-full object-contain pixel-art select-none ${facing === 'left' ? '-scale-x-100' : ''} ${
+      mood === 'sleep' ? 'opacity-80 brightness-90' : ''
+    }`}
+  />
 
-  <g transform={`translate(0 ${bounceY})`}>
-    <!-- Staff Hat / Silhouette Top -->
-    {#if staff === 'chef' || effAcc === 'chef-hat'}
-      <!-- Crisp White Pixel Chef Toque -->
-      <rect x="9" y="3" width="14" height="5" fill="var(--mp-surface)" />
-      <rect x="11" y="2" width="10" height="2" fill="var(--mp-surface-raised)" />
-      <rect x="9" y="8" width="14" height="2" fill="var(--mp-border)" />
-    {:else if effAcc === 'crown'}
-      <!-- Golden Companion Crown -->
-      <rect x="10" y="3" width="2" height="4" fill="var(--mp-gold)" />
-      <rect x="15" y="2" width="2" height="5" fill="var(--mp-gold)" />
-      <rect x="20" y="3" width="2" height="4" fill="var(--mp-gold)" />
-      <rect x="10" y="6" width="12" height="3" fill="var(--mp-gold)" />
-      <rect x="15" y="7" width="2" height="1" fill="var(--mp-xp)" />
-    {:else if staff === 'coach' || effAcc === 'headband'}
-      <!-- Athletic Sweatband + Side Lightning Spark -->
-      <rect x="14" y="6" width="4" height="2" fill="var(--mp-primary)" />
-      <rect x="15" y="4" width="2" height="2" fill={effAcc === 'sprout-gold' ? 'var(--mp-gold)' : 'var(--mp-success)'} />
-    {:else if staff === 'researcher'}
-      <!-- Explorer Cap -->
-      <rect x="9" y="6" width="14" height="3" fill="var(--mp-xp)" />
-      <rect x="12" y="4" width="8" height="2" fill="var(--mp-xp)" />
-      <rect x="21" y="8" width="4" height="1" fill="var(--mp-fg)" opacity="0.6" />
-    {:else if staff === 'shopper'}
-      <!-- Market Visor -->
-      <rect x="9" y="6" width="15" height="3" fill="var(--mp-gold)" />
-      <rect x="11" y="7" width="4" height="1" fill="var(--mp-surface)" />
-    {:else if staff === 'scribe'}
-      <!-- Beret + Feather Quill Accent -->
-      <rect x="9" y="6" width="13" height="3" fill="var(--mp-warning)" />
-      <rect x="21" y="3" width="2" height="4" fill="var(--mp-xp)" />
-    {:else if staff === 'keeper'}
-      <!-- Quest Keeper Cap with Star Pin -->
-      <rect x="9" y="6" width="14" height="3" fill="var(--mp-level)" />
-      <rect x="14" y="4" width="4" height="2" fill="var(--mp-gold)" />
-    {:else}
-      <!-- Signature Pip Leaf Sprout -->
-      <rect x="15" y="6" width="2" height="3" fill="var(--mp-success)" />
-      <rect x="12" y="4" width="3" height="2" fill={effAcc === 'sprout-gold' ? 'var(--mp-gold)' : 'var(--mp-success)'} />
-      <rect x="17" y="4" width="3" height="2" fill={effAcc === 'sprout-gold' ? 'var(--mp-gold)' : 'var(--mp-primary)'} />
-    {/if}
-
-    <!-- Dark Crisp Pixel Outline -->
-    <rect x="8" y="9" width="16" height="1" fill="var(--mp-fg)" opacity="0.7" />
-    <rect x="7" y="10" width="1" height="14" fill="var(--mp-fg)" opacity="0.7" />
-    <rect x="24" y="10" width="1" height="14" fill="var(--mp-fg)" opacity="0.7" />
-    <rect x="8" y="24" width="16" height="1" fill="var(--mp-fg)" opacity="0.7" />
-
-    <!-- Chibi Round Pixel Body -->
-    <rect x="8" y="10" width="16" height="14" fill={bodyColor} />
-    <!-- Top Specular Highlight -->
-    <rect x="10" y="11" width="10" height="2" fill="var(--mp-surface)" opacity="0.28" />
-    <!-- Cozy Cream Belly Patch -->
-    <rect x="11" y="19" width="10" height="4" fill="var(--mp-surface-raised)" opacity="0.92" />
-
-    <!-- Sport Sweatband Strip for Bolt or Equipped Headband -->
-    {#if staff === 'coach' || effAcc === 'headband'}
-      <rect x="8" y="11" width="16" height="2" fill="var(--mp-surface)" />
-      <rect x="19" y="11" width="3" height="2" fill="var(--mp-gold)" />
-    {/if}
-
-    <!-- Camera Goggles for Lens (vision) or Cool Shades Accessory -->
-    {#if staff === 'vision' || effAcc === 'shades'}
-      <rect x="9" y="14" width="6" height="4" fill="var(--mp-fg)" />
-      <rect x="17" y="14" width="6" height="4" fill="var(--mp-fg)" />
-      <rect x="15" y="15" width="2" height="1" fill="var(--mp-fg)" />
-      <rect x="10" y="15" width="2" height="2" fill={staff === 'vision' ? 'var(--mp-xp)' : 'var(--mp-gold)'} />
-      <rect x="18" y="15" width="2" height="2" fill={staff === 'vision' ? 'var(--mp-xp)' : 'var(--mp-gold)'} />
-    {:else if isSleep}
-      <!-- Closed Sleepy Eyes -->
-      <rect x="11" y="16" width="3" height="1" fill="var(--mp-fg)" />
-      <rect x="18" y="16" width="3" height="1" fill="var(--mp-fg)" />
-    {:else if isOops}
-      <!-- Surprised X/Wide Eyes -->
-      <rect x="11" y="14" width="3" height="3" fill="var(--mp-surface)" />
-      <rect x="18" y="14" width="3" height="3" fill="var(--mp-surface)" />
-      <rect x="12" y="15" width="1" height="1" fill="var(--mp-danger)" />
-      <rect x="19" y="15" width="1" height="1" fill="var(--mp-danger)" />
-    {:else if isBlink}
-      <rect x="11" y="16" width="3" height="1" fill="var(--mp-fg)" />
-      <rect x="18" y="16" width="3" height="1" fill="var(--mp-fg)" />
-    {:else}
-      <!-- Bright Expressive Pixel Eyes -->
-      <rect x="11" y="14" width="2" height="3" fill="var(--mp-fg)" />
-      <rect x="19" y="14" width="2" height="3" fill="var(--mp-fg)" />
-      <rect x="11" y="14" width="1" height="1" fill="var(--mp-surface)" />
-      <rect x="19" y="14" width="1" height="1" fill="var(--mp-surface)" />
-    {/if}
-
-    <!-- Cheek Blush -->
-    <rect x="9" y="17" width="2" height="1" fill="var(--mp-danger)" opacity="0.35" />
-    <rect x="21" y="17" width="2" height="1" fill="var(--mp-danger)" opacity="0.35" />
-
-    <!-- Expressive Mouth -->
-    {#if isEating}
-      <rect x="15" y="17" width="2" height="2" fill="var(--mp-fg)" />
-      <rect x="25" y="16" width="3" height="3" fill="var(--mp-gold)" />
-      <rect x="26" y="17" width="1" height="1" fill="var(--mp-surface)" />
-    {:else if isOops}
-      <rect x="15" y="18" width="2" height="2" fill="var(--mp-fg)" />
-    {:else if isCelebrating}
-      <rect x="14" y="17" width="4" height="2" fill="var(--mp-fg)" />
-      <rect x="15" y="18" width="2" height="1" fill="var(--mp-danger)" opacity="0.65" />
-    {:else}
-      <rect x="14" y="18" width="4" height="1" fill="var(--mp-fg)" />
-    {/if}
-
-    <!-- Star Pin Accessory -->
-    {#if effAcc === 'star-pin' || staff === 'keeper'}
-      <rect x="11" y="20" width="2" height="2" fill="var(--mp-gold)" />
-    {/if}
-
-    <!-- Arms (Animated for Celebrate / Workout / Idle) -->
-    {#if isCelebrating || isWorkout}
-      <rect x="5" y={frame % 2 === 0 ? 13 : 15} width="2" height="4" fill={bodyColor} />
-      <rect x="25" y={frame % 2 === 1 ? 13 : 15} width="2" height="4" fill={bodyColor} />
-    {:else}
-      <rect x="5" y="16" width="2" height="4" fill={bodyColor} />
-      <rect x="25" y="16" width="2" height="4" fill={bodyColor} />
-    {/if}
-
-    <!-- Signature Held Tool Props -->
-    {#if staff === 'coach' || isWorkout}
-      <!-- Mini Pixel Dumbbell -->
-      <rect x="26" y={frame % 2 === 0 ? 10 : 12} width="3" height="2" fill="var(--mp-fg)" />
-      <rect x="27" y={frame % 2 === 0 ? 12 : 14} width="1" height="2" fill="var(--mp-muted)" />
-    {:else if staff === 'researcher'}
-      <!-- Mini Magnifying Glass -->
-      <rect x="26" y="14" width="3" height="3" fill="var(--mp-xp)" opacity="0.8" />
-      <rect x="28" y="17" width="1" height="3" fill="var(--mp-fg)" />
-    {:else if staff === 'keeper'}
-      <!-- Mini Quest Checklist Board -->
-      <rect x="25" y="15" width="4" height="5" fill="var(--mp-surface)" />
-      <rect x="26" y="16" width="2" height="1" fill="var(--mp-success)" />
-      <rect x="26" y="18" width="2" height="1" fill="var(--mp-gold)" />
-    {:else if staff === 'chef'}
-      <!-- Wooden Spoon -->
-      <rect x="26" y="13" width="2" height="2" fill={accentColor} />
-      <rect x="27" y="15" width="1" height="5" fill={accentColor} />
-    {/if}
-
-    <!-- Cozy Animated Pixel Feet -->
-    <rect x="10" y={leftFootY} width="4" height="3" fill="var(--mp-fg)" opacity="0.82" />
-    <rect x="18" y={rightFootY} width="4" height="3" fill="var(--mp-fg)" opacity="0.82" />
-  </g>
-
-  <!-- Floating Status Particles (Sleep Zzz, Celebrate Stars, Pet Heart) -->
-  {#if isSleep}
-    <rect x="25" y={frame % 2 === 0 ? 4 : 3} width="3" height="1" fill="var(--mp-xp)" />
-    <rect x="26" y={frame % 2 === 0 ? 5 : 4} width="1" height="1" fill="var(--mp-xp)" />
-    <rect x="25" y={frame % 2 === 0 ? 6 : 5} width="3" height="1" fill="var(--mp-xp)" />
-  {:else if mood === 'petted'}
-    <rect x="24" y={frame % 2 === 0 ? 4 : 3} width="2" height="2" fill="var(--mp-danger)" />
-    <rect x="27" y={frame % 2 === 0 ? 4 : 3} width="2" height="2" fill="var(--mp-danger)" />
-    <rect x="25" y={frame % 2 === 0 ? 6 : 5} width="3" height="2" fill="var(--mp-danger)" />
-  {:else if mood === 'celebrate'}
-    <rect x="3" y={frame % 2 === 0 ? 4 : 6} width="2" height="2" fill="var(--mp-gold)" />
-    <rect x="27" y={frame % 2 === 1 ? 4 : 6} width="2" height="2" fill="var(--mp-xp)" />
+  <!-- Companion Wardrobe Accessory Overlays (Today HQ Tamagotchi Gear) -->
+  {#if accessory === 'crown'}
+    <span class="pointer-events-none absolute -top-1.5 left-1/2 -translate-x-1/2 rounded-sm bg-gold px-1 text-[9px] font-black leading-none text-surface shadow-xs">
+      ♛
+    </span>
+  {:else if accessory === 'chef-hat'}
+    <span class="pointer-events-none absolute -top-1.5 left-1/2 -translate-x-1/2 rounded-full border border-border bg-surface px-1 py-0.25 text-[8px] font-bold leading-none text-fg shadow-xs">
+      ★
+    </span>
+  {:else if accessory === 'shades'}
+    <span class="pointer-events-none absolute top-[43%] left-1/2 -translate-x-1/2 flex items-center gap-0.5">
+      <span class="h-1.5 w-3 rounded-[2px] bg-fg border border-gold/70 shadow-xs"></span>
+      <span class="h-0.5 w-1 bg-fg"></span>
+      <span class="h-1.5 w-3 rounded-[2px] bg-fg border border-gold/70 shadow-xs"></span>
+    </span>
+  {:else if accessory === 'headband'}
+    <span class="pointer-events-none absolute top-[26%] inset-x-[18%] h-1 rounded-full bg-streak border border-gold/70"></span>
+  {:else if accessory === 'sprout-gold'}
+    <span class="pointer-events-none absolute -top-1 right-[24%] h-2.5 w-2.5 rounded-full bg-gold/90 ring-2 ring-gold/40"></span>
+  {:else if accessory === 'star-pin'}
+    <span class="pointer-events-none absolute bottom-[22%] left-[22%] text-[10px] leading-none text-gold drop-shadow-xs">
+      ★
+    </span>
   {/if}
-</svg>
+
+  <!-- Floating Status Particles -->
+  {#if mood === 'sleep'}
+    <span class="pointer-events-none -top-1 -right-1 absolute rounded-full bg-surface/95 border border-border px-1 text-[8px] font-bold text-xp shadow-xs">
+      zzz
+    </span>
+  {:else if mood === 'petted'}
+    <span class="pointer-events-none -top-1 -right-1 absolute text-xs leading-none text-danger animate-bounce">
+      ♥
+    </span>
+  {:else if mood === 'celebrate'}
+    <span class="pointer-events-none -top-1 -right-1 absolute text-xs leading-none text-gold animate-bounce">
+      ★
+    </span>
+  {:else if mood === 'oops'}
+    <span class="pointer-events-none -top-1 -right-1 absolute inline-flex h-3.5 w-3.5 items-center justify-center rounded-full bg-danger text-[9px] font-black text-white shadow-xs">
+      !
+    </span>
+  {/if}
+</span>

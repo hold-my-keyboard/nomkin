@@ -5,6 +5,7 @@ import {
   normalizeStageAPlanJson,
 } from '@meal-plan/domain'
 import {
+  NOMKIN_STAFF,
   NOMKIN_STAFF_LIST,
   friendlyJobError,
   humanizeJobTitle,
@@ -104,11 +105,18 @@ describe('Smart homemade meal decomposition & crew helpers', () => {
     }
   })
 
-  test('verified whole-food / homemade items without a branded SKU never trigger brand nagging', () => {
+  test('verified or estimated items without a branded SKU never trigger brand nagging', () => {
     expect(
       itemNeedsBrand({
         isAmbiguous: false,
         enrichmentStatus: 'verified',
+        productId: null,
+      }),
+    ).toBe(false)
+    expect(
+      itemNeedsBrand({
+        isAmbiguous: false,
+        enrichmentStatus: 'estimated',
         productId: null,
       }),
     ).toBe(false)
@@ -121,12 +129,16 @@ describe('Smart homemade meal decomposition & crew helpers', () => {
     ).toBe(true)
   })
 
-  test('crew has cute individual names with no Nomkin suffix and humanizes raw UUID job titles & errors', () => {
+  test('all 8 crew members have distinct matching pixel-art sprites and humanized labels', () => {
     const names = NOMKIN_STAFF_LIST.map((m) => m.name)
-    expect(names).toEqual(expect.arrayContaining(['Pip', 'Miso', 'Scout', 'Snap', 'Dash', 'Quill']))
+    expect(names).toEqual(expect.arrayContaining(['Pip', 'Miso', 'Scout', 'Snap', 'Dash', 'Quill', 'Bolt', 'Tally']))
     for (const n of names) {
       expect(n.toLowerCase()).not.toContain('nomkin')
     }
+    const sprites = new Set(NOMKIN_STAFF_LIST.map((m) => m.sprite))
+    expect(sprites.size).toBe(NOMKIN_STAFF_LIST.length)
+    expect(NOMKIN_STAFF.coach.sprite).toBe('/brand/staff/coach.png')
+    expect(NOMKIN_STAFF.keeper.sprite).toBe('/brand/staff/keeper.png')
     expect(staffForJobType('research_product').name).toBe('Scout')
     expect(staffForJobType('solidify_log').name).toBe('Miso')
     expect(humanizeJobTitle('Researching food log 767c7672')).toBe('your meal')

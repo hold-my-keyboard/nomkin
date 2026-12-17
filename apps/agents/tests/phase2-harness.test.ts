@@ -128,4 +128,80 @@ describe('Phase 2 Agent Harness Hardening & Crew Roster', () => {
     expect(evicted).toEqual(['b'])
     expect([...map.keys()]).toEqual(['c', 'a', 'd'])
   })
+
+  test('POST /api/estimate-nutrition and offline solidifier return realistic non-zero calories for casual descriptions', async () => {
+    const app = makeTestApp()
+    const hhId = '33333333-3333-4333-8333-333333333333'
+    const memberId = '44444444-4444-4444-8444-444444444444'
+
+    const estRes = await app.app.request('/api/estimate-nutrition', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        query: 'cheesy rice, in a packet',
+        quantity: 1,
+        unit: 'serving',
+      }),
+    })
+    expect(estRes.status).toBe(200)
+    const estJson = (await estRes.json()) as {
+      ok: boolean
+      estimate: { calories: number; proteinG: number; carbsG: number }
+    }
+    expect(estJson.ok).toBe(true)
+    expect(estJson.estimate.calories).toBeGreaterThan(150)
+    expect(estJson.estimate.carbsG).toBeGreaterThan(20)
+
+    const logId = '55555555-5555-4555-8555-555555555555'
+    app.dbRuntime.memory.foodLogs.set(logId, {
+      id: logId,
+      householdId: hhId,
+      memberId,
+      productId: null,
+      recipeId: null,
+      recipeRevisionUsed: null,
+      captureGroupId: logId,
+      captureGroupIndex: 0,
+      entryKind: 'quick_manual',
+      title: 'Homemade BBQ Chicken Bowl',
+      rawInputText:
+        'BBQ chicken bowl: 5 oz cooked skinless chicken breast, 2 tbsp barbecue sauce, 1 cup cooked white rice, 1 oz shredded cheddar cheese, 1 cup cooked broccoli',
+      photoUrl: null,
+      captureMethod: 'manual',
+      enrichmentStatus: 'queued',
+      enrichmentNotes: null,
+      calibrationJson: null,
+      mealSlot: 'dinner',
+      servings: 1,
+      grams: null,
+      calories: 0,
+      proteinG: 0,
+      carbsG: 0,
+      fatG: 0,
+      fiberG: 0,
+      sugarG: 0,
+      addedSugarG: 0,
+      saturatedFatG: 0,
+      sodiumMg: 0,
+      cholesterolMg: 0,
+      userLocksJson: {},
+      officialLabelMacrosJson: null,
+      hasAmbiguousItems: false,
+      loggedAt: new Date(),
+      logDate: '2026-12-17',
+      updatedAt: new Date(),
+    })
+
+    const sol = await app.solidifier.solidify(logId, { allowExternal: false })
+    expect(sol.ok).toBe(true)
+    expect(sol.log?.calories).toBeGreaterThan(400)
+    expect(sol.log?.proteinG).toBeGreaterThan(35)
+    expect(sol.items?.length).toBeGreaterThanOrEqual(4)
+    for (const item of sol.items ?? []) {
+      expect(item.calories).toBeGreaterThan(0)
+      expect(item.isAmbiguous).toBe(false)
+    }
+
+    await app.close()
+  })
 })

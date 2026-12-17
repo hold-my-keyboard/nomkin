@@ -237,7 +237,7 @@ export async function buildDeterministicBriefing(params: {
         : `Fresh day ahead, ${firstName}!`
 
   const summary = dinner
-    ? `Your Hearth crew is synced — ${dinner} is lined up tonight.`
+    ? `Your Nomkin crew is synced — ${dinner} is lined up tonight.`
     : `Tap a Usual below to log in one second, check off a quest, or ask Bolt for a quick routine.`
 
   return {

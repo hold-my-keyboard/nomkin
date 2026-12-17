@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, untrack } from 'svelte'
+  import { onDestroy, onMount, untrack } from 'svelte'
   import { Badge, Button, Sheet } from '@meal-plan/ui'
   import {
     AlertTriangle,
@@ -10,11 +10,15 @@
     CircleDashed,
     ExternalLink,
     Loader2,
+    Moon,
     RotateCcw,
     Sparkles,
+    Volume2,
+    VolumeX,
     X,
   } from '@lucide/svelte'
   import { appState } from '$lib/client/state.svelte'
+  import { isSfxEnabled, playSfx, setSfxEnabled } from '$lib/client/nomkin-sfx'
   import {
     JOB_TYPE_LABELS,
     countJobs,
@@ -43,6 +47,35 @@
   let busy = $state<Record<string, boolean>>({})
   let seenFailedIds = $state<Set<string>>(new Set())
   let now = $state(Date.now())
+  let sfxOn = $state(false)
+  let crewSnoozed = $state(false)
+
+  onMount(() => {
+    sfxOn = isSfxEnabled()
+    try {
+      crewSnoozed = window.localStorage.getItem('nomkin:crew-idle-snoozed:v1') === '1'
+    } catch {
+      crewSnoozed = false
+    }
+  })
+
+  function toggleSfxSetting() {
+    sfxOn = !sfxOn
+    setSfxEnabled(sfxOn)
+    if (sfxOn) playSfx('tap', true)
+  }
+
+  function toggleCrewSnoozeSetting() {
+    crewSnoozed = !crewSnoozed
+    try {
+      window.localStorage.setItem('nomkin:crew-idle-snoozed:v1', crewSnoozed ? '1' : '0')
+    } catch {
+      // ignore storage error
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('nomkin:crew-snooze-changed', { detail: { snoozed: crewSnoozed } }))
+    }
+  }
 
   /** Jobs observed as active in this session — used to toast only on genuine transitions. */
   const watchedActive = new Set<string>()
@@ -281,12 +314,36 @@
     class="sm:w-[26rem]"
   >
     {#snippet headerExtra()}
-      <span class="inline-flex items-center gap-1.5 text-[11px] text-muted">
-        <span
-          class={`h-1.5 w-1.5 rounded-full ${connection === 'live' ? 'bg-success animate-pulse' : connection === 'polling' ? 'bg-warning' : 'bg-border'}`}
-        ></span>
-        {connection === 'live' ? 'Live' : connection === 'polling' ? 'Auto-refresh' : connection === 'reconnecting' ? 'Reconnecting…' : 'Offline'}
-      </span>
+      <div class="flex items-center gap-2">
+        <span class="inline-flex items-center gap-1.5 text-[11px] text-muted">
+          <span
+            class={`h-1.5 w-1.5 rounded-full ${connection === 'live' ? 'bg-success animate-pulse' : connection === 'polling' ? 'bg-warning' : 'bg-border'}`}
+          ></span>
+          {connection === 'live' ? 'Live' : connection === 'polling' ? 'Auto-refresh' : connection === 'reconnecting' ? 'Reconnecting…' : 'Offline'}
+        </span>
+        <button
+          type="button"
+          onclick={toggleSfxSetting}
+          title={sfxOn ? 'Mute 8-bit crew SFX' : 'Enable 8-bit crew SFX'}
+          aria-label={sfxOn ? 'Mute sound effects' : 'Enable sound effects'}
+          class="inline-flex h-6 w-6 items-center justify-center rounded-md border border-border text-muted hover:bg-hover hover:text-fg cursor-pointer"
+        >
+          {#if sfxOn}
+            <Volume2 class="h-3.5 w-3.5 text-primary" />
+          {:else}
+            <VolumeX class="h-3.5 w-3.5" />
+          {/if}
+        </button>
+        <button
+          type="button"
+          onclick={toggleCrewSnoozeSetting}
+          title={crewSnoozed ? 'Show live crew animations' : 'Hide live crew pop-ups'}
+          aria-label={crewSnoozed ? 'Show live crew animations' : 'Hide live crew pop-ups'}
+          class="inline-flex h-6 w-6 items-center justify-center rounded-md border border-border text-muted hover:bg-hover hover:text-fg cursor-pointer"
+        >
+          <Moon class={`h-3.5 w-3.5 ${crewSnoozed ? 'text-xp' : ''}`} />
+        </button>
+      </div>
     {/snippet}
 
     <div class="space-y-5">

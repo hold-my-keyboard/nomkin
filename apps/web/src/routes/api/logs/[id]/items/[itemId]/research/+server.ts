@@ -2,6 +2,8 @@ import type { RequestHandler } from './$types'
 import { foodLogItems, foodLogs, products as productsTable } from '@meal-plan/db'
 import {
   checkAtomicProductCandidate,
+  estimateFoodMacros,
+  isNaturallyZeroCalorieFood,
   multiplyServingMacros,
   normalizeCanonicalIngredientKey,
   reconcileComponentMacros,
@@ -73,6 +75,7 @@ function buildResearchPrompt(
   return [
     `Research ONE real-world atomic commercial/whole-food Product Card for: "${searchQuery}".`,
     `User consumed: ${existingItem.quantity} ${existingItem.unit ?? 'serving'}${existingItem.grams ? ` (${Math.round(existingItem.grams)}g)` : ''}.`,
+    'BE HELPFUL ON CASUAL PHRASES: If no brand was typed (e.g. "cheesy rice, in a packet", "bbq sauce", "cooked white rice"), pick the closest iconic everyday US grocery brand (e.g. Knorr Cheddar Broccoli Side, Sweet Baby Ray’s) or USDA whole-food generic entry — NEVER refuse just because a brand was not specified.',
     'STRICT ATOMICITY: Save ONLY a single real-world atomic Product Card (NEVER homemade or assembled).',
     'IMPORTANT: Use the exact single-serving nutrition label (e.g. "1 slice (43g)", "1 large egg (50g)", "1 can (142g)") — NEVER leave a per-100g default if the product is sold in slices, eggs, cans, or tablespoons.',
     'Run 1-2 quick searches max, then IMMEDIATELY call save_product_card ONCE with exact servingSizeText, servingWeightGrams, macros, brand, and imageUrl (leave imageUrl blank to auto-discover).',
@@ -93,7 +96,20 @@ async function tryUsdaFallbackProduct(
   householdId: string,
   searchQuery: string,
 ): Promise<typeof productsTable.$inferSelect | null> {
-  const cleanQ = searchQuery.trim()
+  const MODIFIER_STOPWORDS = new Set([
+    'in', 'a', 'the', 'of', 'from', 'packet', 'pouch', 'box', 'jar', 'bag', 'can', 'bottle',
+    'cooked', 'raw', 'skinless', 'boneless', 'fresh', 'frozen', 'boiled', 'steamed', 'baked',
+    'grilled', 'roasted', 'shredded', 'diced', 'chopped', 'sliced', 'minced', 'moderate',
+    'small', 'smaller', 'medium', 'large', 'portion', 'homemade', 'regular', 'plain',
+  ])
+  const stripped = searchQuery
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .split(' ')
+    .filter((w) => w.length >= 2 && !MODIFIER_STOPWORDS.has(w))
+    .join(' ')
+    .trim()
+  const cleanQ = stripped.length >= 2 ? stripped : searchQuery.trim()
   if (cleanQ.length < 2) return null
   try {
     const usdaHits = await searchUsdaFoodDataCentral(cleanQ, process.env.USDA_FDC_API_KEY ?? 'DEMO_KEY', 6, {
@@ -400,6 +416,157 @@ async function bindProductToLogItem(
   }
 }
 
+async function applyAiEstimateToLogItem(
+  db: ReturnType<typeof getDb>,
+  householdId: string,
+  logId: string,
+  itemId: string,
+  searchQuery: string,
+  existingItem: typeof foodLogItems.$inferSelect,
+  safeOverrides: ReturnType<typeof sanitizeSessionOverrides>,
+) {
+  const deterministic = estimateFoodMacros({
+    name: searchQuery,
+    quantity: existingItem.quantity,
+    unit: existingItem.unit,
+    grams: existingItem.grams,
+  })
+  const zeroAllowed = isNaturallyZeroCalorieFood(searchQuery)
+
+  let chosen = deterministic
+  let viaNote = deterministic.note
+  const aiRes = await callAgentsJson<{
+    ok?: boolean
+    estimate?: {
+      name?: string
+      grams?: number
+      calories?: number
+      proteinG?: number
+      carbsG?: number
+      fatG?: number
+      fiberG?: number
+      sugarG?: number
+      addedSugarG?: number
+      saturatedFatG?: number
+      sodiumMg?: number
+      note?: string
+      source?: string
+    }
+  }>('/api/estimate-nutrition', {
+    method: 'POST',
+    body: {
+      query: searchQuery,
+      quantity: existingItem.quantity,
+      unit: existingItem.unit,
+      grams: existingItem.grams,
+      householdId,
+      scope: 'site',
+      ...(safeOverrides ? { sessionOverrides: safeOverrides } : {}),
+    },
+    timeoutMs: 14_000,
+  })
+
+  const est = aiRes.ok ? aiRes.data?.estimate : undefined
+  if (est && typeof est.calories === 'number' && Number.isFinite(est.calories) && (est.calories > 0 || zeroAllowed)) {
+    const pos = (v: unknown, fb = 0) =>
+      typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v * 10) / 10 : fb
+    chosen = {
+      name: typeof est.name === 'string' && est.name.trim() ? est.name.trim() : deterministic.name,
+      grams: pos(est.grams, deterministic.grams) || deterministic.grams,
+      servingSizeText: deterministic.servingSizeText,
+      calories: Math.round(est.calories),
+      proteinG: pos(est.proteinG, deterministic.proteinG),
+      carbsG: pos(est.carbsG, deterministic.carbsG),
+      fatG: pos(est.fatG, deterministic.fatG),
+      fiberG: pos(est.fiberG, deterministic.fiberG),
+      sugarG: pos(est.sugarG, deterministic.sugarG),
+      addedSugarG: pos(est.addedSugarG, deterministic.addedSugarG),
+      saturatedFatG: pos(est.saturatedFatG, deterministic.saturatedFatG),
+      sodiumMg: Math.round(pos(est.sodiumMg, deterministic.sodiumMg)),
+      note: typeof est.note === 'string' && est.note.trim() ? est.note.trim() : deterministic.note,
+    }
+    viaNote = est.source === 'ai' ? `AI estimate: ${chosen.note}` : chosen.note
+  }
+
+  const txResult = await db.transaction(async (tx) => {
+    const [lockedLog] = await tx
+      .select()
+      .from(foodLogs)
+      .where(and(eq(foodLogs.id, logId), eq(foodLogs.householdId, householdId)))
+      .for('update')
+      .limit(1)
+    if (!lockedLog) throw new ApiError(404, 'Food log entry not found')
+
+    const [lockedItem] = await tx
+      .select()
+      .from(foodLogItems)
+      .where(and(eq(foodLogItems.id, itemId), eq(foodLogItems.foodLogId, logId)))
+      .limit(1)
+    if (!lockedItem) throw new ApiError(404, 'Food log item not found')
+
+    const reconciled = reconcileComponentMacros(
+      {
+        calories: chosen.calories,
+        proteinG: chosen.proteinG,
+        carbsG: chosen.carbsG,
+        fatG: chosen.fatG,
+        fiberG: chosen.fiberG,
+        sugarG: chosen.sugarG,
+        addedSugarG: chosen.addedSugarG,
+        saturatedFatG: chosen.saturatedFatG,
+        sodiumMg: chosen.sodiumMg,
+        cholesterolMg: 0,
+      },
+      lockedItem.userLocksJson ?? {},
+      {
+        quantity: lockedItem.quantity,
+        productName: chosen.name,
+      },
+    )
+
+    const [updatedItem] = await tx
+      .update(foodLogItems)
+      .set({
+        productId: null,
+        name: chosen.name,
+        canonicalKey: normalizeCanonicalIngredientKey(chosen.name) ?? lockedItem.canonicalKey,
+        grams: lockedItem.grams ?? chosen.grams,
+        calories: reconciled.effectiveMacros.calories,
+        proteinG: reconciled.effectiveMacros.proteinG,
+        carbsG: reconciled.effectiveMacros.carbsG,
+        fatG: reconciled.effectiveMacros.fatG,
+        fiberG: reconciled.effectiveMacros.fiberG,
+        sugarG: reconciled.effectiveMacros.sugarG,
+        addedSugarG: reconciled.effectiveMacros.addedSugarG,
+        saturatedFatG: reconciled.effectiveMacros.saturatedFatG,
+        sodiumMg: reconciled.effectiveMacros.sodiumMg,
+        cholesterolMg: reconciled.effectiveMacros.cholesterolMg,
+        enrichmentStatus: 'estimated',
+        matchConfidence: 'medium',
+        isAmbiguous: false,
+        ambiguityReason: null,
+        clarifyingQuestion: null,
+        officialLabelMacrosJson: null,
+        userLocksJson: reconciled.userLocks,
+        notes: viaNote.slice(0, 180),
+        updatedAt: new Date(),
+      })
+      .where(eq(foodLogItems.id, lockedItem.id))
+      .returning()
+
+    const { log: rolledUpLog } = await recomputeAndPersistLogRollup(tx, lockedLog.id)
+    return { updatedItem: updatedItem!, rolledUpLog }
+  })
+
+  const hydrated = await hydrateSingleFoodLog(db, txResult.rolledUpLog)
+  const hydratedItem = hydrated.items.find((i) => i.id === txResult.updatedItem.id) ?? txResult.updatedItem
+  return {
+    item: hydratedItem,
+    product: null,
+    log: hydrated,
+  }
+}
+
 export const POST: RequestHandler = async ({ locals, params, request, url }) => {
   try {
     const { user, householdId } = await requireHousehold(locals)
@@ -516,9 +683,10 @@ export const POST: RequestHandler = async ({ locals, params, request, url }) => 
               const decoder = new TextDecoder()
               let buf = ''
 
+              let shortCircuited = false
               while (true) {
                 const { value, done } = await reader.read()
-                if (done) break
+                if (done || shortCircuited) break
                 buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
                 const frames = buf.split('\n\n')
                 buf = frames.pop() ?? ''
@@ -577,6 +745,7 @@ export const POST: RequestHandler = async ({ locals, params, request, url }) => 
                     const toolName = String(payload.name ?? '')
                     const ok = payload.ok !== false
                     const runnerSummary = typeof payload.summary === 'string' ? payload.summary.trim() : ''
+                    const fallbackDesc = describeToolEnd(toolName, ok, payload.result)
                     const desc = runnerSummary
                       ? {
                           title: ok
@@ -586,14 +755,25 @@ export const POST: RequestHandler = async ({ locals, params, request, url }) => 
                             : `${toolName.replace(/_/g, ' ')} fallback`,
                           detail: runnerSummary.slice(0, 140),
                         }
-                      : describeToolEnd(toolName, ok, payload.result)
-                    if ('savedCardId' in desc && desc.savedCardId && isUuid(desc.savedCardId)) {
-                      collectedCardIds.add(desc.savedCardId)
+                      : fallbackDesc
+                    if (typeof payload.productId === 'string' && isUuid(payload.productId)) {
+                      collectedCardIds.add(payload.productId)
+                    }
+                    if ('savedCardId' in fallbackDesc && fallbackDesc.savedCardId && isUuid(fallbackDesc.savedCardId)) {
+                      collectedCardIds.add(fallbackDesc.savedCardId)
                     }
                     if (toolName === 'save_product_card' && ok) {
                       emitStep('verify', 'Verifying Product Card & Photo', 'done', desc.detail)
                     }
                     emitActivity(ok ? (toolName === 'save_product_card' ? 'verify' : 'search') : 'note', desc.title, desc.detail)
+
+                    // Immediately bind & finish as soon as save_product_card saves a valid card!
+                    if (toolName === 'save_product_card' && ok && collectedCardIds.size > 0) {
+                      shortCircuited = true
+                      await reader.cancel().catch(() => {})
+                      abortCtrl.abort()
+                      break
+                    }
                   } else if (evName === 'done') {
                     const rawCards = Array.isArray(payload.productCards)
                       ? (payload.productCards as Array<Record<string, unknown>>)
@@ -610,6 +790,7 @@ export const POST: RequestHandler = async ({ locals, params, request, url }) => 
                     emitActivity('error', 'Research encountered an issue', warning)
                   }
                 }
+                if (shortCircuited) break
               }
             }
           } catch (err) {
@@ -683,18 +864,30 @@ export const POST: RequestHandler = async ({ locals, params, request, url }) => 
         }
 
         if (!matchedProduct) {
-          emitStep('search', 'Searching Nutrition Labels & Stores', 'error', 'No verified product found')
-          emitStep('verify', 'Verifying Product Card & Photo', 'error', 'Try a shorter brand + product name')
-          const hydrated = await hydrateSingleFoodLog(db, parentLog)
-          const currentItem = hydrated.items.find((i) => i.id === existingItem.id) ?? existingItem
+          emitStep('search', 'Searching Nutrition Labels & Stores', 'done', 'Using smart AI nutrition estimate')
+          emitStep('verify', 'Verifying Product Card & Photo', 'done', `Estimated nutrition for "${searchQuery}"`)
+          emitActivity('verify', 'Estimating realistic macros', `Approximating portions & calories for "${searchQuery}"`)
+          emitStep('bind', 'Updating Meal & Macros', 'running', 'Saving estimated nutrition & recalculating meal…')
+
+          const estimated = await applyAiEstimateToLogItem(
+            db,
+            householdId,
+            params.id,
+            params.itemId,
+            searchQuery,
+            existingItem,
+            safeOverrides,
+          )
+          emitStep('bind', 'Updating Meal & Macros', 'done', `Estimated ~${Math.round(estimated.item.calories)} kcal`)
+          emitActivity('verify', 'Meal updated with AI estimate', `${Math.round(estimated.item.calories)} kcal · ${Math.round(estimated.item.proteinG)}g P`)
+
           send('done', {
             ok: true,
-            matched: false,
-            via: 'none',
-            warning: warning ?? `Could not find a verified Product Card for "${searchQuery}" — try a shorter brand + product name.`,
-            item: currentItem,
+            matched: true,
+            via: 'ai-estimate',
+            item: estimated.item,
             product: null,
-            log: hydrated,
+            log: estimated.log,
           })
           return
         }
@@ -782,15 +975,21 @@ export const POST: RequestHandler = async ({ locals, params, request, url }) => 
     }
 
     if (!matchedProduct) {
-      const hydrated = await hydrateSingleFoodLog(db, parentLog)
-      const currentItem = hydrated.items.find((i) => i.id === existingItem.id) ?? existingItem
+      const estimated = await applyAiEstimateToLogItem(
+        db,
+        householdId,
+        params.id,
+        params.itemId,
+        searchQuery,
+        existingItem,
+        safeOverrides,
+      )
       return apiOk({
-        matched: false,
-        via: 'none',
-        warning: warning ?? `Could not find a verified active Product Card for "${searchQuery}" yet.`,
-        item: currentItem,
+        matched: true,
+        via: 'ai-estimate',
+        item: estimated.item,
         product: null,
-        log: hydrated,
+        log: estimated.log,
       })
     }
 

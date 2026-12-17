@@ -117,7 +117,7 @@ export const COMPANION_SHOP_ITEMS: readonly CompanionShopItem[] = [
   { id: 'chef-hat', name: 'Miso Chef Toque', description: 'Classic pixel kitchen hat earned through home cooking.', costCoins: 40, minLevel: 2 },
   { id: 'shades', name: 'Cool Pixel Shades', description: 'Effortless sunset shades for high-streak days.', costCoins: 55, minLevel: 2 },
   { id: 'sprout-gold', name: 'Golden Leaf Sprout', description: 'Rare shimmering sprout glow.', costCoins: 80, minLevel: 3 },
-  { id: 'crown', name: 'Nomkin Hearth Crown', description: 'Royal crown of household consistency.', costCoins: 120, minLevel: 5 },
+  { id: 'crown', name: 'Nomkin Gold Crown', description: 'Royal crown of household consistency.', costCoins: 120, minLevel: 5 },
 ]
 
 export interface BadgeEvaluationStats {

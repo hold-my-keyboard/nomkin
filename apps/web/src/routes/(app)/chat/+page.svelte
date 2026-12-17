@@ -362,9 +362,13 @@
   let liveActor = $state<NomkinStaffMember>(NOMKIN_STAFF.chat)
   let liveMood = $state<NomkinMood>('dance')
   let liveSpeech = $state('Listening carefully…')
+  let activeToolStaff = $state<NomkinStaffMember | null>(null)
+  let activeToolLabel = $state('')
   let liveStreamedText = $state('')
   let activeStreamAbort: AbortController | null = null
   let pendingStreamBuffer = ''
+  let lastStreamStep = 0
+  let needsParagraphBreak = false
   let streamFlushTimer: ReturnType<typeof setTimeout> | null = null
 
   function flushStreamBuffer() {
@@ -466,12 +470,8 @@
     return 'Private to you · Ask anything or drop a photo'
   })
 
-  // 3-Buddy Party Lineup: selected buddy stands center stage flanked cleanly by 2 crewmates
-  const partyLineup = $derived.by(() => {
-    const selected = assistantFor(selectedAgentId)
-    const others = ASSISTANTS.filter((a) => a.id !== selected.id)
-    return [others[0] ?? ASSISTANTS[1]!, selected, others[1] ?? ASSISTANTS[2]!] as const
-  })
+  // Full 5-Buddy Squad Lineup: matches the top header pills 1-to-1 so there's zero mascot confusion
+  const partyLineup = ASSISTANTS
 
   // Household AI Memories Popover
   let memoriesOpen = $state(false)
@@ -1203,6 +1203,8 @@
     sending = true
     pendingStreamBuffer = ''
     liveStreamedText = ''
+    lastStreamStep = 0
+    needsParagraphBreak = false
     activeStreamAbort?.abort()
     const streamCtrl = new AbortController()
     activeStreamAbort = streamCtrl
@@ -1212,10 +1214,14 @@
       liveActor = NOMKIN_STAFF.vision
       liveMood = 'wiggle'
       liveSpeech = 'Zooming in on your attached photo…'
+      activeToolStaff = NOMKIN_STAFF.vision
+      activeToolLabel = 'Inspecting your attached photo…'
     } else {
       liveActor = baseStaff
       liveMood = 'dance'
       liveSpeech = baseStaff.quips[0] ?? 'On it!'
+      activeToolStaff = baseStaff
+      activeToolLabel = baseStaff.quips[0] ?? 'Thinking…'
     }
 
     messages = [
@@ -1308,7 +1314,13 @@
             data.args && typeof data.args === 'object'
               ? String((data.args as Record<string, unknown>).query ?? (data.args as Record<string, unknown>).title ?? '')
               : ''
-          liveSpeech = friendlyToolSpeech(tName, argHint)
+          const speech = friendlyToolSpeech(tName, argHint)
+          liveSpeech = speech
+          activeToolStaff = st
+          activeToolLabel = speech
+          if (pendingStreamBuffer.trim().length > 0) {
+            needsParagraphBreak = true
+          }
           if (isNearBottom()) void scrollToBottom(false)
         } else if (eventType === 'tool_end' || eventType === 'tool_result') {
           const tName = typeof data.toolName === 'string' ? data.toolName : typeof data.name === 'string' ? data.name : ''
@@ -1317,10 +1329,14 @@
             liveActor = NOMKIN_STAFF.chat
             liveMood = 'celebrate'
             liveSpeech = tName === 'send_family_message' ? 'Delivered to your family!' : 'Inbox updated!'
+            activeToolStaff = NOMKIN_STAFF.chat
+            activeToolLabel = liveSpeech
           } else if (tName === 'get_day_food_logs') {
             liveActor = NOMKIN_STAFF.chat
             liveMood = 'think'
             liveSpeech = 'Reviewed your food log — putting totals together…'
+            activeToolStaff = NOMKIN_STAFF.chat
+            activeToolLabel = liveSpeech
           } else if (
             tName === 'log_meal_capture' ||
             tName === 'log_food' ||
@@ -1329,9 +1345,12 @@
             tName === 'update_member_targets'
           ) {
             logsTouched = true
-            liveActor = tName === 'update_member_targets' ? NOMKIN_STAFF.chat : NOMKIN_STAFF.chef
+            const st = tName === 'update_member_targets' ? NOMKIN_STAFF.chat : NOMKIN_STAFF.chef
+            liveActor = st
             liveMood = 'celebrate'
             liveSpeech = tName === 'update_member_targets' ? 'Targets updated!' : 'Food log updated! Wrapping up my reply…'
+            activeToolStaff = st
+            activeToolLabel = liveSpeech
           } else {
             liveMood = 'dance'
           }
@@ -1341,11 +1360,24 @@
           const delta = typeof data.delta === 'string' ? data.delta : typeof data.text === 'string' ? data.text : ''
           if (delta) {
             const pinned = isNearBottom()
+            const stepNum = typeof data.step === 'number' ? data.step : 0
+            const crossedStep = stepNum > 0 && lastStreamStep > 0 && stepNum !== lastStreamStep
+            if (
+              (needsParagraphBreak || crossedStep) &&
+              pendingStreamBuffer.length > 0 &&
+              !/\n\s*$/.test(pendingStreamBuffer) &&
+              !/^\s/.test(delta)
+            ) {
+              pendingStreamBuffer += '\n\n'
+            }
+            needsParagraphBreak = false
+            if (stepNum > 0) lastStreamStep = stepNum
             pendingStreamBuffer += delta
             scheduleStreamFlush()
             liveActor = baseStaff
             liveMood = 'dance'
             liveSpeech = 'Writing back…'
+            activeToolLabel = ''
             if (pinned) void scrollToBottom(false)
           }
         } else if (eventType === 'done') {
@@ -1997,8 +2029,8 @@
       {:else if messages.length === 0}
         <!-- Alive Interactive RPG-Party Empty State -->
         <div class="mx-auto flex min-h-full w-full max-w-3xl flex-col items-center justify-center px-4 py-6 sm:px-6 text-center">
-          <!-- Interactive 3-Buddy Party Lineup -->
-          <div class="mb-4 flex items-end justify-center gap-5 sm:gap-8">
+          <!-- Interactive 5-Buddy Squad Lineup -->
+          <div class="mb-4 flex flex-wrap items-end justify-center gap-4 sm:gap-6">
             {#each partyLineup as buddy (buddy.id)}
               {@const isCenter = buddy.id === selectedAgentId}
               <button
@@ -2012,10 +2044,11 @@
                     : 'opacity-75 hover:opacity-100 hover:-translate-y-1'
                 }`}
               >
-                <NomkinActor
+                <NomkinPixelSprite
                   staff={buddy.staffId}
                   mood={isCenter ? 'dance' : 'idle'}
                   size={isCenter ? 'lg' : 'md'}
+                  animate={true}
                 />
                 <span
                   class={`mt-1.5 text-xs leading-tight transition ${
@@ -2366,28 +2399,34 @@
             {/if}
           {/each}
 
-          <!-- Live Tool Activity + Real-Time Streaming Reply -->
+          <!-- Steady Live Reply Row (Selected buddy stays on avatar; active helper shown cleanly inline) -->
           {#if sending}
-            <div class="space-y-3 py-1" aria-live="polite">
-              {#if liveStreamedText}
-                {@const staff = NOMKIN_STAFF[assistant.staffId]}
-                <div class="flex items-start gap-3">
-                  <img src={staff.sprite} alt={staff.name} class="mt-0.5 h-8 w-8 shrink-0 pixel-art" />
-                  <div class="min-w-0 flex-1 text-sm text-fg">
+            {@const baseStaff = NOMKIN_STAFF[assistant.staffId]}
+            {@const helperStaff = activeToolStaff ?? baseStaff}
+            <div class="flex items-start gap-3 py-1" aria-live="polite">
+              <div class="mt-0.5 shrink-0">
+                <NomkinPixelSprite staff={assistant.staffId} mood={liveMood} size="sm" animate={true} />
+              </div>
+              <div class="min-w-0 flex-1 space-y-2">
+                {#if activeToolLabel || !liveStreamedText}
+                  <div class="inline-flex max-w-full items-center gap-2 rounded-full border border-border bg-surface-raised/90 px-2.5 py-1 text-xs text-muted shadow-2xs">
+                    <NomkinPixelSprite staff={helperStaff.id} mood={liveMood} size="xs" animate={true} />
+                    <span class="font-bold text-fg shrink-0">{helperStaff.name}</span>
+                    <span class="truncate">{activeToolLabel || liveSpeech}</span>
+                    <span class="flex gap-0.5 shrink-0">
+                      <span class="h-1 w-1 rounded-full bg-primary animate-bounce" style="animation-delay:0ms"></span>
+                      <span class="h-1 w-1 rounded-full bg-gold animate-bounce" style="animation-delay:140ms"></span>
+                      <span class="h-1 w-1 rounded-full bg-xp animate-bounce" style="animation-delay:280ms"></span>
+                    </span>
+                  </div>
+                {/if}
+                {#if liveStreamedText}
+                  <div class="text-sm text-fg">
                     <MarkdownView content={liveStreamedText} />
                     <span class="inline-block h-3.5 w-1.5 align-middle rounded-xs bg-primary/70 animate-pulse ml-0.5"></span>
                   </div>
-                </div>
-              {:else}
-                <NomkinActor
-                  staff={liveActor}
-                  mood={liveMood}
-                  thinking={true}
-                  showRole={true}
-                  size="md"
-                  speech={liveSpeech}
-                />
-              {/if}
+                {/if}
+              </div>
             </div>
           {/if}
         </div>

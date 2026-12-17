@@ -114,7 +114,7 @@ export const NOMKIN_STAFF: Record<NomkinStaffId, NomkinStaffMember> = {
     id: 'coach',
     name: 'Bolt',
     role: 'Movement Coach',
-    sprite: '/brand/staff/chat.png',
+    sprite: '/brand/staff/coach.png',
     defaultMood: 'workout',
     bubbleAccent: 'border-streak/45',
     quips: [
@@ -128,7 +128,7 @@ export const NOMKIN_STAFF: Record<NomkinStaffId, NomkinStaffMember> = {
     id: 'keeper',
     name: 'Tally',
     role: 'Quest Keeper',
-    sprite: '/brand/staff/chat.png',
+    sprite: '/brand/staff/keeper.png',
     bubbleAccent: 'border-level/45',
     defaultMood: 'dance',
     quips: [
@@ -315,7 +315,7 @@ export function routeIdleTips(pathname: string): readonly string[] {
     return [
       'Tap any 15-minute slot on the timeline to log what you ate!',
       'Homemade meals auto-split into ingredients — tap any pill to save it as a recipe!',
-      'Drag me around the page or chat with me anytime!',
+      'Tap any ingredient row to estimate or refine macros with one click!',
     ]
   }
   if (pathname.startsWith('/groceries')) {
@@ -361,7 +361,7 @@ export function routeIdleTips(pathname: string): readonly string[] {
   return [
     'Your daily rollup stays live — jump to Food Log whenever you’re ready to add a meal!',
     'Click any bar on the 7-Day Trend to jump straight to that day’s timeline.',
-    'Tap me anytime or drag me wherever you want on the page!',
+    'Ask Pip, Miso, Dash, Bolt, or Tally in Crew Chat whenever you want a quick hand!',
   ]
 }
 

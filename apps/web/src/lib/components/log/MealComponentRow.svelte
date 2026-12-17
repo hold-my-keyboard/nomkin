@@ -392,9 +392,11 @@
         swapDrawerOpen = false
         triggerResolvedFlash()
         onToast?.(
-          res.product
-            ? `Verified ${res.product.brand ? `${res.product.brand} ` : ''}${res.product.name}`
-            : 'Matched real product card',
+          res.via === 'ai-estimate'
+            ? `Estimated ${res.item.name} (~${Math.round(res.item.calories)} kcal)`
+            : res.product
+              ? `Verified ${res.product.brand ? `${res.product.brand} ` : ''}${res.product.name}`
+              : 'Matched real product card',
           'success',
         )
       } else {
@@ -531,6 +533,13 @@
           </span>
         {:else if item.enrichmentStatus === 'verified'}
           <CheckCircle2 class="h-3.5 w-3.5 shrink-0 text-success/85" aria-label="Verified" />
+        {:else if item.enrichmentStatus === 'estimated'}
+          <span
+            class="inline-flex items-center rounded-full bg-surface-raised px-1.5 py-0.25 text-[10px] font-medium text-muted"
+            title={item.notes || 'AI nutrition estimate — click Match / Look Up anytime to swap'}
+          >
+            ~ Est.
+          </span>
         {/if}
       </div>
 
@@ -799,7 +808,7 @@
                 swapDrawerOpen = false
               }
             }}
-            placeholder={`Type exact brand/product (e.g. "Mission Carb Balance 8\\" tortilla")…`}
+            placeholder="Describe loosely or name a brand (e.g. cheesy rice packet, Sweet Baby Ray’s)…"
             class={`w-full rounded-lg bg-surface-raised/95 pl-8 pr-7 text-xs text-fg placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-primary/45 ${variant === 'mobile' ? 'h-9' : 'h-8'}`}
           />
           {#if lookupQuery}
@@ -826,7 +835,7 @@
           title={`Research "${lookupQuery.trim() || item.name}" with AI`}
         >
           <Sparkles class="h-3.5 w-3.5" />
-          <span>{lookupQuery.trim() ? 'Look Up' : 'Research'}</span>
+          <span>{lookupQuery.trim() ? 'Estimate / Look Up' : 'Research'}</span>
         </Button>
       </form>
 

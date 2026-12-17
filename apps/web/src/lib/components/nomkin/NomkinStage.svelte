@@ -14,12 +14,10 @@
   import {
     friendlyJobError,
     humanizeJobTitle,
-    routeIdleTips,
     staffForJobType,
     type NomkinMood,
     type NomkinStaffMember,
   } from '$lib/client/nomkin-staff'
-  import NomkinHearthDock from './NomkinHearthDock.svelte'
   import NomkinPixelSprite from './NomkinPixelSprite.svelte'
 
   interface Props {
@@ -224,7 +222,6 @@
 
   const currentPath = $derived(page.url.pathname)
   const isChatRoute = $derived(currentPath === '/chat' || currentPath.startsWith('/chat/'))
-  const currentTips = $derived(routeIdleTips(currentPath))
 
   // Deduplicate active jobs by ID and collapse duplicate jobs per staff role into one sprite + badge!
   const dedupedActiveJobs = $derived.by(() => {
@@ -370,6 +367,20 @@
       idleSnoozed = false
     }
 
+    const onSnoozeStorage = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ snoozed?: boolean }>).detail
+      if (typeof detail?.snoozed === 'boolean') {
+        idleSnoozed = detail.snoozed
+        return
+      }
+      try {
+        idleSnoozed = window.localStorage.getItem(SNOOZE_KEY) === '1'
+      } catch {
+        idleSnoozed = false
+      }
+    }
+    window.addEventListener('nomkin:crew-snooze-changed', onSnoozeStorage)
+
     const onResize = () => {
       vw = window.innerWidth
       vh = window.innerHeight
@@ -387,6 +398,7 @@
     }, 1000)
 
     return () => {
+      window.removeEventListener('nomkin:crew-snooze-changed', onSnoozeStorage)
       window.removeEventListener('resize', onResize)
       clearInterval(tickTimer)
     }
@@ -752,16 +764,60 @@
     </div>
   {/if}
 
-  <!-- 4. CALM HEARTH DOCK (Hosts resting crew + unanchored background jobs cleanly out of the way!) -->
-  <NomkinHearthDock
-    dockedJobs={splitActive.docked}
-    totalActiveCount={dedupedActiveJobs.length}
-    snoozed={idleSnoozed}
-    {isChatRoute}
-    {now}
-    tips={currentTips}
-    onToggleSnooze={toggleSnooze}
-    {onOpenQueue}
-    {onCancelJob}
-  />
+  <!-- 4. ACTIVE-ONLY FLOATING CORNER PILL (Rendered ONLY when background jobs have no on-page anchor; disappears when idle!) -->
+  {#if splitActive.docked.length > 0 && !idleSnoozed}
+    {@const leadJob = splitActive.docked[0]!}
+    {@const leadStaff = staffForJobType(leadJob.jobType)}
+    {@const leadSec = elapsedSec(leadJob)}
+    <div
+      class={`pointer-events-auto fixed z-[44] ${
+        isChatRoute ? 'top-16 right-3 sm:right-4' : 'bottom-[5.25rem] right-3 md:bottom-4 md:right-4'
+      }`}
+    >
+      <div class="flex items-center gap-2.5 rounded-2xl border border-primary/45 bg-surface/96 px-3 py-2 shadow-xl backdrop-blur-md">
+        <button
+          type="button"
+          onclick={() => onOpenQueue?.()}
+          title={`${leadStaff.name} · ${humanizeJobTitle(leadJob.title)}`}
+          class="flex items-center gap-2.5 min-w-0 text-left cursor-pointer"
+        >
+          <NomkinPixelSprite staff={leadStaff.id} mood={leadStaff.defaultMood} size="xs" animate={true} />
+          <div class="min-w-0 max-w-[11rem]">
+            <div class="flex items-center gap-1.5">
+              <span class="text-[11px] font-extrabold text-fg truncate">{leadStaff.name}</span>
+              {#if dedupedActiveJobs.length > 1}
+                <span class="rounded-full bg-primary/15 px-1.5 text-[9px] font-bold text-primary tabular-nums">
+                  {dedupedActiveJobs.length}
+                </span>
+              {/if}
+              <span class="font-mono text-[10px] text-muted tabular-nums">{leadSec}s</span>
+            </div>
+            <p class="text-[10px] text-muted truncate">
+              {leadJob.currentStep?.trim() || humanizeJobTitle(leadJob.title)}
+            </p>
+          </div>
+        </button>
+        {#if onCancelJob && leadSec >= 30}
+          <button
+            type="button"
+            onclick={() => onCancelJob(leadJob)}
+            title="Cancel task"
+            aria-label="Cancel background task"
+            class="inline-flex h-6 w-6 items-center justify-center rounded-lg border border-border text-muted hover:border-danger/50 hover:text-danger cursor-pointer"
+          >
+            <Ban class="h-3 w-3" />
+          </button>
+        {/if}
+        <button
+          type="button"
+          onclick={() => (dismissedActiveSig = activeSig)}
+          aria-label="Hide floating indicator"
+          title="Hide indicator (view anytime in Crew Queue)"
+          class="inline-flex h-6 w-6 items-center justify-center rounded-lg text-muted hover:bg-hover hover:text-fg cursor-pointer"
+        >
+          <X class="h-3 w-3" />
+        </button>
+      </div>
+    </div>
+  {/if}
 </div>

@@ -1,4 +1,5 @@
 export * from './nutrition'
+export * from './food-estimator'
 export * from './timezone'
 export * from './exercise'
 export * from './habits'

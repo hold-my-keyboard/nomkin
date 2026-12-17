@@ -75,6 +75,7 @@ export type AgentProgressEvent =
       ok: boolean
       durationMs: number
       summary: string
+      productId?: string
       raw?: unknown
     }
   | { type: 'store_found'; store: ScoutDiscoveredStore }
@@ -1525,6 +1526,14 @@ export function createAgentRunner(params: {
             summary = r.error.slice(0, 140)
           }
         }
+        let savedProductId: string | undefined
+        if (call.name === 'save_product_card' && result.ok) {
+          const r = result.raw && typeof result.raw === 'object' ? (result.raw as Record<string, unknown>) : null
+          const prod = r?.product && typeof r.product === 'object' ? (r.product as Record<string, unknown>) : r
+          if (typeof prod?.id === 'string') {
+            savedProductId = prod.id
+          }
+        }
         req.onEvent?.({
           type: 'tool_end',
           step: step + 1,
@@ -1533,6 +1542,7 @@ export function createAgentRunner(params: {
           ok: result.ok,
           durationMs: finishedAt - toolStart,
           summary,
+          ...(savedProductId ? { productId: savedProductId } : {}),
           raw: call.name === 'search_web' ? result.raw : undefined,
         })
 
