@@ -1,11 +1,15 @@
 <script lang="ts">
   import {
     COUNTRY_OPTIONS,
+    DIABETES_TYPE_LABELS,
     calculateDailyTargets,
+    formatGlucoseValue,
     getCountryOption,
+    hasDiabetesManagement,
     inchesToCm,
     inferCountryFromTimeZone,
     listTimeZoneOptions,
+    normalizeDiabetesProfile,
     type DinnerwareProfile,
   } from '@meal-plan/domain'
   import {
@@ -17,13 +21,18 @@
     type SelectOption,
   } from '@meal-plan/ui'
   import {
+    Activity,
     Check,
+    ChevronDown,
+    ChevronRight,
     Copy,
+    Droplets,
     Home,
     Link2,
     Loader2,
     MailPlus,
     Plus,
+    RotateCcw,
     Ruler,
     Save,
     Sprout,
@@ -34,6 +43,11 @@
   } from '@lucide/svelte'
   import { api, type HouseholdDTO, type HouseholdMemberDTO } from '$lib/client/api'
   import { appState, isMemberChild } from '$lib/client/state.svelte'
+  import DiabetesProfileEditor, {
+    buildDiabetesProfilePayload,
+    createDiabetesDraft,
+    type DiabetesProfileDraft,
+  } from '$lib/components/DiabetesProfileEditor.svelte'
 
   const EQUIPMENT_LIST = [
     { id: 'oven', label: 'Oven' },
@@ -167,6 +181,14 @@
   // Pre-Add Spouse Email form
   let spouseName = $state('')
   let spouseEmail = $state('')
+  let spouseDiabetesOpen = $state(false)
+  let spouseDiabetes = $state<DiabetesProfileDraft>(createDiabetesDraft())
+  let spouseCustomMacros = $state(false)
+  let spouseCustomCalories = $state('2000')
+  let spouseCustomProteinG = $state('140')
+  let spouseCustomCarbsG = $state('180')
+  let spouseCustomFatG = $state('65')
+  let spouseCustomFiberG = $state('30')
   let addingSpouse = $state(false)
 
   // Add Managed Kid Profile form
@@ -175,6 +197,8 @@
   let kidWeightLbs = $state(52)
   let kidHeightIn = $state(48)
   let kidActivity = $state<NonNullable<HouseholdMemberDTO['activityLevel']>>('active')
+  let kidDiabetesOpen = $state(false)
+  let kidDiabetes = $state<DiabetesProfileDraft>(createDiabetesDraft())
   let addingKid = $state(false)
 
   // Invite Link Generator
@@ -196,6 +220,14 @@
     dislikesText: string
     medicalNotesText: string
     dietaryPrefsText: string
+    useCustomOverride: boolean
+    customCalories: number
+    customProteinG: number
+    customCarbsG: number
+    customFatG: number
+    customFiberG: number
+    diabetesOpen: boolean
+    diabetes: DiabetesProfileDraft
   }>({
     displayName: '',
     birthYear: 1990,
@@ -208,6 +240,14 @@
     dislikesText: '',
     medicalNotesText: '',
     dietaryPrefsText: '',
+    useCustomOverride: false,
+    customCalories: 2000,
+    customProteinG: 140,
+    customCarbsG: 200,
+    customFatG: 65,
+    customFiberG: 30,
+    diabetesOpen: false,
+    diabetes: createDiabetesDraft(),
   })
   let savingMember = $state(false)
 
@@ -233,6 +273,45 @@
       isChild: editingMember?.role === 'child',
     })
   })
+
+  const effectiveDraftTargets = $derived.by(() => {
+    const editingMember = members.find((m) => m.id === editingMemberId)
+    const isKid = editingMember ? isMemberChild(editingMember) : false
+    if (!isKid && memberDraft.useCustomOverride) {
+      return {
+        dailyCalories: Math.max(1200, Math.min(10000, Math.round(Number(memberDraft.customCalories) || previewTargets.dailyCalories))),
+        proteinG: Math.max(20, Math.min(600, Math.round(Number(memberDraft.customProteinG) || previewTargets.proteinG))),
+        carbsG: Math.max(20, Math.min(1200, Math.round(Number(memberDraft.customCarbsG) || previewTargets.carbsG))),
+        fatG: Math.max(20, Math.min(400, Math.round(Number(memberDraft.customFatG) || previewTargets.fatG))),
+        fiberG: Math.max(10, Math.min(150, Math.round(Number(memberDraft.customFiberG) || previewTargets.fiberG))),
+      }
+    }
+    return {
+      dailyCalories: previewTargets.dailyCalories,
+      proteinG: previewTargets.proteinG,
+      carbsG: previewTargets.carbsG,
+      fatG: previewTargets.fatG,
+      fiberG: previewTargets.fiberG,
+    }
+  })
+
+  function formatMemberDiabetesBadge(member: HouseholdMemberDTO): string {
+    const dp = normalizeDiabetesProfile(member.diabetesProfileJson)
+    if (dp.diabetesType === 'none') return 'Diabetes Care'
+    const shortLabel =
+      dp.diabetesType === 'type1'
+        ? 'Type 1'
+        : dp.diabetesType === 'type2'
+          ? 'Type 2'
+          : DIABETES_TYPE_LABELS[dp.diabetesType]
+    const low = formatGlucoseValue(dp.targetLowMgDl, dp.glucoseUnit)
+    const high = formatGlucoseValue(dp.targetHighMgDl, dp.glucoseUnit)
+    const parts = [shortLabel, `${low}–${high} ${dp.glucoseUnit}`]
+    if (dp.perMealCarbTargetG != null) {
+      parts.push(`≤${dp.perMealCarbTargetG}g carbs/meal`)
+    }
+    return parts.join(' · ')
+  }
 
   let loadedUserId: string | null = null
 
@@ -306,20 +385,45 @@
     }
   }
 
+  function parseOverrideInt(raw: string, min: number, max: number): number | undefined {
+    const trimmed = raw.trim()
+    if (!trimmed) return undefined
+    const n = Math.round(Number(trimmed))
+    if (!Number.isFinite(n)) return undefined
+    return Math.max(min, Math.min(max, n))
+  }
+
   async function handlePreAddSpouse(e: SubmitEvent) {
     e.preventDefault()
     if (!canEdit || !spouseName.trim() || !spouseEmail.trim()) return
     addingSpouse = true
     try {
+      const customTargetOverrides = spouseCustomMacros
+        ? {
+            dailyCalorieTarget: parseOverrideInt(spouseCustomCalories, 1200, 10000),
+            dailyProteinTargetG: parseOverrideInt(spouseCustomProteinG, 20, 600),
+            dailyCarbsTargetG: parseOverrideInt(spouseCustomCarbsG, 20, 1200),
+            dailyFatTargetG: parseOverrideInt(spouseCustomFatG, 20, 400),
+            dailyFiberTargetG: parseOverrideInt(spouseCustomFiberG, 10, 150),
+          }
+        : undefined
+
       await api.addMember({
         displayName: spouseName.trim(),
         pendingEmail: spouseEmail.trim().toLowerCase(),
         role: 'adult',
         isManagedProfile: false,
         goalKind: 'maintain',
+        ...(customTargetOverrides ? { customTargetOverrides } : {}),
+        ...(spouseDiabetes.diabetesType !== 'none'
+          ? { diabetesProfileJson: buildDiabetesProfilePayload(spouseDiabetes) }
+          : {}),
       })
       spouseName = ''
       spouseEmail = ''
+      spouseDiabetes = createDiabetesDraft()
+      spouseDiabetesOpen = false
+      spouseCustomMacros = false
       appState.pushToast('Pre-added spouse email — they will auto-join on sign-in!', 'success')
       await loadFamily()
       await appState.refreshSession()
@@ -346,8 +450,13 @@
         heightCm,
         activityLevel: kidActivity,
         goalKind: 'child_growth',
+        ...(kidDiabetes.diabetesType !== 'none'
+          ? { diabetesProfileJson: buildDiabetesProfilePayload(kidDiabetes) }
+          : {}),
       })
       kidName = ''
+      kidDiabetes = createDiabetesDraft()
+      kidDiabetesOpen = false
       appState.pushToast('Added managed kid profile with growth-positive guardrails!', 'success')
       await loadFamily()
       await appState.refreshSession()
@@ -385,23 +494,86 @@
 
   function startEditMember(m: HouseholdMemberDTO) {
     editingMemberId = m.id
+    const kid = isMemberChild(m)
+    const birthYear = m.birthYear ?? (kid ? new Date().getFullYear() - 8 : 1990)
+    const sex = m.sex ?? 'unspecified'
+    const heightCm = m.heightCm ?? 172
+    const weightKg = m.weightKg ?? 75
+    const activityLevel = m.activityLevel ?? 'moderate'
+    const goalKind = kid ? 'child_growth' : (m.goalKind ?? 'maintain')
+
+    const ageYears = Math.max(2, new Date().getFullYear() - birthYear)
+    const formula = calculateDailyTargets({
+      ageYears,
+      sex,
+      heightCm,
+      weightKg,
+      activityLevel,
+      goal: goalKind,
+      isChild: kid,
+    })
+
+    const savedCal = m.dailyCalorieTarget ?? formula.dailyCalories
+    const savedPro = m.dailyProteinTargetG ?? formula.proteinG
+    const savedCarb = m.dailyCarbsTargetG ?? formula.carbsG
+    const savedFat = m.dailyFatTargetG ?? formula.fatG
+    const savedFib = m.dailyFiberTargetG ?? formula.fiberG
+
+    const diverges =
+      !kid &&
+      ((m.dailyCalorieTarget != null && Math.abs(savedCal - formula.dailyCalories) > 25) ||
+        (m.dailyProteinTargetG != null && Math.abs(savedPro - formula.proteinG) > 8) ||
+        (m.dailyCarbsTargetG != null && Math.abs(savedCarb - formula.carbsG) > 10) ||
+        (m.dailyFatTargetG != null && Math.abs(savedFat - formula.fatG) > 6) ||
+        (m.dailyFiberTargetG != null && Math.abs(savedFib - formula.fiberG) > 4))
+
     memberDraft = {
       displayName: m.displayName,
-      birthYear: m.birthYear ?? (m.role === 'child' ? new Date().getFullYear() - 8 : 1990),
-      sex: m.sex ?? 'unspecified',
-      heightCm: m.heightCm ?? 172,
-      weightKg: m.weightKg ?? 75,
-      activityLevel: m.activityLevel ?? 'moderate',
-      goalKind: m.role === 'child' ? 'child_growth' : (m.goalKind ?? 'maintain'),
+      birthYear,
+      sex,
+      heightCm,
+      weightKg,
+      activityLevel,
+      goalKind,
       allergiesText: (m.allergies ?? []).join(', '),
       dislikesText: (m.dislikes ?? []).join(', '),
       medicalNotesText: (m.medicalNotes ?? []).join(', '),
       dietaryPrefsText: (m.dietaryPreferences ?? []).join(', '),
+      useCustomOverride: diverges,
+      customCalories: savedCal,
+      customProteinG: savedPro,
+      customCarbsG: savedCarb,
+      customFatG: savedFat,
+      customFiberG: savedFib,
+      diabetesOpen: hasDiabetesManagement(m),
+      diabetes: createDiabetesDraft(m.diabetesProfileJson),
     }
+  }
+
+  function toggleMemberCustomOverride(enabled: boolean) {
+    memberDraft.useCustomOverride = enabled
+    if (enabled) {
+      memberDraft.customCalories = previewTargets.dailyCalories
+      memberDraft.customProteinG = previewTargets.proteinG
+      memberDraft.customCarbsG = previewTargets.carbsG
+      memberDraft.customFatG = previewTargets.fatG
+      memberDraft.customFiberG = previewTargets.fiberG
+    }
+  }
+
+  function resetMemberToFormula() {
+    memberDraft.useCustomOverride = false
+    memberDraft.customCalories = previewTargets.dailyCalories
+    memberDraft.customProteinG = previewTargets.proteinG
+    memberDraft.customCarbsG = previewTargets.carbsG
+    memberDraft.customFatG = previewTargets.fatG
+    memberDraft.customFiberG = previewTargets.fiberG
   }
 
   async function saveMemberEdit(id: string) {
     if (!canEdit) return
+    const targetMember = members.find((m) => m.id === id)
+    const kid = targetMember ? isMemberChild(targetMember) : false
     savingMember = true
     const splitCsv = (s: string) =>
       s
@@ -409,6 +581,23 @@
         .map((x) => x.trim())
         .filter(Boolean)
     try {
+      const targetPatch =
+        !kid && memberDraft.useCustomOverride
+          ? {
+              recalculateTargets: false,
+              customTargetOverrides: {
+                dailyCalorieTarget: effectiveDraftTargets.dailyCalories,
+                dailyProteinTargetG: effectiveDraftTargets.proteinG,
+                dailyCarbsTargetG: effectiveDraftTargets.carbsG,
+                dailyFatTargetG: effectiveDraftTargets.fatG,
+                dailyFiberTargetG: effectiveDraftTargets.fiberG,
+              },
+            }
+          : {
+              recalculateTargets: true,
+              customTargetOverrides: null,
+            }
+
       await api.updateMember(id, {
         displayName: memberDraft.displayName.trim(),
         birthYear: memberDraft.birthYear,
@@ -416,19 +605,16 @@
         heightCm: memberDraft.heightCm,
         weightKg: memberDraft.weightKg,
         activityLevel: memberDraft.activityLevel,
-        goalKind: memberDraft.goalKind,
-        dailyCalorieTarget: previewTargets.dailyCalories,
-        dailyProteinTargetG: previewTargets.proteinG,
-        dailyCarbsTargetG: previewTargets.carbsG,
-        dailyFatTargetG: previewTargets.fatG,
-        dailyFiberTargetG: previewTargets.fiberG,
+        goalKind: kid ? 'child_growth' : memberDraft.goalKind,
+        ...targetPatch,
         allergies: splitCsv(memberDraft.allergiesText),
         dislikes: splitCsv(memberDraft.dislikesText),
         medicalNotes: splitCsv(memberDraft.medicalNotesText),
         dietaryPreferences: splitCsv(memberDraft.dietaryPrefsText),
+        diabetesProfileJson: buildDiabetesProfilePayload(memberDraft.diabetes),
       })
       editingMemberId = null
-      appState.pushToast('Updated family profile & daily targets', 'success')
+      appState.pushToast('Updated family profile, targets & diabetes settings', 'success')
       await loadFamily()
       await appState.refreshSession()
     } catch (err) {
@@ -594,6 +780,68 @@
           placeholder="spouse@example.com"
           class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg disabled:opacity-60"
         />
+
+        <!-- Collapsible Custom Daily Macro Overrides (Adult) -->
+        <div class="rounded-lg border border-border bg-surface-raised/60 p-2 space-y-2">
+          <Switch
+            checked={spouseCustomMacros}
+            disabled={!canEdit}
+            label="Custom Daily Macro Overrides"
+            onchange={(checked) => (spouseCustomMacros = checked)}
+          />
+          {#if spouseCustomMacros}
+            <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5 pt-1 border-t border-border">
+              <label class="space-y-0.5">
+                <span class="text-[10px] text-muted">Calories</span>
+                <input type="number" min="1200" max="10000" bind:value={spouseCustomCalories} disabled={!canEdit} class="h-8 w-full rounded border border-input bg-surface px-2 text-fg tabular-nums" />
+              </label>
+              <label class="space-y-0.5">
+                <span class="text-[10px] text-muted">Protein (g)</span>
+                <input type="number" min="20" max="600" bind:value={spouseCustomProteinG} disabled={!canEdit} class="h-8 w-full rounded border border-input bg-surface px-2 text-fg tabular-nums" />
+              </label>
+              <label class="space-y-0.5">
+                <span class="text-[10px] text-muted">Carbs (g)</span>
+                <input type="number" min="20" max="1200" bind:value={spouseCustomCarbsG} disabled={!canEdit} class="h-8 w-full rounded border border-input bg-surface px-2 text-fg tabular-nums" />
+              </label>
+              <label class="space-y-0.5">
+                <span class="text-[10px] text-muted">Fat (g)</span>
+                <input type="number" min="20" max="400" bind:value={spouseCustomFatG} disabled={!canEdit} class="h-8 w-full rounded border border-input bg-surface px-2 text-fg tabular-nums" />
+              </label>
+              <label class="space-y-0.5">
+                <span class="text-[10px] text-muted">Fiber (g)</span>
+                <input type="number" min="10" max="150" bind:value={spouseCustomFiberG} disabled={!canEdit} class="h-8 w-full rounded border border-input bg-surface px-2 text-fg tabular-nums" />
+              </label>
+            </div>
+          {/if}
+        </div>
+
+        <!-- Collapsible Diabetes & Blood Sugar Profile -->
+        <div class="rounded-lg border border-border bg-surface-raised/60 overflow-hidden">
+          <button
+            type="button"
+            onclick={() => (spouseDiabetesOpen = !spouseDiabetesOpen)}
+            class="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left font-semibold text-fg hover:bg-hover cursor-pointer"
+          >
+            <span class="flex items-center gap-1.5">
+              <Droplets class="h-3.5 w-3.5 text-primary" />
+              Diabetes &amp; Blood Sugar Profile
+              {#if spouseDiabetes.diabetesType !== 'none'}
+                <Badge tone="primary">{DIABETES_TYPE_LABELS[spouseDiabetes.diabetesType]}</Badge>
+              {/if}
+            </span>
+            {#if spouseDiabetesOpen}
+              <ChevronDown class="h-3.5 w-3.5 text-muted" />
+            {:else}
+              <ChevronRight class="h-3.5 w-3.5 text-muted" />
+            {/if}
+          </button>
+          {#if spouseDiabetesOpen}
+            <div class="border-t border-border p-2.5">
+              <DiabetesProfileEditor bind:draft={spouseDiabetes} disabled={!canEdit} compact={true} />
+            </div>
+          {/if}
+        </div>
+
         <Button type="submit" size="sm" variant="primary" class="w-full" disabled={addingSpouse || !canEdit}>
           <MailPlus class="h-3.5 w-3.5" /> Pre-Add Auto-Join Member
         </Button>
@@ -643,6 +891,34 @@
             />
           </label>
         </div>
+
+        <!-- Collapsible Diabetes & Blood Sugar Profile for Kid -->
+        <div class="rounded-lg border border-border bg-surface-raised/60 overflow-hidden">
+          <button
+            type="button"
+            onclick={() => (kidDiabetesOpen = !kidDiabetesOpen)}
+            class="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left font-semibold text-fg hover:bg-hover cursor-pointer"
+          >
+            <span class="flex items-center gap-1.5">
+              <Droplets class="h-3.5 w-3.5 text-primary" />
+              Diabetes &amp; Blood Sugar Profile
+              {#if kidDiabetes.diabetesType !== 'none'}
+                <Badge tone="primary">{DIABETES_TYPE_LABELS[kidDiabetes.diabetesType]}</Badge>
+              {/if}
+            </span>
+            {#if kidDiabetesOpen}
+              <ChevronDown class="h-3.5 w-3.5 text-muted" />
+            {:else}
+              <ChevronRight class="h-3.5 w-3.5 text-muted" />
+            {/if}
+          </button>
+          {#if kidDiabetesOpen}
+            <div class="border-t border-border p-2.5">
+              <DiabetesProfileEditor bind:draft={kidDiabetes} disabled={!canEdit} compact={true} />
+            </div>
+          {/if}
+        </div>
+
         <Button type="submit" size="sm" variant="secondary" class="w-full" disabled={addingKid || !canEdit}>
           <Sprout class="h-3.5 w-3.5 text-success" /> Add Growth-Positive Kid Profile
         </Button>
@@ -686,6 +962,7 @@
     <div class="space-y-3">
       {#each members as member (member.id)}
         {@const kid = isMemberChild(member)}
+        {@const diabetesActive = hasDiabetesManagement(member)}
         <div class="rounded-xl border border-border bg-surface-raised p-4 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2.5 min-w-0">
@@ -698,6 +975,11 @@
                   <Badge tone={kid ? 'success' : 'primary'} class="capitalize">
                     {kid ? 'Managed Kid · Growth Mode' : member.role}
                   </Badge>
+                  {#if diabetesActive}
+                    <Badge tone="warning">
+                      <Droplets class="h-3 w-3" /> {formatMemberDiabetesBadge(member)}
+                    </Badge>
+                  {/if}
                   {#if member.pendingEmail && !member.userId}
                     <Badge tone="warning">Pending Auto-Join: {member.pendingEmail}</Badge>
                   {/if}
@@ -712,7 +994,15 @@
               </div>
             </div>
 
-            <div class="flex items-center gap-1.5">
+            <div class="flex flex-wrap items-center gap-1.5">
+              {#if diabetesActive}
+                <a
+                  href="/glucose"
+                  class="inline-flex h-8 items-center gap-1 rounded-lg border border-primary/30 bg-sidebar-accent/50 px-2.5 text-xs font-semibold text-sidebar-accent-fg hover:brightness-95 transition"
+                >
+                  <Activity class="h-3.5 w-3.5 text-primary" /> Glucose Log
+                </a>
+              {/if}
               {#if canEdit}
                 <Button
                   size="sm"
@@ -851,20 +1141,135 @@
                 </label>
               </div>
 
+              <!-- Collapsible Diabetes & Blood Sugar Profile -->
+              <div class="rounded-xl border border-border bg-surface overflow-hidden">
+                <button
+                  type="button"
+                  onclick={() => (memberDraft.diabetesOpen = !memberDraft.diabetesOpen)}
+                  class="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left font-semibold text-fg hover:bg-hover transition cursor-pointer"
+                >
+                  <span class="flex flex-wrap items-center gap-2">
+                    <Droplets class="h-3.5 w-3.5 text-primary" />
+                    Diabetes &amp; Blood Sugar Profile
+                    {#if memberDraft.diabetes.diabetesType !== 'none'}
+                      <Badge tone="warning">{DIABETES_TYPE_LABELS[memberDraft.diabetes.diabetesType]}</Badge>
+                    {:else}
+                      <Badge tone="neutral">None</Badge>
+                    {/if}
+                  </span>
+                  {#if memberDraft.diabetesOpen}
+                    <ChevronDown class="h-4 w-4 text-muted" />
+                  {:else}
+                    <ChevronRight class="h-4 w-4 text-muted" />
+                  {/if}
+                </button>
+                {#if memberDraft.diabetesOpen}
+                  <div class="border-t border-border bg-surface-raised/40 p-3">
+                    <DiabetesProfileEditor bind:draft={memberDraft.diabetes} />
+                  </div>
+                {/if}
+              </div>
+
+              <!-- Optional Custom Daily Macro Overrides (Adult only) -->
+              {#if !kid}
+                <div class="rounded-xl border border-border bg-surface p-3 space-y-2.5">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <Switch
+                      checked={memberDraft.useCustomOverride}
+                      label="Custom Daily Macro Overrides"
+                      description="Override formula targets (e.g. set a custom daily carb budget like 135g/day for diabetes management)."
+                      onchange={toggleMemberCustomOverride}
+                    />
+                    {#if memberDraft.useCustomOverride}
+                      <Button type="button" size="sm" variant="ghost" onclick={resetMemberToFormula}>
+                        <RotateCcw class="h-3 w-3" /> Reset to Formula
+                      </Button>
+                    {/if}
+                  </div>
+
+                  {#if memberDraft.useCustomOverride}
+                    <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-2 border-t border-border">
+                      <label class="space-y-1">
+                        <span class="text-[11px] text-muted">Daily Calories (kcal)</span>
+                        <input
+                          type="number"
+                          min="1200"
+                          max="10000"
+                          step="25"
+                          bind:value={memberDraft.customCalories}
+                          class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg tabular-nums"
+                        />
+                      </label>
+                      <label class="space-y-1">
+                        <span class="text-[11px] text-muted">Protein (g)</span>
+                        <input
+                          type="number"
+                          min="20"
+                          max="600"
+                          bind:value={memberDraft.customProteinG}
+                          class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg tabular-nums"
+                        />
+                      </label>
+                      <label class="space-y-1">
+                        <span class="text-[11px] text-muted">Carbs (g)</span>
+                        <input
+                          type="number"
+                          min="20"
+                          max="1200"
+                          bind:value={memberDraft.customCarbsG}
+                          class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg tabular-nums"
+                        />
+                      </label>
+                      <label class="space-y-1">
+                        <span class="text-[11px] text-muted">Fat (g)</span>
+                        <input
+                          type="number"
+                          min="20"
+                          max="400"
+                          bind:value={memberDraft.customFatG}
+                          class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg tabular-nums"
+                        />
+                      </label>
+                      <label class="space-y-1">
+                        <span class="text-[11px] text-muted">Fiber (g)</span>
+                        <input
+                          type="number"
+                          min="10"
+                          max="150"
+                          bind:value={memberDraft.customFiberG}
+                          class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg tabular-nums"
+                        />
+                      </label>
+                    </div>
+                  {/if}
+                </div>
+              {/if}
+
               <!-- Live Target Calculation Preview -->
               <div class="rounded-xl border border-primary/25 bg-sidebar-accent/40 p-3 flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <p class="font-semibold text-sidebar-accent-fg">Calculated Daily Targets Preview</p>
-                  <p class="text-[11px] text-muted">{previewTargets.note}</p>
+                  <div class="flex items-center gap-1.5">
+                    <p class="font-semibold text-sidebar-accent-fg">
+                      {!kid && memberDraft.useCustomOverride ? 'Active Custom Daily Targets' : 'Calculated Daily Targets Preview'}
+                    </p>
+                    {#if !kid && memberDraft.useCustomOverride}
+                      <Badge tone="warning">Custom Override</Badge>
+                    {/if}
+                  </div>
+                  <p class="text-[11px] text-muted">
+                    {!kid && memberDraft.useCustomOverride
+                      ? `Formula baseline: ${previewTargets.dailyCalories} kcal · ${previewTargets.proteinG}g P · ${previewTargets.carbsG}g C · ${previewTargets.fatG}g F`
+                      : previewTargets.note}
+                  </p>
                 </div>
                 <div class="flex flex-wrap gap-2 tabular-nums font-bold text-fg">
                   {#if previewTargets.mode === 'adult'}
-                    <span>{previewTargets.dailyCalories} kcal</span>
+                    <span>{effectiveDraftTargets.dailyCalories} kcal</span>
                   {/if}
-                  <span class="text-macro-protein">{previewTargets.proteinG}g P</span>
-                  <span class="text-macro-carbs">{previewTargets.carbsG}g C</span>
-                  <span class="text-macro-fat">{previewTargets.fatG}g F</span>
-                  <span class="text-macro-fiber">{previewTargets.fiberG}g Fib</span>
+                  <span class="text-macro-protein">{effectiveDraftTargets.proteinG}g P</span>
+                  <span class="text-macro-carbs">{effectiveDraftTargets.carbsG}g C</span>
+                  <span class="text-macro-fat">{effectiveDraftTargets.fatG}g F</span>
+                  <span class="text-macro-fiber">{effectiveDraftTargets.fiberG}g Fib</span>
                 </div>
               </div>
 
@@ -872,7 +1277,7 @@
                 <Button size="sm" variant="ghost" onclick={() => (editingMemberId = null)}>Cancel</Button>
                 <Button size="sm" variant="primary" disabled={savingMember} onclick={() => saveMemberEdit(member.id)}>
                   {#if savingMember}<Loader2 class="h-3.5 w-3.5 animate-spin" />{:else}<Check class="h-3.5 w-3.5" />{/if}
-                  Save Profile & Targets
+                  Save Profile &amp; Targets
                 </Button>
               </div>
             </div>

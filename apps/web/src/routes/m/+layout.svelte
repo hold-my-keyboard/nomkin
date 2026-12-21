@@ -6,6 +6,7 @@
     BookOpen,
     CalendarDays,
     CloudOff,
+    Droplet,
     Dumbbell,
     Loader2,
     LogIn,
@@ -90,6 +91,7 @@
   const isVoice = $derived(pathname.startsWith('/m/voice'))
   const isCrew = $derived(pathname.startsWith('/m/chat') || isVoice)
   const isPlan = $derived(pathname.startsWith('/m/plan'))
+  const isGlucose = $derived(pathname.startsWith('/m/glucose'))
   const isCookbook = $derived(
     pathname.startsWith('/m/cookbook') || pathname.startsWith('/m/recipes'),
   )
@@ -277,6 +279,14 @@
           }`}
         >
           <BookOpen class="h-3 w-3" /> Cookbooks
+        </a>
+        <a
+          href="/m/glucose"
+          class={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-semibold transition ${
+            isGlucose ? 'border-primary bg-sidebar-accent text-sidebar-accent-fg' : 'border-border bg-surface-raised text-muted hover:text-fg'
+          }`}
+        >
+          <Droplet class="h-3 w-3" /> BG
         </a>
       </div>
     </header>

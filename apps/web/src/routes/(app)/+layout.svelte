@@ -17,6 +17,7 @@
     CheckSquare,
     ChefHat,
     ChevronDown,
+    Droplet,
     Dumbbell,
     LayoutDashboard,
     LogIn,
@@ -86,6 +87,7 @@
       items: [
         { href: '/', label: 'Today HQ', icon: LayoutDashboard },
         { href: '/log', label: 'Food Log', icon: UtensilsCrossed },
+        { href: '/glucose', label: 'Blood Sugar', icon: Droplet },
         { href: '/move', label: 'Move', icon: Dumbbell },
         { href: '/quests', label: 'Quests & Habits', icon: CheckSquare },
       ],
@@ -114,6 +116,7 @@
 
   const pageTitle = $derived.by(() => {
     if (isChatRoute) return 'Crew Chat'
+    if (currentPath.startsWith('/glucose')) return 'Blood Sugar & Diabetes'
     if (currentPath.startsWith('/move')) return 'Move & Exercise'
     if (currentPath.startsWith('/quests')) return 'Quests & Habits'
     const exact = allNavItems.find((n) => n.href === currentPath)

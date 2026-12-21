@@ -1,6 +1,10 @@
 import type { RequestHandler } from './$types'
 import { households, mealPlanEntries, mealPlanItems, recipes } from '@meal-plan/db'
-import { classifyGroceryAisle, normalizeCanonicalIngredientKey } from '@meal-plan/domain'
+import {
+  MealPlanMemberTweakSchema,
+  classifyGroceryAisle,
+  normalizeCanonicalIngredientKey,
+} from '@meal-plan/domain'
 import { and, asc, eq, gte, inArray, lte } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireHousehold } from '$lib/server/auth'
@@ -35,6 +39,7 @@ const CreateMealPlanEntrySchema = z.object({
   title: z.string().trim().min(1, 'Meal title is required').max(250),
   servings: z.number().positive().max(200).nullable().optional(),
   memberPortionsJson: z.record(z.string(), z.number().min(0).max(20)).default({}),
+  memberTweaksJson: z.record(z.string(), MealPlanMemberTweakSchema).optional(),
   notes: z.string().max(2000).nullable().optional(),
   items: z.array(InlineMealPlanItemSchema).max(60).optional(),
 })
@@ -102,11 +107,24 @@ export const GET: RequestHandler = async ({ locals, url }) => {
       itemsByEntryId.set(item.mealPlanEntryId, arr)
     }
 
-    const enriched = entries.map((e) => ({
-      ...e,
-      recipe: e.recipeId ? (recipeMap.get(e.recipeId) ?? null) : null,
-      items: itemsByEntryId.get(e.id) ?? [],
-    }))
+    const enriched = entries.map((e) => {
+      const r = e.recipeId ? (recipeMap.get(e.recipeId) ?? null) : null
+      return {
+        ...e,
+        memberTweaksJson: e.memberTweaksJson ?? {},
+        recipe: r
+          ? {
+              ...r,
+              carbsPerServingG: r.carbsPerServingG,
+              fiberPerServingG: r.fiberPerServingG,
+              sugarPerServingG: r.sugarPerServingG,
+              addedSugarPerServingG: r.addedSugarPerServingG,
+              fatPerServingG: r.fatPerServingG,
+            }
+          : null,
+        items: itemsByEntryId.get(e.id) ?? [],
+      }
+    })
 
     return apiOk({
       weekStart,
@@ -151,6 +169,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
           title: body.title,
           servings: body.servings ?? null,
           memberPortionsJson: body.memberPortionsJson,
+          memberTweaksJson: body.memberTweaksJson ?? {},
           notes: body.notes ?? null,
         })
         .returning()

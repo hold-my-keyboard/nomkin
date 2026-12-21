@@ -2,7 +2,16 @@
   import { onMount } from 'svelte'
   import { goto } from '$app/navigation'
   import { page } from '$app/state'
-  import { GROCERY_AISLES, type GroceryAisle } from '@meal-plan/domain'
+  import {
+    GROCERY_AISLES,
+    assessMealGlycemicImpact,
+    computeCarbChoices,
+    computeNetCarbsG,
+    hasDiabetesManagement,
+    normalizeDiabetesProfile,
+    type GroceryAisle,
+    type MealPlanMemberTweak,
+  } from '@meal-plan/domain'
   import {
     Badge,
     Button,
@@ -17,11 +26,13 @@
     type SelectOption,
   } from '@meal-plan/ui'
   import {
+    AlertTriangle,
     BookOpen,
     CalendarDays,
     CheckCircle2,
     ChevronLeft,
     ChevronRight,
+    Droplets,
     Loader2,
     Pencil,
     Plus,
@@ -90,7 +101,14 @@
   let pickerMode = $state<'recipe' | 'adhoc'>('recipe')
   let pickerPreselectedRecipe = $state<HydratedRecipeDTO | null>(null)
 
-  // Edit Planned Meal Dialog (servings, slot, date, title, notes, custom needed items)
+  // Edit Planned Meal Dialog (servings, slot, date, title, notes, custom needed items, per-member tweaks)
+  interface MemberTweakDraft {
+    portion: string
+    targetCarbsG: string
+    carbSwap: string
+    platingNote: string
+  }
+
   let editOpen = $state(false)
   let editingEntry = $state<MealPlanEntryDTO | null>(null)
   let editTitle = $state('')
@@ -98,12 +116,128 @@
   let editSlot = $state<'breakfast' | 'lunch' | 'dinner' | 'snack'>('dinner')
   let editServings = $state('1')
   let editNotes = $state('')
+  let editMemberTweaks = $state<Record<string, MemberTweakDraft>>({})
   let savingEdit = $state(false)
   let editNewItemName = $state('')
   let editNewItemQty = $state('1')
   let editNewItemUnit = $state('')
   let editNewItemCategory = $state<GroceryAisle | ''>('')
   let addingEditItem = $state(false)
+
+  const PORTION_PRESETS = [0.5, 0.75, 1, 1.25, 1.5] as const
+  const diabeticMembers = $derived(appState.members.filter((m) => hasDiabetesManagement(m)))
+  const defaultCarbChoiceGrams = $derived.by(() => {
+    const first = diabeticMembers[0]
+    if (!first) return 15
+    return normalizeDiabetesProfile(first.diabetesProfileJson).carbChoiceGrams || 15
+  })
+
+  function getEntryMemberDisplay(entry: MealPlanEntryDTO) {
+    const rows: Array<{
+      id: string
+      firstName: string
+      portion: number
+      isDiabetic: boolean
+      perMealCarbTargetG: number | null
+      estCarbsG: number | null
+      carbSwap: string | null
+      platingNote: string | null
+      targetCarbsG: number | null
+      hasTweak: boolean
+      overBudget: boolean
+    }> = []
+
+    const recipeCarbs = entry.recipe?.carbsPerServingG ?? null
+
+    for (const m of appState.members) {
+      const tweak = entry.memberTweaksJson?.[m.id]
+      const rawPortion = tweak?.portionMultiplier ?? entry.memberPortionsJson?.[m.id]
+      const portion = typeof rawPortion === 'number' && Number.isFinite(rawPortion) ? rawPortion : 1
+      const isDiabetic = hasDiabetesManagement(m)
+      const dp = isDiabetic ? normalizeDiabetesProfile(m.diabetesProfileJson) : null
+      const carbSwap = tweak?.carbSwap?.trim() || null
+      const platingNote = tweak?.platingNote?.trim() || null
+      const targetCarbsG = typeof tweak?.targetCarbsG === 'number' ? tweak.targetCarbsG : null
+      const estCarbsG =
+        targetCarbsG !== null
+          ? Math.round(targetCarbsG)
+          : recipeCarbs !== null && recipeCarbs > 0
+            ? Math.round(recipeCarbs * portion)
+            : null
+      const hasTweak = Boolean(carbSwap || platingNote || targetCarbsG !== null)
+      const overBudget = Boolean(
+        dp?.perMealCarbTargetG != null && estCarbsG !== null && estCarbsG > dp.perMealCarbTargetG,
+      )
+      rows.push({
+        id: m.id,
+        firstName: m.displayName.split(' ')[0] ?? m.displayName,
+        portion,
+        isDiabetic,
+        perMealCarbTargetG: dp?.perMealCarbTargetG ?? null,
+        estCarbsG,
+        carbSwap,
+        platingNote,
+        targetCarbsG,
+        hasTweak,
+        overBudget,
+      })
+    }
+
+    return rows
+  }
+
+  function getEntryGlycemicSummary(entry: MealPlanEntryDTO) {
+    if (!entry.recipe) return null
+    const carbsG = Number(entry.recipe.carbsPerServingG ?? 0)
+    const fiberG = Number(entry.recipe.fiberPerServingG ?? 0)
+    const fatG = Number(entry.recipe.fatPerServingG ?? 0)
+    const proteinG = Number(entry.recipe.proteinPerServingG ?? 0)
+    const sugarG = Number(entry.recipe.sugarPerServingG ?? 0)
+    const addedSugarG = Number(entry.recipe.addedSugarPerServingG ?? 0)
+
+    const netCarbsG = computeNetCarbsG(carbsG, fiberG)
+    const carbChoices = computeCarbChoices(carbsG, defaultCarbChoiceGrams)
+    const baseAssessment = assessMealGlycemicImpact({
+      carbsG,
+      fiberG,
+      sugarG,
+      addedSugarG,
+      proteinG,
+      fatG,
+      carbChoiceGrams: defaultCarbChoiceGrams,
+    })
+
+    const budgetWarnings: Array<{ label: string; severe: boolean }> = []
+    for (const dm of diabeticMembers) {
+      const dp = normalizeDiabetesProfile(dm.diabetesProfileJson)
+      if (dp.perMealCarbTargetG == null) continue
+      const tweak = entry.memberTweaksJson?.[dm.id]
+      const portion = tweak?.portionMultiplier ?? entry.memberPortionsJson?.[dm.id] ?? 1
+      const memberCarbs =
+        typeof tweak?.targetCarbsG === 'number' ? tweak.targetCarbsG : Math.round(carbsG * portion)
+      const firstName = dm.displayName.split(' ')[0] ?? dm.displayName
+      if (memberCarbs > dp.perMealCarbTargetG) {
+        budgetWarnings.push({
+          label: `${firstName}: ~${Math.round(memberCarbs)}g > ${dp.perMealCarbTargetG}g budget`,
+          severe: true,
+        })
+      } else if (carbsG > dp.perMealCarbTargetG) {
+        budgetWarnings.push({
+          label: `Base ${Math.round(carbsG)}g > ${firstName} ${dp.perMealCarbTargetG}g`,
+          severe: false,
+        })
+      }
+    }
+
+    return {
+      carbsG: Math.round(carbsG * 10) / 10,
+      fiberG: Math.round(fiberG * 10) / 10,
+      netCarbsG,
+      carbChoices,
+      fatProteinDelayWarning: baseAssessment.fatProteinDelayWarning,
+      budgetWarnings,
+    }
+  }
 
   // AI Generate Weekly Meal Plan modal
   type CalorieFocus = 'maintain' | 'fat_loss' | 'muscle_gain' | 'family_default'
@@ -262,6 +396,18 @@
     editSlot = entry.mealSlot
     editServings = String(entry.servings ?? entry.recipe?.servings ?? 1)
     editNotes = entry.notes ?? ''
+    const nextTweaks: Record<string, MemberTweakDraft> = {}
+    for (const m of appState.members) {
+      const existingTweak = entry.memberTweaksJson?.[m.id]
+      const existingPortion = existingTweak?.portionMultiplier ?? entry.memberPortionsJson?.[m.id] ?? 1
+      nextTweaks[m.id] = {
+        portion: String(existingPortion),
+        targetCarbsG: existingTweak?.targetCarbsG != null ? String(existingTweak.targetCarbsG) : '',
+        carbSwap: existingTweak?.carbSwap ?? '',
+        platingNote: existingTweak?.platingNote ?? '',
+      }
+    }
+    editMemberTweaks = nextTweaks
     editNewItemName = ''
     editNewItemQty = '1'
     editNewItemUnit = ''
@@ -280,6 +426,34 @@
         ? Math.round(parsedServings * 100) / 100
         : editingEntry.servings ?? editingEntry.recipe?.servings ?? 1
 
+    const memberPortionsJson: Record<string, number> = {}
+    const memberTweaksJson: Record<string, MealPlanMemberTweak> = {}
+
+    for (const m of appState.members) {
+      const draft = editMemberTweaks[m.id]
+      if (!draft) continue
+      const pNum = Number(draft.portion)
+      const portion = Number.isFinite(pNum) && pNum >= 0.1 && pNum <= 6 ? Math.round(pNum * 100) / 100 : 1
+      memberPortionsJson[m.id] = portion
+
+      const tweak: MealPlanMemberTweak = {}
+      const trimmedSwap = draft.carbSwap.trim()
+      const trimmedNote = draft.platingNote.trim()
+      const trimmedTarget = draft.targetCarbsG.trim()
+      if (trimmedSwap) tweak.carbSwap = trimmedSwap.slice(0, 240)
+      if (trimmedNote) tweak.platingNote = trimmedNote.slice(0, 400)
+      if (trimmedTarget) {
+        const tc = Number(trimmedTarget)
+        if (Number.isFinite(tc) && tc >= 0 && tc <= 300) {
+          tweak.targetCarbsG = Math.round(tc * 10) / 10
+        }
+      }
+      if (tweak.carbSwap || tweak.platingNote || tweak.targetCarbsG !== undefined) {
+        tweak.portionMultiplier = portion
+        memberTweaksJson[m.id] = tweak
+      }
+    }
+
     savingEdit = true
     try {
       await api.updateMealPlanEntry(editingEntry.id, {
@@ -288,6 +462,8 @@
         mealSlot: editSlot,
         servings,
         notes: editNotes.trim() || null,
+        memberPortionsJson,
+        memberTweaksJson,
       })
       appState.pushToast(`Updated "${title}"`, 'success')
       editOpen = false
@@ -604,6 +780,10 @@
                     {#each dayEntries as entry (entry.id)}
                       {@const entryThumb = productImageSrc(entry.recipe?.imageUrl)}
                       {@const effServings = entry.servings ?? entry.recipe?.servings ?? 1}
+                      {@const glycemic = getEntryGlycemicSummary(entry)}
+                      {@const memberRows = getEntryMemberDisplay(entry)}
+                      {@const detailedMemberRows = memberRows.filter((r) => r.hasTweak || (r.isDiabetic && r.estCarbsG !== null))}
+                      {@const compactMemberRows = memberRows.filter((r) => !r.hasTweak && !(r.isDiabetic && r.estCarbsG !== null))}
                       <div class="rounded-lg border border-border bg-surface-raised p-2.5 space-y-1.5">
                         <div class="flex items-start justify-between gap-1">
                           <Badge tone="primary" class="capitalize">{entry.mealSlot}</Badge>
@@ -613,7 +793,7 @@
                               onclick={() => openEditModal(entry)}
                               class="text-muted hover:text-primary cursor-pointer p-0.5"
                               aria-label={`Edit ${entry.title}`}
-                              title="Edit meal, servings & needed items"
+                              title="Edit meal, servings, portions & plating tweaks"
                             >
                               <Pencil class="h-3 w-3" />
                             </button>
@@ -655,8 +835,44 @@
                               {/if}
                             </p>
                           {/if}
+                          {#if glycemic && (glycemic.carbsG > 0 || glycemic.fiberG > 0)}
+                            <p class="text-[10px] text-muted tabular-nums leading-snug">
+                              <span class="font-semibold text-macro-carbs">{glycemic.carbsG}g C</span>
+                              · {glycemic.fiberG}g fib
+                              · <span class="font-medium text-fg">{glycemic.netCarbsG}g net</span>
+                              · {glycemic.carbChoices} ch ({defaultCarbChoiceGrams}g)
+                            </p>
+                          {/if}
                         {:else}
                           <p class="text-xs font-semibold text-fg leading-snug">{entry.title}</p>
+                        {/if}
+
+                        <!-- Diabetic Carb Budget & Delayed Rise Badges -->
+                        {#if glycemic && (glycemic.budgetWarnings.length > 0 || glycemic.fatProteinDelayWarning)}
+                          <div class="flex flex-wrap gap-1">
+                            {#each glycemic.budgetWarnings as warn (warn.label)}
+                              <span
+                                class={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold leading-tight ${
+                                  warn.severe
+                                    ? 'border border-warning/40 bg-warning/15 text-warning'
+                                    : 'border border-border bg-surface text-muted'
+                                }`}
+                              >
+                                <AlertTriangle class="h-2.5 w-2.5 shrink-0" /> {warn.label}
+                              </span>
+                            {/each}
+                            {#if glycemic.fatProteinDelayWarning}
+                              <span class="inline-flex items-center gap-0.5 rounded border border-warning/35 bg-warning/10 px-1.5 py-0.5 text-[10px] font-medium text-warning leading-tight">
+                                High Fat+Protein · delayed rise
+                              </span>
+                            {/if}
+                          </div>
+                        {/if}
+
+                        {#if entry.notes}
+                          <p class="rounded border-l-2 border-primary/40 bg-surface px-1.5 py-1 text-[10px] italic text-muted leading-snug">
+                            {entry.notes}
+                          </p>
                         {/if}
 
                         <!-- Servings Quick Adjuster -->
@@ -697,11 +913,48 @@
                           </div>
                         {/if}
 
-                        {#if appState.members.length > 0}
+                        <!-- Per-Member Differentiated Plating Details -->
+                        {#if detailedMemberRows.length > 0}
+                          <div class="space-y-1 pt-0.5">
+                            {#each detailedMemberRows as row (row.id)}
+                              <div
+                                class={`rounded-md border px-1.5 py-1 text-[10px] leading-snug ${
+                                  row.overBudget
+                                    ? 'border-warning/40 bg-warning/10'
+                                    : row.isDiabetic
+                                      ? 'border-primary/30 bg-sidebar-accent/35'
+                                      : 'border-border bg-surface'
+                                }`}
+                              >
+                                <div class="flex flex-wrap items-center gap-1 font-semibold text-fg tabular-nums">
+                                  {#if row.isDiabetic}
+                                    <Droplets class="h-2.5 w-2.5 text-primary shrink-0" />
+                                  {/if}
+                                  <span>{row.firstName}</span>
+                                  <span class="text-muted">· {row.portion}×</span>
+                                  {#if row.estCarbsG !== null}
+                                    <span class={row.overBudget ? 'text-warning' : 'text-macro-carbs'}>
+                                      · ~{row.estCarbsG}g C
+                                    </span>
+                                  {/if}
+                                </div>
+                                {#if row.carbSwap || row.platingNote}
+                                  <p class="text-muted mt-0.5">
+                                    {#if row.carbSwap}<span class="text-fg font-medium">{row.carbSwap}</span>{/if}
+                                    {#if row.carbSwap && row.platingNote} · {/if}
+                                    {#if row.platingNote}{row.platingNote}{/if}
+                                  </p>
+                                {/if}
+                              </div>
+                            {/each}
+                          </div>
+                        {/if}
+
+                        {#if compactMemberRows.length > 0}
                           <div class="flex flex-wrap gap-1">
-                            {#each appState.members as m (m.id)}
-                              <span class="rounded bg-surface border border-border px-1.5 py-0.5 text-[10px] text-muted">
-                                {m.displayName.split(' ')[0]}: {entry.memberPortionsJson?.[m.id] ?? 1}x
+                            {#each compactMemberRows as row (row.id)}
+                              <span class="rounded bg-surface border border-border px-1.5 py-0.5 text-[10px] text-muted tabular-nums">
+                                {row.firstName}: {row.portion}×
                               </span>
                             {/each}
                           </div>
@@ -910,6 +1163,134 @@
           class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg"
         />
       </label>
+
+      <!-- Per-Member Portions & Diabetic Plating Tweaks -->
+      {#if appState.members.length > 0}
+        <div class="rounded-xl border border-border bg-surface-raised/60 p-3 space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p class="font-semibold text-fg flex items-center gap-1.5">
+                <Users class="h-3.5 w-3.5 text-primary" />
+                Per-Member Portions &amp; Diabetic Plating Tweaks
+              </p>
+              <p class="text-[11px] text-muted">
+                Differentiate starch swaps, portion sizes, and plating instructions for each family member from one shared meal.
+              </p>
+            </div>
+            {#if editingEntry.recipe}
+              <Badge tone="neutral">
+                Base: {Math.round(editingEntry.recipe.carbsPerServingG)}g C · {computeNetCarbsG(editingEntry.recipe.carbsPerServingG, editingEntry.recipe.fiberPerServingG)}g net / srv
+              </Badge>
+            {/if}
+          </div>
+
+          <div class="space-y-2">
+            {#each appState.members as m (m.id)}
+              {@const draft = editMemberTweaks[m.id]}
+              {#if draft}
+                {@const isDiab = hasDiabetesManagement(m)}
+                {@const dp = isDiab ? normalizeDiabetesProfile(m.diabetesProfileJson) : null}
+                {@const portionNum = Number(draft.portion) > 0 ? Number(draft.portion) : 1}
+                {@const scaledCarbs = editingEntry.recipe ? Math.round(editingEntry.recipe.carbsPerServingG * portionNum) : null}
+                {@const overLimit = Boolean(dp?.perMealCarbTargetG != null && scaledCarbs !== null && scaledCarbs > dp.perMealCarbTargetG)}
+                <div
+                  class={`rounded-lg border p-2.5 space-y-2 ${
+                    isDiab ? 'border-primary/35 bg-sidebar-accent/20' : 'border-border bg-surface'
+                  }`}
+                >
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span class="font-bold text-fg">{m.displayName}</span>
+                      {#if isDiab}
+                        <Badge tone="warning">
+                          <Droplets class="h-2.5 w-2.5" />
+                          {dp?.perMealCarbTargetG != null ? `≤${dp.perMealCarbTargetG}g carbs/meal` : 'Diabetes Profile'}
+                        </Badge>
+                      {/if}
+                    </div>
+                    {#if scaledCarbs !== null}
+                      <span
+                        class={`text-[11px] font-semibold tabular-nums ${
+                          overLimit ? 'text-warning' : isDiab ? 'text-success' : 'text-muted'
+                        }`}
+                      >
+                        ~{scaledCarbs}g carbs at {portionNum}×
+                      </span>
+                    {/if}
+                  </div>
+
+                  <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                    <div class="sm:col-span-5 space-y-1">
+                      <span class="text-[10px] text-muted block">Portion Multiplier</span>
+                      <div class="flex items-center gap-1">
+                        <input
+                          type="number"
+                          step="any"
+                          min="0.1"
+                          max="6"
+                          bind:value={draft.portion}
+                          aria-label={`${m.displayName} portion multiplier`}
+                          class="h-8 w-16 rounded-lg border border-input bg-surface-raised px-2 text-center text-xs font-semibold tabular-nums text-fg"
+                        />
+                        <div class="flex flex-wrap gap-1">
+                          {#each PORTION_PRESETS as preset (preset)}
+                            <button
+                              type="button"
+                              onclick={() => (draft.portion = String(preset))}
+                              class={`h-7 rounded border px-1.5 text-[10px] font-semibold tabular-nums cursor-pointer ${
+                                Math.abs(portionNum - preset) < 0.01
+                                  ? 'border-primary bg-primary text-primary-fg'
+                                  : 'border-border bg-surface-raised text-muted hover:text-fg'
+                              }`}
+                            >
+                              {preset}×
+                            </button>
+                          {/each}
+                        </div>
+                      </div>
+                    </div>
+
+                    <label class="sm:col-span-2 space-y-1">
+                      <span class="text-[10px] text-muted">Target Carbs (g)</span>
+                      <input
+                        type="number"
+                        step="1"
+                        min="0"
+                        max="300"
+                        bind:value={draft.targetCarbsG}
+                        placeholder={dp?.perMealCarbTargetG != null ? String(dp.perMealCarbTargetG) : 'opt'}
+                        class="h-8 w-full rounded-lg border border-input bg-surface-raised px-2 text-xs tabular-nums text-fg"
+                      />
+                    </label>
+
+                    <label class="sm:col-span-5 space-y-1">
+                      <span class="text-[10px] text-muted">Carb / Starch Swap</span>
+                      <input
+                        type="text"
+                        maxlength="240"
+                        bind:value={draft.carbSwap}
+                        placeholder="e.g. Cauliflower rice + 1/3 cup brown rice"
+                        class="h-8 w-full rounded-lg border border-input bg-surface-raised px-2 text-xs text-fg"
+                      />
+                    </label>
+                  </div>
+
+                  <label class="block space-y-1">
+                    <span class="text-[10px] text-muted">Plating Note</span>
+                    <input
+                      type="text"
+                      maxlength="400"
+                      bind:value={draft.platingNote}
+                      placeholder="e.g. Extra chicken, sauce on the side"
+                      class="h-8 w-full rounded-lg border border-input bg-surface-raised px-2 text-xs text-fg"
+                    />
+                  </label>
+                </div>
+              {/if}
+            {/each}
+          </div>
+        </div>
+      {/if}
 
       <!-- Custom Needed Items on this Meal -->
       <div class="rounded-xl border border-border bg-surface-raised/60 p-3 space-y-2.5">

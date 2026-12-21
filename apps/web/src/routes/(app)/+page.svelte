@@ -1,6 +1,14 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
-  import { exponentialMovingAverage } from '@meal-plan/domain'
+  import {
+    classifyGlucoseLevel,
+    exponentialMovingAverage,
+    formatGlucose,
+    formatGlucoseValue,
+    GLUCOSE_CONTEXT_LABELS,
+    hasDiabetesManagement,
+    normalizeDiabetesProfile,
+  } from '@meal-plan/domain'
   import { Badge, Button, Card, MacroRing } from '@meal-plan/ui'
   import {
     AlertTriangle,
@@ -10,6 +18,7 @@
     CheckCircle2,
     CheckSquare,
     ChefHat,
+    Droplet,
     Droplets,
     Dumbbell,
     Flame,
@@ -36,6 +45,10 @@
     type MealPlanNeedsSummaryDTO,
     type RollingDaySummary,
   } from '$lib/client/api'
+  import {
+    fetchGlucoseDashboard,
+    type GlucoseDashboardResponse,
+  } from '$lib/client/glucose-api'
   import { playSfx } from '$lib/client/nomkin-sfx'
   import { appState, startOfWeekIso, todayIso } from '$lib/client/state.svelte'
   import { displayClockForLog, resolveMinutesForLog } from '$lib/client/time-slots'
@@ -113,6 +126,13 @@
     }>
   >([])
   let quickLoggingKey = $state<string | null>(null)
+  let glucoseSnapshot = $state<GlucoseDashboardResponse | null>(null)
+
+  const diabeticMember = $derived.by(() => {
+    const active = appState.activeMember
+    if (active && hasDiabetesManagement(active)) return active
+    return appState.members.find((m) => hasDiabetesManagement(m)) ?? null
+  })
 
   function starterBannerKey(memberId: string): string {
     return `meal-plan:dismiss-starter-profile-banner:v1:${memberId}`
@@ -264,21 +284,36 @@
   async function loadDashboard(silent = false) {
     if (!silent) loading = true
     const mid = appState.activeMemberId
+    const diabeticMid = diabeticMember?.id ?? null
     const qs = mid ? `memberId=${encodeURIComponent(mid)}` : ''
     try {
-      const [logsRes, planRes, needsRes, storesRes, briefRes, usualsRes, tetrisRes, workRes, metricsRes, habitRes] =
-        await Promise.allSettled([
-          api.getLogs(today, mid),
-          api.getMealPlan(weekStart),
-          api.getMealPlanNeeds(weekStart),
-          api.listStores(),
-          fetch(`/api/coach/briefing${qs ? `?${qs}` : ''}`).then((r) => (r.ok ? r.json() : null)),
-          fetch(`/api/logs/usuals${qs ? `?${qs}` : ''}`).then((r) => (r.ok ? r.json() : null)),
-          fetch(`/api/coach/macro-tetris${qs ? `?${qs}` : ''}`).then((r) => (r.ok ? r.json() : null)),
-          fetch(`/api/workouts?date=${encodeURIComponent(today)}${qs ? `&${qs}` : ''}`).then((r) => (r.ok ? r.json() : null)),
-          fetch(`/api/metrics?date=${encodeURIComponent(today)}${qs ? `&${qs}` : ''}`).then((r) => (r.ok ? r.json() : null)),
-          fetch(`/api/habits?date=${encodeURIComponent(today)}${qs ? `&${qs}` : ''}`).then((r) => (r.ok ? r.json() : null)),
-        ])
+      const [
+        logsRes,
+        planRes,
+        needsRes,
+        storesRes,
+        briefRes,
+        usualsRes,
+        tetrisRes,
+        workRes,
+        metricsRes,
+        habitRes,
+        glucoseRes,
+      ] = await Promise.allSettled([
+        api.getLogs(today, mid),
+        api.getMealPlan(weekStart),
+        api.getMealPlanNeeds(weekStart),
+        api.listStores(),
+        fetch(`/api/coach/briefing${qs ? `?${qs}` : ''}`).then((r) => (r.ok ? r.json() : null)),
+        fetch(`/api/logs/usuals${qs ? `?${qs}` : ''}`).then((r) => (r.ok ? r.json() : null)),
+        fetch(`/api/coach/macro-tetris${qs ? `?${qs}` : ''}`).then((r) => (r.ok ? r.json() : null)),
+        fetch(`/api/workouts?date=${encodeURIComponent(today)}${qs ? `&${qs}` : ''}`).then((r) => (r.ok ? r.json() : null)),
+        fetch(`/api/metrics?date=${encodeURIComponent(today)}${qs ? `&${qs}` : ''}`).then((r) => (r.ok ? r.json() : null)),
+        fetch(`/api/habits?date=${encodeURIComponent(today)}${qs ? `&${qs}` : ''}`).then((r) => (r.ok ? r.json() : null)),
+        diabeticMid
+          ? fetchGlucoseDashboard({ memberId: diabeticMid, days: 14 })
+          : Promise.resolve(null),
+      ])
       if (logsRes.status === 'fulfilled') {
         dayData = logsRes.value as DayResponse
         appState.pendingSolidifyCount = logsRes.value.pendingQueueCount
@@ -292,6 +327,9 @@
       if (workRes.status === 'fulfilled' && workRes.value?.ok) todayWorkouts = workRes.value.sessions ?? []
       if (metricsRes.status === 'fulfilled' && metricsRes.value?.ok) todayWaterMl = metricsRes.value.todayMetric?.waterMl ?? 0
       if (habitRes.status === 'fulfilled' && habitRes.value?.ok) todayHabits = habitRes.value.habits ?? []
+      if (glucoseRes.status === 'fulfilled') {
+        glucoseSnapshot = glucoseRes.value
+      }
     } finally {
       if (!silent) loading = false
     }
@@ -390,6 +428,7 @@
 
   $effect(() => {
     void appState.activeMemberId
+    void diabeticMember?.id
     void loadDashboard()
   })
 
@@ -619,6 +658,103 @@
       </span>
     </a>
   </div>
+
+  <!-- Blood Sugar Snapshot (Shown only when a household member has diabetes management enabled) -->
+  {#if diabeticMember}
+    {@const gProfile = normalizeDiabetesProfile(glucoseSnapshot?.profile ?? diabeticMember.diabetesProfileJson)}
+    {@const gUnit = gProfile.glucoseUnit}
+    {@const gStats = glucoseSnapshot?.stats ?? null}
+    {@const gLatest = gStats?.latestReading ?? null}
+    {@const gLatestCls = gLatest ? classifyGlucoseLevel(gLatest.valueMgDl, gProfile) : null}
+    <Card class="border-primary/25">
+      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div class="flex items-start gap-3 min-w-0">
+          <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/15 text-primary">
+            <Droplet class="h-5 w-5" />
+          </span>
+          <div class="min-w-0 space-y-0.5">
+            <div class="flex flex-wrap items-center gap-2">
+              <h3 class="text-sm font-bold text-fg">
+                {diabeticMember.displayName}’s Blood Sugar Snapshot
+              </h3>
+              <Badge tone="primary">14-Day</Badge>
+            </div>
+            <p class="text-xs text-muted">
+              Target {formatGlucoseValue(gProfile.targetLowMgDl, gUnit)}–{formatGlucoseValue(gProfile.targetHighMgDl, gUnit)} {gUnit}
+              {#if gStats && gStats.count > 0}
+                · {gStats.count} {gStats.count === 1 ? 'reading' : 'readings'} logged
+              {/if}
+            </p>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-3 sm:gap-5">
+          <!-- Latest Reading -->
+          <div class="min-w-[125px]">
+            <p class="text-[10px] font-semibold uppercase tracking-wider text-muted">Latest Reading</p>
+            {#if gLatest && gLatestCls}
+              <div class="flex items-center gap-2 mt-0.5">
+                <span class="text-lg font-extrabold text-fg tabular-nums">
+                  {formatGlucose(gLatest.valueMgDl, gUnit)}
+                </span>
+                <Badge tone={gLatestCls.tone}>{gLatestCls.label}</Badge>
+              </div>
+              <p class="text-[10px] text-muted truncate">
+                {GLUCOSE_CONTEXT_LABELS[gLatest.context] ?? gLatest.context}
+              </p>
+            {:else}
+              <p class="text-sm font-semibold text-muted mt-0.5">No readings yet</p>
+            {/if}
+          </div>
+
+          <!-- 14-Day TIR -->
+          <div class="min-w-[110px]">
+            <p class="text-[10px] font-semibold uppercase tracking-wider text-muted">14-Day TIR</p>
+            <p class="text-lg font-extrabold text-fg tabular-nums mt-0.5">
+              {gStats && gStats.count > 0 ? `${gStats.tir.inRangePct}%` : '—'}
+            </p>
+            <div class="mt-1 flex h-1.5 w-24 overflow-hidden rounded-full bg-surface-raised border border-border">
+              {#if gStats && gStats.count > 0}
+                {#if gStats.tir.urgentLowPct > 0}
+                  <div style={`width:${gStats.tir.urgentLowPct}%;background:#991b1b`}></div>
+                {/if}
+                {#if gStats.tir.lowPct > 0}
+                  <div style={`width:${gStats.tir.lowPct}%;background:#ef4444`}></div>
+                {/if}
+                {#if gStats.tir.inRangePct > 0}
+                  <div style={`width:${gStats.tir.inRangePct}%;background:#16a34a`}></div>
+                {/if}
+                {#if gStats.tir.highPct > 0}
+                  <div style={`width:${gStats.tir.highPct}%;background:#f59e0b`}></div>
+                {/if}
+                {#if gStats.tir.veryHighPct > 0}
+                  <div style={`width:${gStats.tir.veryHighPct}%;background:#ea580c`}></div>
+                {/if}
+              {/if}
+            </div>
+          </div>
+
+          <!-- 14-Day GMI -->
+          <div class="min-w-[72px]">
+            <p class="text-[10px] font-semibold uppercase tracking-wider text-muted">GMI</p>
+            <p class="text-lg font-extrabold text-primary tabular-nums mt-0.5">
+              {gStats?.gmiPct != null ? `${gStats.gmiPct.toFixed(1)}%` : '—'}
+            </p>
+            <p class="text-[10px] text-muted tabular-nums">
+              {gStats?.meanMgDl != null ? `Avg ${formatGlucoseValue(gStats.meanMgDl, gUnit)}` : 'Est. A1C'}
+            </p>
+          </div>
+
+          <a
+            href="/glucose"
+            class="inline-flex h-9 items-center gap-1.5 rounded-xl bg-primary px-3.5 text-xs font-semibold text-primary-fg shadow-xs transition hover:brightness-110 shrink-0"
+          >
+            <Droplet class="h-3.5 w-3.5" /> Log Meter Reading <ArrowRight class="h-3.5 w-3.5" />
+          </a>
+        </div>
+      </div>
+    </Card>
+  {/if}
 
   <!-- Row 1: Daily Kcal & Macro Rollup + 7-Day Trend -->
   <div data-crew-target="macros" class="grid grid-cols-1 xl:grid-cols-12 gap-5">

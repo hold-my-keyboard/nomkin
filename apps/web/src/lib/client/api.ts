@@ -14,8 +14,10 @@ import {
 import type {
   AggregatedMealPlanNeed,
   ComputedRollupMacros,
+  DiabetesProfile,
   DinnerwareProfile,
   GroceryAisle,
+  MealPlanMemberTweak,
   NeedSourceProvenance,
   OfficialLabelNotice,
   ProductKind,
@@ -119,6 +121,7 @@ export interface HouseholdMemberDTO {
   dislikes: string[]
   medicalNotes: string[]
   dietaryPreferences: string[]
+  diabetesProfileJson?: DiabetesProfile | null
 }
 
 export interface SessionMeResponse {
@@ -706,6 +709,7 @@ export interface MealPlanEntryDTO {
   title: string
   servings: number | null
   memberPortionsJson: Record<string, number>
+  memberTweaksJson?: Record<string, MealPlanMemberTweak>
   notes: string | null
   recipe?: RecipeDTO | null
   items?: MealPlanItemDTO[]
@@ -1088,14 +1092,37 @@ export const api = {
     })
   },
 
-  addMember(body: Partial<HouseholdMemberDTO> & { displayName: string }) {
+  addMember(
+    body: Partial<HouseholdMemberDTO> & {
+      displayName: string
+      customTargetOverrides?: {
+        dailyCalorieTarget?: number | null
+        dailyProteinTargetG?: number | null
+        dailyCarbsTargetG?: number | null
+        dailyFatTargetG?: number | null
+        dailyFiberTargetG?: number | null
+      } | null
+    },
+  ) {
     return request<{ ok: boolean; member: HouseholdMemberDTO }>('/api/household/members', {
       method: 'POST',
       body: JSON.stringify(body),
     })
   },
 
-  updateMember(id: string, patch: Partial<HouseholdMemberDTO>) {
+  updateMember(
+    id: string,
+    patch: Partial<HouseholdMemberDTO> & {
+      customTargetOverrides?: {
+        dailyCalorieTarget?: number | null
+        dailyProteinTargetG?: number | null
+        dailyCarbsTargetG?: number | null
+        dailyFatTargetG?: number | null
+        dailyFiberTargetG?: number | null
+      } | null
+      recalculateTargets?: boolean
+    },
+  ) {
     return request<{ ok: boolean; member: HouseholdMemberDTO }>(`/api/household/members/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
@@ -1528,6 +1555,7 @@ export const api = {
     title: string
     servings?: number | null
     memberPortionsJson?: Record<string, number>
+    memberTweaksJson?: Record<string, MealPlanMemberTweak>
     notes?: string | null
     items?: Array<{
       name: string
@@ -1553,6 +1581,7 @@ export const api = {
       title?: string
       servings?: number | null
       memberPortionsJson?: Record<string, number>
+      memberTweaksJson?: Record<string, MealPlanMemberTweak>
       notes?: string | null
     },
   ) {

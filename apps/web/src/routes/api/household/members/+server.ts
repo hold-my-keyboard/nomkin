@@ -1,11 +1,20 @@
 import type { RequestHandler } from './$types'
 import { householdMembers, users } from '@meal-plan/db'
+import { DiabetesProfileSchema, normalizeDiabetesProfile } from '@meal-plan/domain'
 import { and, asc, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireHousehold, requireHouseholdAdmin } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
 import { computeMemberTargets } from '$lib/server/family'
 import { apiOk, handleApiError, parseJsonBody } from '$lib/server/http'
+
+const CustomTargetOverridesSchema = z.object({
+  dailyCalorieTarget: z.number().int().min(1200).max(10000).nullable().optional(),
+  dailyProteinTargetG: z.number().int().positive().max(600).nullable().optional(),
+  dailyCarbsTargetG: z.number().int().positive().max(1200).nullable().optional(),
+  dailyFatTargetG: z.number().int().positive().max(400).nullable().optional(),
+  dailyFiberTargetG: z.number().int().positive().max(150).nullable().optional(),
+})
 
 const CreateMemberSchema = z.object({
   displayName: z.string().trim().min(1, 'Display name is required').max(100),
@@ -29,10 +38,12 @@ const CreateMemberSchema = z.object({
   dailyCarbsTargetG: z.number().int().positive().max(1200).nullable().optional(),
   dailyFatTargetG: z.number().int().positive().max(400).nullable().optional(),
   dailyFiberTargetG: z.number().int().positive().max(150).nullable().optional(),
+  customTargetOverrides: CustomTargetOverridesSchema.nullable().optional(),
   allergies: z.array(z.string().trim().min(1)).default([]),
   dislikes: z.array(z.string().trim().min(1)).default([]),
   medicalNotes: z.array(z.string().trim().min(1)).default([]),
   dietaryPreferences: z.array(z.string().trim().min(1)).default([]),
+  diabetesProfileJson: DiabetesProfileSchema.nullable().optional(),
 })
 
 export const GET: RequestHandler = async ({ locals }) => {
@@ -56,6 +67,33 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     const body = await parseJsonBody(request, CreateMemberSchema)
     const db = getDb()
 
+    const overrides = body.customTargetOverrides ?? null
+    const explicitCal =
+      overrides?.dailyCalorieTarget !== undefined
+        ? overrides.dailyCalorieTarget
+        : body.dailyCalorieTarget
+    const explicitProtein =
+      overrides?.dailyProteinTargetG !== undefined
+        ? overrides.dailyProteinTargetG
+        : body.dailyProteinTargetG
+    const explicitCarbs =
+      overrides?.dailyCarbsTargetG !== undefined
+        ? overrides.dailyCarbsTargetG
+        : body.dailyCarbsTargetG
+    const explicitFat =
+      overrides?.dailyFatTargetG !== undefined ? overrides.dailyFatTargetG : body.dailyFatTargetG
+    const explicitFiber =
+      overrides?.dailyFiberTargetG !== undefined
+        ? overrides.dailyFiberTargetG
+        : body.dailyFiberTargetG
+
+    const explicitTargetsProvided =
+      explicitCal !== undefined ||
+      explicitProtein !== undefined ||
+      explicitCarbs !== undefined ||
+      explicitFat !== undefined ||
+      explicitFiber !== undefined
+
     const computed = computeMemberTargets(
       {
         role: body.role,
@@ -68,14 +106,14 @@ export const POST: RequestHandler = async ({ locals, request }) => {
         bodyFatPct: body.bodyFatPct,
         activityLevel: body.activityLevel,
         goalKind: body.goalKind,
-        dailyCalorieTarget: body.dailyCalorieTarget,
-        dailyProteinTargetG: body.dailyProteinTargetG,
-        dailyCarbsTargetG: body.dailyCarbsTargetG,
-        dailyFatTargetG: body.dailyFatTargetG,
-        dailyFiberTargetG: body.dailyFiberTargetG,
+        dailyCalorieTarget: explicitCal,
+        dailyProteinTargetG: explicitProtein,
+        dailyCarbsTargetG: explicitCarbs,
+        dailyFatTargetG: explicitFat,
+        dailyFiberTargetG: explicitFiber,
       },
       {
-        preserveExplicitAdultTargets: body.dailyCalorieTarget !== undefined,
+        preserveExplicitAdultTargets: explicitTargetsProvided,
       },
     )
 
@@ -138,6 +176,10 @@ export const POST: RequestHandler = async ({ locals, request }) => {
         dislikes: body.dislikes,
         medicalNotes: body.medicalNotes,
         dietaryPreferences: body.dietaryPreferences,
+        diabetesProfileJson:
+          body.diabetesProfileJson === undefined || body.diabetesProfileJson === null
+            ? null
+            : normalizeDiabetesProfile(body.diabetesProfileJson),
       })
       .returning()
 

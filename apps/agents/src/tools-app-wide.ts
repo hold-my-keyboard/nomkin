@@ -28,6 +28,7 @@ import {
   normalizeCanonicalIngredientKey,
   parseTypedIngredientLine,
   type AggregatedMealPlanNeed,
+  type DiabetesProfile,
   type MealPlanNeedInput,
 } from '@meal-plan/domain'
 import {
@@ -77,6 +78,7 @@ export interface StoredHouseholdMemberRecord {
   dislikes: string[]
   medicalNotes: string[]
   dietaryPreferences: string[]
+  diabetesProfileJson?: DiabetesProfile | null
 }
 
 export interface StoredShoppingListRecord {
@@ -209,6 +211,7 @@ function mapDbMemberToRecord(row: typeof householdMembers.$inferSelect): StoredH
     dislikes: row.dislikes ?? [],
     medicalNotes: row.medicalNotes ?? [],
     dietaryPreferences: row.dietaryPreferences ?? [],
+    diabetesProfileJson: row.diabetesProfileJson ?? null,
   }
 }
 
@@ -372,6 +375,7 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
               dislikes: active.dislikes,
               medicalNotes: active.medicalNotes,
               dietaryPreferences: active.dietaryPreferences,
+              diabetesProfileJson: active.diabetesProfileJson ?? null,
             }
           : null,
         members: data.members.map((m) => ({
@@ -380,6 +384,13 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
           role: m.role,
           isManagedProfile: m.isManagedProfile,
           hasAccount: Boolean(m.userId),
+          dailyCarbsTargetG: m.dailyCarbsTargetG ?? null,
+          dailyFiberTargetG: m.dailyFiberTargetG ?? null,
+          allergies: m.allergies,
+          dislikes: m.dislikes,
+          medicalNotes: m.medicalNotes,
+          dietaryPreferences: m.dietaryPreferences,
+          diabetesProfileJson: m.diabetesProfileJson ?? null,
         })),
         approvedStores: data.approvedStores,
         kitchenEquipment: data.hh?.kitchenEquipment ?? ['oven', 'stovetop', 'microwave'],
@@ -604,6 +615,7 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
               recipeId: e.recipeId,
               notes: e.notes,
               memberPortions: e.memberPortionsJson,
+              memberTweaksJson: e.memberTweaksJson ?? {},
               items: itemsByEntryId.get(e.id) ?? [],
               recipe: rec
                 ? {
@@ -697,6 +709,7 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
               recipeId: entry.recipeId ?? null,
               notes: entry.notes ?? null,
               memberPortions: entry.memberPortionsJson ?? {},
+              memberTweaksJson: entry.memberTweaksJson ?? {},
               items: itemsByEntryId.get(entry.id) ?? [],
               recipe: recipe?.id
                 ? {

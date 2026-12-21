@@ -1,5 +1,6 @@
 import type { RequestHandler } from './$types'
 import { mealPlanEntries, mealPlanItems } from '@meal-plan/db'
+import { MealPlanMemberTweakSchema } from '@meal-plan/domain'
 import { and, asc, eq } from 'drizzle-orm'
 import { z } from 'zod'
 import { assertAdultOrAdmin, assertRecipeReadable } from '$lib/server/auth-guards'
@@ -14,6 +15,7 @@ const UpdateMealPlanSchema = z.object({
   title: z.string().trim().min(1).max(250).optional(),
   servings: z.number().positive().max(200).nullable().optional(),
   memberPortionsJson: z.record(z.string(), z.number().min(0).max(20)).optional(),
+  memberTweaksJson: z.record(z.string(), MealPlanMemberTweakSchema).optional(),
   notes: z.string().max(2000).nullable().optional(),
 })
 
@@ -75,6 +77,7 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
     return apiOk({
       entry: {
         ...updated,
+        memberTweaksJson: updated.memberTweaksJson ?? {},
         recipe: updated.recipeId ? (recipeMap.get(updated.recipeId) ?? null) : null,
         items,
       },

@@ -1,3 +1,10 @@
+import type {
+  DiabetesProfile,
+  GlucoseReadingContext,
+  GlucoseSource,
+  InsulinKind,
+  MealPlanMemberTweak,
+} from '@meal-plan/domain'
 import { sql } from 'drizzle-orm'
 import {
   boolean,
@@ -190,6 +197,7 @@ export const householdMembers = pgTable(
     dislikes: jsonb('dislikes').$type<string[]>().notNull().default([]),
     medicalNotes: jsonb('medical_notes').$type<string[]>().notNull().default([]),
     dietaryPreferences: jsonb('dietary_preferences').$type<string[]>().notNull().default([]),
+    diabetesProfileJson: jsonb('diabetes_profile_json').$type<DiabetesProfile | null>(),
     archivedAt: timestamp('archived_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
@@ -1189,6 +1197,10 @@ export const mealPlanEntries = pgTable(
     title: text('title').notNull(),
     servings: doublePrecision('servings'),
     memberPortionsJson: jsonb('member_portions_json').$type<Record<string, number>>().notNull().default({}),
+    memberTweaksJson: jsonb('member_tweaks_json')
+      .$type<Record<string, MealPlanMemberTweak>>()
+      .notNull()
+      .default({}),
     notes: text('notes'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -1671,4 +1683,94 @@ export const coachingCheckins = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [index('coaching_checkins_hh_member_date_idx').on(t.householdId, t.memberId, t.checkinDate)],
+)
+
+/* ============================================================================
+ * 12. TYPE 1 / DIABETES TRACKING (BLOOD GLUCOSE, INSULIN LOGS & LAB A1C)
+ * ============================================================================ */
+
+export const glucoseReadings = pgTable(
+  'glucose_readings',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    householdId: uuid('household_id')
+      .notNull()
+      .references(() => households.id, { onDelete: 'cascade' }),
+    memberId: uuid('member_id')
+      .notNull()
+      .references(() => householdMembers.id, { onDelete: 'cascade' }),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).defaultNow().notNull(),
+    readingDate: text('reading_date').notNull(), // YYYY-MM-DD local date
+    readingTime: text('reading_time').notNull(), // HH:MM (24h local time)
+    /** Canonical blood glucose value in mg/dL (convert to/from mmol/L at display/input layer). */
+    valueMgDl: integer('value_mg_dl').notNull(),
+    context: text('context').$type<GlucoseReadingContext>().notNull().default('other'),
+    source: text('source').$type<GlucoseSource>().notNull().default('meter'),
+    foodLogId: uuid('food_log_id').references(() => foodLogs.id, { onDelete: 'set null' }),
+    mealPlanEntryId: uuid('meal_plan_entry_id').references(() => mealPlanEntries.id, {
+      onDelete: 'set null',
+    }),
+    carbsConsumedG: doublePrecision('carbs_consumed_g'),
+    rescueCarbsG: doublePrecision('rescue_carbs_g'),
+    ketonesMmol: doublePrecision('ketones_mmol'),
+    symptoms: jsonb('symptoms').$type<string[]>().notNull().default([]),
+    notes: text('notes'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('glucose_readings_hh_member_recorded_idx').on(t.householdId, t.memberId, t.recordedAt),
+    index('glucose_readings_hh_member_date_idx').on(t.householdId, t.memberId, t.readingDate),
+  ],
+)
+
+export const insulinLogs = pgTable(
+  'insulin_logs',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    householdId: uuid('household_id')
+      .notNull()
+      .references(() => households.id, { onDelete: 'cascade' }),
+    memberId: uuid('member_id')
+      .notNull()
+      .references(() => householdMembers.id, { onDelete: 'cascade' }),
+    administeredAt: timestamp('administered_at', { withTimezone: true }).defaultNow().notNull(),
+    logDate: text('log_date').notNull(), // YYYY-MM-DD
+    logTime: text('log_time').notNull(), // HH:MM
+    insulinKind: text('insulin_kind').$type<InsulinKind>().notNull().default('bolus'),
+    insulinName: text('insulin_name'),
+    units: doublePrecision('units').notNull(),
+    carbsCoveredG: doublePrecision('carbs_covered_g'),
+    glucoseReadingId: uuid('glucose_reading_id').references(() => glucoseReadings.id, {
+      onDelete: 'set null',
+    }),
+    foodLogId: uuid('food_log_id').references(() => foodLogs.id, { onDelete: 'set null' }),
+    injectionSite: text('injection_site'),
+    notes: text('notes'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('insulin_logs_hh_member_admin_idx').on(t.householdId, t.memberId, t.administeredAt),
+    index('insulin_logs_hh_member_date_idx').on(t.householdId, t.memberId, t.logDate),
+  ],
+)
+
+export const a1cLogs = pgTable(
+  'a1c_logs',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    householdId: uuid('household_id')
+      .notNull()
+      .references(() => households.id, { onDelete: 'cascade' }),
+    memberId: uuid('member_id')
+      .notNull()
+      .references(() => householdMembers.id, { onDelete: 'cascade' }),
+    labDate: text('lab_date').notNull(), // YYYY-MM-DD
+    a1cPct: doublePrecision('a1c_pct').notNull(),
+    labName: text('lab_name'),
+    notes: text('notes'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('a1c_logs_hh_member_date_idx').on(t.householdId, t.memberId, t.labDate)],
 )
