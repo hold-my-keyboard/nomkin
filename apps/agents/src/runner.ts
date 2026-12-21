@@ -36,6 +36,10 @@ import {
   memberAiMemories,
 } from '@meal-plan/db'
 import { getSeasonalProduceForMonth } from '@meal-plan/stores'
+import {
+  normalizeDiabetesProfile,
+  type DiabetesProfile,
+} from '@meal-plan/domain'
 import type { RecipeCanonicalizer } from './canonicalizer'
 import { isUuid, setBoundedMapEntry, type AgentDbRuntime } from './db'
 import type { AgentDocsManager } from './docs'
@@ -146,6 +150,8 @@ export const PARALLEL_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'get_workouts',
   'suggest_workout',
   'get_habits_today',
+  'get_diabetes_profile',
+  'get_glucose_summary',
 ])
 
 export const MAX_PARALLEL_READ_TOOLS = 4
@@ -449,6 +455,113 @@ function buildDeterministicToolFallback(
   return "Done — let me know what you'd like to do next!"
 }
 
+interface HouseholdMemberContextLike {
+  id: string
+  displayName: string
+  role: string
+  isManagedProfile?: boolean | null
+  birthYear?: number | null
+  goalKind?: string | null
+  dailyCalorieTarget?: number | null
+  dailyProteinTargetG?: number | null
+  dailyCarbsTargetG?: number | null
+  dailyFiberTargetG?: number | null
+  allergies?: string[] | null
+  dislikes?: string[] | null
+  medicalNotes?: string[] | null
+  dietaryPreferences?: string[] | null
+  diabetesProfileJson?: Partial<DiabetesProfile> | null
+}
+
+function formatDiabetesProfileSummary(raw?: Partial<DiabetesProfile> | null): string | null {
+  if (!raw || !raw.diabetesType || raw.diabetesType === 'none') return null
+  const p = normalizeDiabetesProfile(raw)
+  const typeShort =
+    p.diabetesType === 'type1'
+      ? 'Type 1'
+      : p.diabetesType === 'type2'
+        ? 'Type 2'
+        : p.diabetesType === 'prediabetes'
+          ? 'Prediabetes'
+          : 'Gestational'
+  const details: string[] = [`target ${p.targetLowMgDl}-${p.targetHighMgDl} mg/dL`]
+  if (typeof p.perMealCarbTargetG === 'number') {
+    details.push(`per-meal carbs <=${p.perMealCarbTargetG}g`)
+  }
+  if (typeof p.snackCarbTargetG === 'number') {
+    details.push(`snack carbs <=${p.snackCarbTargetG}g`)
+  }
+  if (typeof p.maxAddedSugarG === 'number') {
+    details.push(`added sugar <=${p.maxAddedSugarG}g`)
+  }
+  return `Diabetes: ${typeShort} (${details.join(', ')})`
+}
+
+function formatMemberBriefNeeds(m: HouseholdMemberContextLike): string | null {
+  const notes: string[] = []
+  const diabetes = formatDiabetesProfileSummary(m.diabetesProfileJson)
+  if (diabetes) notes.push(diabetes)
+  if (m.allergies?.length) notes.push(`allergies: ${m.allergies.join(', ')}`)
+  if (m.medicalNotes?.length) notes.push(`medical: ${m.medicalNotes.join(', ')}`)
+  if (!notes.length) return null
+  if (typeof m.dailyCarbsTargetG === 'number' && diabetes) {
+    notes.push(`daily carbs ${m.dailyCarbsTargetG}g`)
+  }
+  return notes.join('; ')
+}
+
+function formatHouseholdMembersSummary(allMembers: readonly HouseholdMemberContextLike[]): string {
+  const roster = allMembers.map((m) => `${m.displayName} (${m.role})`).join(', ')
+  const memberNotes = allMembers
+    .map((m) => {
+      const brief = formatMemberBriefNeeds(m)
+      return brief ? `${m.displayName}: ${brief}` : null
+    })
+    .filter((v): v is string => Boolean(v))
+  return memberNotes.length > 0 ? `${roster} | ${memberNotes.join('; ')}` : roster
+}
+
+function buildDietaryContextForHousehold(
+  activeMember: HouseholdMemberContextLike | undefined,
+  allMembers: readonly HouseholdMemberContextLike[],
+): string | null {
+  const parts: string[] = []
+  if (activeMember) {
+    const isChild = isPediatricMember(activeMember)
+    if (activeMember.dailyCalorieTarget && !isChild) {
+      parts.push(
+        `Daily targets: ${activeMember.dailyCalorieTarget} kcal, ${activeMember.dailyProteinTargetG ?? '-'}g protein, ${activeMember.dailyCarbsTargetG ?? '-'}g carbs, ${activeMember.dailyFiberTargetG ?? '-'}g fiber`,
+      )
+    } else if (!isChild && (activeMember.dailyCarbsTargetG || activeMember.dailyProteinTargetG || activeMember.dailyFiberTargetG)) {
+      parts.push(
+        `Daily targets: ${activeMember.dailyProteinTargetG ?? '-'}g protein, ${activeMember.dailyCarbsTargetG ?? '-'}g carbs, ${activeMember.dailyFiberTargetG ?? '-'}g fiber`,
+      )
+    } else if (isChild) {
+      parts.push('Pediatric growth-positive nutrition profile — NEVER suggest calorie deficits or weight loss.')
+    }
+    const activeDiabetes = formatDiabetesProfileSummary(activeMember.diabetesProfileJson)
+    if (activeDiabetes) parts.push(activeDiabetes)
+    if (activeMember.allergies?.length) parts.push(`Allergies: ${activeMember.allergies.join(', ')}`)
+    if (activeMember.dislikes?.length) parts.push(`Dislikes: ${activeMember.dislikes.join(', ')}`)
+    if (activeMember.medicalNotes?.length) parts.push(`Medical notes: ${activeMember.medicalNotes.join(', ')}`)
+    if (activeMember.dietaryPreferences?.length) parts.push(`Preferences: ${activeMember.dietaryPreferences.join(', ')}`)
+  }
+
+  const otherNeeds: string[] = []
+  for (const m of allMembers) {
+    if (activeMember && m.id === activeMember.id) continue
+    const brief = formatMemberBriefNeeds(m)
+    if (brief) {
+      otherNeeds.push(`${m.displayName}: ${brief}`)
+    }
+  }
+  if (otherNeeds.length > 0) {
+    parts.push(`Household medical/dietary needs: ${otherNeeds.join(' | ')}`)
+  }
+
+  return parts.length > 0 ? parts.join(' | ') : null
+}
+
 export function createAgentRunner(params: {
   dbRuntime: AgentDbRuntime
   docsManager: AgentDocsManager
@@ -503,6 +616,7 @@ export function createAgentRunner(params: {
       const hhId = opts.householdId
       if (!hhId && !opts.memberId) return out
       const memStore = getAppWideMemoryStore(dbRuntime.memory)
+      let allMembers: HouseholdMemberContextLike[] = []
       if (hhId) {
         const hh = memStore.households.get(hhId)
         if (hh) {
@@ -514,9 +628,9 @@ export function createAgentRunner(params: {
         if (approved.length) {
           out.approvedStores = approved.map((s) => `${s.name} (${s.storeRole})`).join(', ')
         }
-        const allMembers = [...memStore.householdMembers.values()].filter((m) => m.householdId === hhId)
+        allMembers = [...memStore.householdMembers.values()].filter((m) => m.householdId === hhId)
         if (allMembers.length) {
-          out.familyMembers = allMembers.map((m) => `${m.displayName} (${m.role})`).join(', ')
+          out.familyMembers = formatHouseholdMembersSummary(allMembers)
         }
         const unreadCount = [...dbRuntime.memory.familyMessages.values()].filter((msg) => {
           if (msg.householdId !== hhId || msg.readAt) return false
@@ -535,20 +649,9 @@ export function createAgentRunner(params: {
         const isChild = isPediatricMember(member)
         const pediatricTag = isChild ? ' [CHILD — GROWTH-POSITIVE ONLY]' : ''
         out.activeMember = `${member.displayName} (role: ${member.role}${pediatricTag})`
-        const parts: string[] = []
-        if (member.dailyCalorieTarget && !isChild) {
-          parts.push(
-            `Daily targets: ${member.dailyCalorieTarget} kcal, ${member.dailyProteinTargetG ?? '-'}g protein, ${member.dailyFiberTargetG ?? '-'}g fiber`,
-          )
-        } else if (isChild) {
-          parts.push('Pediatric growth-positive nutrition profile — NEVER suggest calorie deficits or weight loss.')
-        }
-        if (member.allergies?.length) parts.push(`Allergies: ${member.allergies.join(', ')}`)
-        if (member.dislikes?.length) parts.push(`Dislikes: ${member.dislikes.join(', ')}`)
-        if (member.medicalNotes?.length) parts.push(`Medical notes: ${member.medicalNotes.join(', ')}`)
-        if (member.dietaryPreferences?.length) parts.push(`Preferences: ${member.dietaryPreferences.join(', ')}`)
-        if (parts.length) out.dietaryContext = parts.join(' | ')
       }
+      const dietaryCtx = buildDietaryContextForHousehold(member, allMembers)
+      if (dietaryCtx) out.dietaryContext = dietaryCtx
       return out
     }
 
@@ -560,12 +663,21 @@ export function createAgentRunner(params: {
       async (db) => {
         const out = { ...defaults }
         let resolvedMember: typeof householdMembers.$inferSelect | undefined
+        let allDbMembers: Array<typeof householdMembers.$inferSelect> = []
 
         if (isUuid(opts.householdId)) {
           const [hh] = await db.select().from(households).where(eq(households.id, opts.householdId)).limit(1)
           if (hh) {
             out.familyName = hh.name
             out.travelRadiusMiles = hh.maxTravelMiles ?? 15
+            if (!opts.timeZone && hh.timezone) {
+              const hhTz = resolveEffectiveTimeZone(hh.timezone)
+              if (hhTz) {
+                out.todayDate = formatDateInTimeZone(now, hhTz)
+                out.currentTime = formatClock12hInTimeZone(now, hhTz)
+                out.timeZone = hhTz
+              }
+            }
             if (hh.kitchenEquipment?.length) out.kitchenEquipment = hh.kitchenEquipment.join(', ')
             if (hh.dinnerwareProfiles?.length) {
               out.dinnerwareSummary = hh.dinnerwareProfiles
@@ -583,17 +695,17 @@ export function createAgentRunner(params: {
             out.approvedStores = approved.map((s) => `${s.name} (${s.storeRole})`).join(', ')
           }
 
-          const allMembers = await db
+          allDbMembers = await db
             .select()
             .from(householdMembers)
-            .where(eq(householdMembers.householdId, opts.householdId))
+            .where(and(eq(householdMembers.householdId, opts.householdId), isNull(householdMembers.archivedAt)))
             .orderBy(asc(householdMembers.createdAt))
-          if (allMembers.length) {
-            out.familyMembers = allMembers.map((m) => `${m.displayName} (${m.role})`).join(', ')
+          if (allDbMembers.length) {
+            out.familyMembers = formatHouseholdMembersSummary(allDbMembers)
             if (isUuid(opts.memberId)) {
-              resolvedMember = allMembers.find((m) => m.id === opts.memberId)
+              resolvedMember = allDbMembers.find((m) => m.id === opts.memberId)
             } else if (isUuid(opts.userId)) {
-              resolvedMember = allMembers.find((m) => m.userId === opts.userId)
+              resolvedMember = allDbMembers.find((m) => m.userId === opts.userId)
             }
           }
 
@@ -641,20 +753,10 @@ export function createAgentRunner(params: {
           const isChild = isPediatricMember(resolvedMember)
           const pediatricTag = isChild ? ' [CHILD — GROWTH-POSITIVE ONLY]' : ''
           out.activeMember = `${resolvedMember.displayName} (role: ${resolvedMember.role}${pediatricTag})`
-          const parts: string[] = []
-          if (resolvedMember.dailyCalorieTarget && !isChild) {
-            parts.push(
-              `Daily targets: ${resolvedMember.dailyCalorieTarget} kcal, ${resolvedMember.dailyProteinTargetG ?? '-'}g protein, ${resolvedMember.dailyFiberTargetG ?? '-'}g fiber`,
-            )
-          } else if (isChild) {
-            parts.push('Pediatric growth-positive nutrition profile — NEVER suggest calorie deficits or weight loss.')
-          }
-          if (resolvedMember.allergies?.length) parts.push(`Allergies: ${resolvedMember.allergies.join(', ')}`)
-          if (resolvedMember.dislikes?.length) parts.push(`Dislikes: ${resolvedMember.dislikes.join(', ')}`)
-          if (resolvedMember.medicalNotes?.length) parts.push(`Medical notes: ${resolvedMember.medicalNotes.join(', ')}`)
-          if (resolvedMember.dietaryPreferences?.length) parts.push(`Preferences: ${resolvedMember.dietaryPreferences.join(', ')}`)
-          if (parts.length) out.dietaryContext = parts.join(' | ')
         }
+
+        const dietaryCtx = buildDietaryContextForHousehold(resolvedMember, allDbMembers)
+        if (dietaryCtx) out.dietaryContext = dietaryCtx
 
         if (isUuid(opts.householdId)) {
           const activeId = resolvedMember?.id ?? (isUuid(opts.memberId) ? opts.memberId : null)

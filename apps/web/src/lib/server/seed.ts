@@ -4,6 +4,7 @@ import {
   MEILI_INDEXES,
   nutritionKnowledgeDocs,
 } from '@meal-plan/db'
+import { eq } from 'drizzle-orm'
 import { SEED_NUTRITION_KB } from '@meal-plan/nutrition'
 import { ensureMeiliReady, getDb, getMeili } from './db'
 
@@ -38,7 +39,7 @@ async function runSeed(): Promise<{ ok: boolean; seeded: boolean }> {
     )
     .onConflictDoNothing()
 
-  // 2. Ensure default harness rows exist for all 6 configured agents
+  // 2. Ensure default harness rows exist for all configured agents
   await db
     .insert(agentConfigs)
     .values(
@@ -54,6 +55,28 @@ async function runSeed(): Promise<{ ok: boolean; seeded: boolean }> {
       })),
     )
     .onConflictDoNothing()
+
+  // 2b. Merge newly introduced defaultTools into existing agent_configs without overriding admin disables
+  const existingConfigs = await db.select().from(agentConfigs)
+  for (const agent of AGENT_ROSTER) {
+    const existing = existingConfigs.find((c) => c.agentId === agent.id)
+    if (!existing) continue
+    const currentTools = (existing.enabledTools ?? {}) as Record<string, boolean>
+    let changed = false
+    const merged: Record<string, boolean> = { ...currentTools }
+    for (const toolName of agent.defaultTools) {
+      if (!(toolName in merged)) {
+        merged[toolName] = true
+        changed = true
+      }
+    }
+    if (changed) {
+      await db
+        .update(agentConfigs)
+        .set({ enabledTools: merged, updatedAt: new Date() })
+        .where(eq(agentConfigs.agentId, agent.id))
+    }
+  }
 
   // 3. Best-effort async sync of clinical reference KB to Meilisearch
   void (async () => {

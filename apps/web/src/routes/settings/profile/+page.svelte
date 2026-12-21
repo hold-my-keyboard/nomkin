@@ -2,11 +2,15 @@
   import { getContext, untrack } from 'svelte'
   import {
     ACTIVITY_MULTIPLIERS,
+    DIABETES_TYPE_LABELS,
     calculateDailyTargets,
     cmToFeetInches,
     feetInchesToCm,
+    formatGlucoseValue,
+    hasDiabetesManagement,
     kgToLbs,
     lbsToKg,
+    normalizeDiabetesProfile,
     type ActivityLevel,
     type GoalKind,
   } from '@meal-plan/domain'
@@ -28,6 +32,7 @@
     CheckCircle2,
     ChevronDown,
     ChevronRight,
+    Droplets,
     Flame,
     HeartPulse,
     Loader2,
@@ -44,10 +49,16 @@
     TrendingDown,
     TrendingUp,
     User,
+    Users,
   } from '@lucide/svelte'
-  import { type HouseholdMemberDTO } from '$lib/client/api'
+  import { api, type HouseholdMemberDTO } from '$lib/client/api'
   import { isSfxEnabled, playSfx, setSfxEnabled } from '$lib/client/nomkin-sfx'
   import { appState, isMemberChild } from '$lib/client/state.svelte'
+  import DiabetesProfileEditor, {
+    buildDiabetesProfilePayload,
+    createDiabetesDraft,
+    type DiabetesProfileDraft,
+  } from '$lib/components/DiabetesProfileEditor.svelte'
 
   type UnitSystem = 'imperial' | 'metric'
 
@@ -196,9 +207,18 @@
 
   let showMethodology = $state(false)
   let savingProfile = $state(false)
+  let savingDiabetes = $state(false)
+  let diabetesDraft = $state<DiabetesProfileDraft>(createDiabetesDraft())
   let hydratedMemberId = $state<string | null>(null)
   let birthDate = $state('')
   let sfxEnabled = $state(false)
+
+  const DELIVERY_LABELS: Record<string, string> = {
+    mdi: 'MDI / Pens',
+    pump: 'Insulin Pump',
+    aid_pump: 'AID / Closed-Loop',
+    other: 'Other',
+  }
 
   $effect(() => {
     if (typeof window !== 'undefined') {
@@ -263,8 +283,13 @@
     const diverges =
       hasExplicitStats &&
       !isMemberChild(m) &&
-      (Math.abs(savedCal - formula.dailyCalories) > 25 || Math.abs(savedPro - formula.proteinG) > 10)
+      (Math.abs(savedCal - formula.dailyCalories) > 25 ||
+        Math.abs(savedPro - formula.proteinG) > 10 ||
+        Math.abs(savedCarb - formula.carbsG) > 10 ||
+        Math.abs(savedFat - formula.fatG) > 6 ||
+        Math.abs(savedFib - formula.fiberG) > 4)
     useCustomOverride = diverges
+    diabetesDraft = createDiabetesDraft(m.diabetesProfileJson)
   }
 
   $effect(() => {
@@ -425,6 +450,7 @@
         bodyFatPct: parsedBodyFatPct,
         activityLevel,
         goalKind: isPediatric ? 'child_growth' : goalKind,
+        diabetesProfileJson: buildDiabetesProfilePayload(diabetesDraft),
       }
 
       if (!isPediatric && useCustomOverride) {
@@ -492,6 +518,22 @@
       appState.pushToast(err instanceof Error ? err.message : 'Failed to save profile', 'danger')
     } finally {
       savingProfile = false
+    }
+  }
+
+  async function saveDiabetesProfile() {
+    if (!myMember || !canEditProfile || savingDiabetes) return
+    savingDiabetes = true
+    try {
+      await api.updateMember(myMember.id, {
+        diabetesProfileJson: buildDiabetesProfilePayload(diabetesDraft),
+      })
+      await appState.refreshSession()
+      appState.pushToast('Saved Diabetes & Blood Sugar Profile', 'success')
+    } catch (err) {
+      appState.pushToast(err instanceof Error ? err.message : 'Failed to save diabetes profile', 'danger')
+    } finally {
+      savingDiabetes = false
     }
   }
 
@@ -1367,6 +1409,119 @@
           </Button>
         </div>
       </div>
+    </Card>
+
+    <!-- ======================================================================
+         CARD 4: DIABETES & BLOOD SUGAR PROFILE
+         ====================================================================== -->
+    {@const myDiabetesNorm = normalizeDiabetesProfile(myMember.diabetesProfileJson)}
+    {@const myDiabetesActive = hasDiabetesManagement(myMember)}
+    <Card
+      title="Diabetes & Blood Sugar Profile"
+      subtitle="Configure glucose target ranges, carb budgets, and care-team tracking preferences. Nomkin tracks only and never calculates insulin doses."
+    >
+      {#snippet actions()}
+        <div class="flex flex-wrap items-center gap-1.5">
+          <a
+            href="/glucose"
+            class="inline-flex h-8 items-center gap-1 rounded-lg border border-primary/30 bg-sidebar-accent/50 px-2.5 text-xs font-semibold text-sidebar-accent-fg hover:brightness-95 transition"
+          >
+            <Droplets class="h-3.5 w-3.5 text-primary" /> Glucose Dashboard
+          </a>
+          <a
+            href="/settings/family"
+            class="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-surface-raised px-2.5 text-xs font-semibold text-fg hover:bg-hover transition"
+          >
+            <Users class="h-3.5 w-3.5 text-muted" /> Family Settings
+          </a>
+          {#if canEditProfile}
+            <Button
+              type="button"
+              size="sm"
+              variant="primary"
+              disabled={savingDiabetes}
+              onclick={saveDiabetesProfile}
+            >
+              {#if savingDiabetes}
+                <Loader2 class="h-3.5 w-3.5 animate-spin" /> Saving...
+              {:else}
+                <Save class="h-3.5 w-3.5" /> Save Diabetes Profile
+              {/if}
+            </Button>
+          {/if}
+        </div>
+      {/snippet}
+
+      {#if canEditProfile}
+        <DiabetesProfileEditor bind:draft={diabetesDraft} />
+      {:else}
+        <div class="space-y-3 text-xs">
+          <div class="flex flex-wrap items-center gap-2">
+            <Badge tone={myDiabetesActive ? 'warning' : 'neutral'}>
+              <Droplets class="h-3 w-3" /> {DIABETES_TYPE_LABELS[myDiabetesNorm.diabetesType]}
+            </Badge>
+            {#if myDiabetesNorm.diabetesType !== 'none'}
+              <Badge tone="primary">
+                Target: {formatGlucoseValue(myDiabetesNorm.targetLowMgDl, myDiabetesNorm.glucoseUnit)}–{formatGlucoseValue(myDiabetesNorm.targetHighMgDl, myDiabetesNorm.glucoseUnit)} {myDiabetesNorm.glucoseUnit}
+              </Badge>
+              {#if myDiabetesNorm.perMealCarbTargetG != null}
+                <Badge tone="neutral">≤{myDiabetesNorm.perMealCarbTargetG}g carbs/meal</Badge>
+              {/if}
+              {#if myDiabetesNorm.snackCarbTargetG != null}
+                <Badge tone="neutral">≤{myDiabetesNorm.snackCarbTargetG}g carbs/snack</Badge>
+              {/if}
+            {/if}
+          </div>
+
+          {#if myDiabetesNorm.diabetesType !== 'none'}
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div class="rounded-lg border border-border bg-surface-raised p-2.5">
+                <p class="text-[10px] text-muted uppercase">Thresholds ({myDiabetesNorm.glucoseUnit})</p>
+                <p class="font-semibold text-fg mt-0.5 tabular-nums">
+                  Low &lt;{formatGlucoseValue(myDiabetesNorm.urgentLowMgDl, myDiabetesNorm.glucoseUnit)} · Pre-meal ≤{formatGlucoseValue(myDiabetesNorm.preMealTargetHighMgDl, myDiabetesNorm.glucoseUnit)} · High &gt;{formatGlucoseValue(myDiabetesNorm.veryHighMgDl, myDiabetesNorm.glucoseUnit)}
+                </p>
+              </div>
+              <div class="rounded-lg border border-border bg-surface-raised p-2.5">
+                <p class="text-[10px] text-muted uppercase">Carb Counting</p>
+                <p class="font-semibold text-fg mt-0.5 tabular-nums">
+                  {myDiabetesNorm.carbChoiceGrams}g / choice · {myDiabetesNorm.showNetCarbs ? 'Net carbs shown' : 'Total carbs only'}
+                  {#if myDiabetesNorm.maxAddedSugarG != null}
+                    · Max {myDiabetesNorm.maxAddedSugarG}g added sugar
+                  {/if}
+                </p>
+              </div>
+              <div class="rounded-lg border border-border bg-surface-raised p-2.5">
+                <p class="text-[10px] text-muted uppercase">Delivery &amp; Insulin (Tracking)</p>
+                <p class="font-semibold text-fg mt-0.5">
+                  {myDiabetesNorm.deliveryMethod ? DELIVERY_LABELS[myDiabetesNorm.deliveryMethod] ?? myDiabetesNorm.deliveryMethod : 'Not specified'}
+                  {#if myDiabetesNorm.rapidInsulinName} · Rapid: {myDiabetesNorm.rapidInsulinName}{/if}
+                  {#if myDiabetesNorm.basalInsulinName} · Basal: {myDiabetesNorm.basalInsulinName}{/if}
+                </p>
+              </div>
+            </div>
+
+            {#if myDiabetesNorm.careTeamRefNotes}
+              <div class="rounded-lg border border-border bg-surface-raised p-2.5">
+                <p class="text-[10px] text-muted uppercase">Care-Team Reference Notes (Tracking Only)</p>
+                <p class="text-fg mt-0.5 whitespace-pre-line">{myDiabetesNorm.careTeamRefNotes}</p>
+              </div>
+            {/if}
+
+            {#if myDiabetesNorm.emergencyNotes}
+              <div class="rounded-lg border border-warning/30 bg-warning/5 p-2.5">
+                <p class="text-[10px] text-warning font-semibold uppercase">Emergency / Glucagon Notes</p>
+                <p class="text-fg mt-0.5">{myDiabetesNorm.emergencyNotes}</p>
+              </div>
+            {/if}
+          {:else}
+            <p class="text-muted">No diabetes or blood glucose profile is configured on your member record.</p>
+          {/if}
+
+          <p class="text-[11px] text-muted">
+            Ask a household admin to update clinical profile settings in <a href="/settings/family" class="text-primary font-semibold hover:underline">Family Settings</a>.
+          </p>
+        </div>
+      {/if}
     </Card>
   {/if}
 </div>

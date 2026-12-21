@@ -16,6 +16,7 @@ import {
   type RecipeScope,
   type UserMacroLocks,
 } from '@meal-plan/db'
+import type { MealPlanMemberTweak } from '@meal-plan/domain'
 import type { AgentEffort, AgentSpeed, AuthMode, ProviderLane } from '@meal-plan/ai'
 
 export type MeiliClient = ReturnType<typeof createMeiliClient>
@@ -416,6 +417,7 @@ export interface InMemoryAgentStore {
     title: string
     servings?: number | null
     memberPortionsJson: Record<string, number>
+    memberTweaksJson?: Record<string, MealPlanMemberTweak>
     notes: string | null
   }>
   mealPlanItems: StoredMealPlanItemRecord[]

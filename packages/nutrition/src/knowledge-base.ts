@@ -71,4 +71,43 @@ export const SEED_NUTRITION_KB: readonly NutritionKnowledgeSeed[] = [
 - Never display calorie-deficit restrictions to children; prioritize iron, calcium, healthy fats, protein, and repeated no-pressure exposure to vegetables.
 - Build modular meals (taco bowls, fajita sheet pans, stir-fry, build-your-own flatbreads/pasta) where adults scale lean protein + veggies and kids add familiar comfort toppings (cheese, tortilla, mild fruit side).`,
   },
+  {
+    id: 't1d-glycemic-targets-carb-counting',
+    title: 'Type 1 Diabetes Glycemic Targets, Carb Counting & Safety Boundaries',
+    topic: 'diabetes',
+    citation: 'ADA Standards of Care in Diabetes (2024–2026); Bergenstal et al. GMI (Diabetes Care 2018)',
+    summary: 'Standard adult T1D targets are >70% Time in Range (70–180 mg/dL), <4% below 70 mg/dL, <1% below 54 mg/dL, and %CV <=36%, paired with accurate carbohydrate counting and care-team-guided insulin management.',
+    tags: ['diabetes', 'type1', 't1d', 'glycemic', 'carb-counting', 'tir', 'hypoglycemia'],
+    bodyMarkdown: `## Core ADA Glycemic Benchmarks (Non-Pregnant Adults, Individualized by Care Team)
+- **Time in Range (TIR):** >70% between **70–180 mg/dL** (3.9–10.0 mmol/L).
+- **Time Below Range (TBR):** <4% below **70 mg/dL** (Level 1 low) and <1% below **54 mg/dL** (Level 2 urgent low).
+- **Time Above Range (TAR):** <25% above **180 mg/dL** and <5% above **250 mg/dL**.
+- **Glycemic Variability:** Coefficient of Variation (**%CV <= 36%**) indicates stable day-to-day glucose control.
+- **Glucose Management Indicator (GMI):** Estimated A1C = 3.31 + 0.02392 × mean glucose (mg/dL).
+
+## Practical Meal Planning for Type 1 Diabetes
+- **Accurate Carbohydrate Counting:** Always state exact **Total Carbs**, **Dietary Fiber**, **Net Carbs**, and **15g Carb Choices** per serving so the person with T1D and caregiver can plan confidently.
+- **Fat & Protein Delayed Rise:** Meals high in both fat (>=20g) and protein (>=30g) — like pizza, creamy pasta, or heavy burgers — slow gastric emptying and can cause a delayed glucose rise 3–5 hours later. Flag these clearly.
+- **Meal Sequencing & Fiber Buffering:** Pairing carbohydrates with lean protein, healthy fats, and >=6–8g fiber (and eating vegetables/protein before starches) blunts post-meal glucose spikes.
+- **Hypoglycemia & Hyperglycemia Safety:**
+  - Below 70 mg/dL: ADA 15-15 rule (15g fast-acting carbs, recheck in 15 minutes) per care plan; severe lows require emergency glucagon readiness.
+  - Above 250 mg/dL in T1D: check blood/urine ketones and hydrate per care team's sick-day protocol.
+- **Strict Non-Dosing Boundary:** Nutrition apps and AI assistants NEVER calculate, recommend, or modify insulin doses. Always defer insulin dosing changes to the endocrinologist or diabetes care team.`,
+  },
+  {
+    id: 'diabetic-differentiated-family-meals',
+    title: 'Differentiated Family Meal Planning for Type 1 Diabetes Households',
+    topic: 'diabetes',
+    citation: 'ADA Nutrition Consensus Report (Evert et al., Diabetes Care); ADCES Caregiver Meal Planning Guide',
+    summary: 'Use one shared whole-food protein + vegetable base with effortless side/starch differentiation so the person with T1D gets predictable, lower-glycemic carbs while other family members enjoy their preferred portions.',
+    tags: ['diabetes', 'type1', 'differentiated-meals', 'family', 'low-glycemic', 'swaps'],
+    bodyMarkdown: `## One Kitchen, Differentiated Plates
+- **Anchor on a Shared Zero/Low-Carb Base:** Grilled/roasted proteins (chicken, salmon, lean beef, tofu, eggs) + non-starchy vegetables (broccoli, roasted zucchini, green beans, leafy salads) work for everyone without extra cooking.
+- **Separate the Starch for Exact Carb Measurement:** Serve rice, pasta, potatoes, tortillas, and sauces *on the side* rather than mixed into casseroles so the T1D member's carbohydrate grams can be measured accurately (e.g., 1/2 cup cooked brown rice = ~22g carbs, or cauliflower-rice blend = ~6g carbs).
+- **High-ROI Diabetic Plate Swaps:**
+  - Regular pasta -> Chickpea/lentil pasta (higher fiber/protein) or 50/50 zucchini noodles + measured pasta.
+  - White rice -> Half cauliflower rice + half basmati/quinoa, or measured 1/2 cup portion.
+  - Flour tortillas -> High-fiber low-carb tortillas or lettuce-wrapped taco bowls.
+  - Sweetened glazes/BBQ/teriyaki -> Sugar-free or herb/garlic/citrus marinades (eliminating hidden fast-acting liquid sugars).`,
+  },
 ]

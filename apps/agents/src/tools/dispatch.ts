@@ -52,6 +52,11 @@ export const HOUSEHOLD_SCOPED_TOOL_NAMES = new Set<string>([
   'complete_habit',
   'manage_checklist',
   'create_daily_routine',
+  // Type 1 / Diabetes Care tools
+  'get_diabetes_profile',
+  'get_glucose_summary',
+  'log_glucose_reading',
+  'log_insulin_dose',
 ])
 
 export function buildPiToolsFromRegistry(

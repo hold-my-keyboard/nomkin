@@ -617,6 +617,10 @@ export const AGENT_ROSTER: readonly AgentRoleDefinition[] = [
       'search_web',
       'extract_page',
       'medical_rag',
+      'get_diabetes_profile',
+      'get_glucose_summary',
+      'log_glucose_reading',
+      'log_insulin_dose',
     ],
   },
   {
@@ -680,6 +684,8 @@ export const AGENT_ROSTER: readonly AgentRoleDefinition[] = [
     defaultSpeed: 'standard',
     defaultTools: [
       'medical_rag',
+      'get_diabetes_profile',
+      'get_glucose_summary',
       'recipe_search',
       'get_recipe_wiki',
       'list_cookbooks',
@@ -755,6 +761,8 @@ export const AGENT_ROSTER: readonly AgentRoleDefinition[] = [
       'suggest_workout',
       'log_body_metrics',
       'get_habits_today',
+      'get_diabetes_profile',
+      'get_glucose_summary',
     ],
   },
   {

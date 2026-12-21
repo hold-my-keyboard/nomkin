@@ -21,6 +21,7 @@ import {
   cookbooks,
   dishFamilies,
   foodLogs,
+  householdMembers,
   households,
   localStores,
   mealPlanEntries,
@@ -34,6 +35,7 @@ import {
 } from '@meal-plan/db'
 import {
   KNOWN_REFERENCE_CM,
+  MealPlanMemberTweakSchema,
   NonAtomicProductError,
   ProductKindSchema,
   analyzeIngredients,
@@ -45,6 +47,7 @@ import {
   heuristicDecomposeCapture,
   normalizeCanonicalIngredientKey,
   proteinPer100Kcal,
+  type MealPlanMemberTweak,
 } from '@meal-plan/domain'
 import {
   SEED_NUTRITION_KB,
@@ -71,7 +74,7 @@ import {
 import type { AgentDocsManager } from './docs'
 import type { ProviderManager } from './providers'
 import { formatClock12hInTimeZone, formatDateInTimeZone } from './timezone'
-import { buildAppWideTools } from './tools-app-wide'
+import { buildAppWideTools, getAppWideMemoryStore } from './tools-app-wide'
 import { buildCookbookTools } from './tools-cookbook'
 import {
   buildFoodLogTools,
@@ -90,6 +93,7 @@ import type {
   ToolExecutionContext,
 } from './tools/types'
 import { EXERCISE_TOOLS } from './tools/exercise'
+import { GLUCOSE_TOOLS } from './tools/glucose'
 import { TODO_TOOLS } from './tools/todos'
 import {
   browserSessionTool,
@@ -1958,6 +1962,20 @@ const saveMealPlanTool: RegisteredTool = {
             recipeId: { type: 'string' },
             servings: { type: 'number', description: 'Optional servings count for this planned meal' },
             memberPortionsJson: { type: 'object' },
+            memberTweaksJson: {
+              type: 'object',
+              description:
+                'Optional per-member modular plating tweaks keyed by memberId or member displayName (e.g. {"Bill": {"portionMultiplier": 1, "platingNote": "Cauliflower rice base, 35g total carbs", "carbSwap": "cauliflower rice instead of jasmine rice", "targetCarbsG": 35}})',
+              additionalProperties: {
+                type: 'object',
+                properties: {
+                  portionMultiplier: { type: 'number' },
+                  platingNote: { type: 'string' },
+                  carbSwap: { type: 'string' },
+                  targetCarbsG: { type: 'number' },
+                },
+              },
+            },
             notes: { type: 'string' },
             items: {
               type: 'array',
@@ -1993,6 +2011,7 @@ const saveMealPlanTool: RegisteredTool = {
             recipeId: z.string().nullable().optional(),
             servings: z.number().positive().max(100).nullable().optional(),
             memberPortionsJson: z.record(z.string(), z.number()).default({}),
+            memberTweaksJson: z.record(z.string(), MealPlanMemberTweakSchema).optional(),
             notes: z.string().nullable().optional(),
             items: z
               .array(
@@ -2014,11 +2033,54 @@ const saveMealPlanTool: RegisteredTool = {
 
     const effectiveHouseholdId = ctx.householdId ?? 'default-household'
 
+    // Build household member name -> id lookup so memberTweaksJson keys can be memberId OR displayName
+    const memberRoster = await ctx.dbRuntime.runSafe<Array<{ id: string; displayName: string }>>(
+      async (db) => {
+        if (!isUuid(effectiveHouseholdId)) return []
+        const rows = await db
+          .select({ id: householdMembers.id, displayName: householdMembers.displayName })
+          .from(householdMembers)
+          .where(and(eq(householdMembers.householdId, effectiveHouseholdId), isNull(householdMembers.archivedAt)))
+        return rows
+      },
+      () =>
+        [...getAppWideMemoryStore(ctx.dbRuntime.memory).householdMembers.values()]
+          .filter((m) => m.householdId === effectiveHouseholdId)
+          .map((m) => ({ id: m.id, displayName: m.displayName })),
+    )
+
+    const memberIds = new Set(memberRoster.map((m) => m.id))
+    const normalizeMemberTweaks = (
+      rawTweaks?: Record<string, MealPlanMemberTweak>,
+    ): Record<string, MealPlanMemberTweak> => {
+      if (!rawTweaks) return {}
+      const normalized: Record<string, MealPlanMemberTweak> = {}
+      for (const [rawKey, tweak] of Object.entries(rawTweaks)) {
+        const trimmed = rawKey.trim()
+        if (!trimmed) continue
+        let targetKey = trimmed
+        if (!memberIds.has(trimmed)) {
+          const lower = trimmed.toLowerCase()
+          const matched =
+            memberRoster.find((m) => m.displayName.trim().toLowerCase() === lower) ??
+            memberRoster.find((m) => {
+              const nameLower = m.displayName.trim().toLowerCase()
+              const firstWord = nameLower.split(/\s+/)[0] ?? ''
+              return firstWord === lower || nameLower.startsWith(lower)
+            })
+          if (matched) targetKey = matched.id
+        }
+        normalized[targetKey] = tweak
+      }
+      return normalized
+    }
+
     const saved = await ctx.dbRuntime.runSafe<Array<Record<string, unknown>>>(
       async (db) => {
         if (!isUuid(effectiveHouseholdId)) throw new Error('NON_UUID_HOUSEHOLD')
         const rows: Array<Record<string, unknown>> = []
         for (const entry of args.entries) {
+          const normalizedTweaks = normalizeMemberTweaks(entry.memberTweaksJson)
           const [row] = await db
             .insert(mealPlanEntries)
             .values({
@@ -2029,6 +2091,7 @@ const saveMealPlanTool: RegisteredTool = {
               title: entry.title,
               servings: entry.servings ?? null,
               memberPortionsJson: entry.memberPortionsJson,
+              memberTweaksJson: normalizedTweaks,
               notes: entry.notes ?? null,
             })
             .returning()
@@ -2065,6 +2128,7 @@ const saveMealPlanTool: RegisteredTool = {
         const rows = args.entries.map((entry) => {
           const entryId = randomUUID() as string
           const weekStartDate = deriveMondayIsoDate(entry.planDate)
+          const normalizedTweaks = normalizeMemberTweaks(entry.memberTweaksJson)
           ctx.dbRuntime.memory.mealPlanEntries.push({
             id: entryId,
             householdId: effectiveHouseholdId,
@@ -2074,6 +2138,7 @@ const saveMealPlanTool: RegisteredTool = {
             title: entry.title,
             servings: entry.servings ?? null,
             memberPortionsJson: entry.memberPortionsJson,
+            memberTweaksJson: normalizedTweaks,
             notes: entry.notes ?? null,
           })
           const insertedItems = (entry.items ?? []).map((item) => {
@@ -2105,6 +2170,7 @@ const saveMealPlanTool: RegisteredTool = {
             title: entry.title,
             servings: entry.servings ?? null,
             memberPortionsJson: entry.memberPortionsJson,
+            memberTweaksJson: normalizedTweaks,
             notes: entry.notes ?? null,
             items: insertedItems,
           }
@@ -3253,6 +3319,7 @@ export const TOOL_REGISTRY: Record<string, RegisteredTool> = {
   optimize_haul: optimizeHaulTool,
   ...EXERCISE_TOOLS,
   ...TODO_TOOLS,
+  ...GLUCOSE_TOOLS,
 }
 
 export function buildPiTools(params: {

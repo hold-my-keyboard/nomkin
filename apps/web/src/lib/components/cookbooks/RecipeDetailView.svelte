@@ -3,6 +3,7 @@
   import { goto } from '$app/navigation'
   import { sanitizeHref } from '$lib/client/markdown'
   import {
+    AlertTriangle,
     Archive,
     ArrowLeft,
     BookOpen,
@@ -11,6 +12,7 @@
     ChefHat,
     ChevronRight,
     Clock,
+    Droplets,
     ExternalLink,
     GitFork,
     Globe2,
@@ -26,7 +28,14 @@
     Star,
     UtensilsCrossed,
   } from '@lucide/svelte'
-  import { formatCents } from '@meal-plan/domain'
+  import {
+    assessMealGlycemicImpact,
+    computeCarbChoices,
+    computeNetCarbsG,
+    formatCents,
+    hasDiabetesManagement,
+    normalizeDiabetesProfile,
+  } from '@meal-plan/domain'
   import {
     Badge,
     Button,
@@ -132,6 +141,53 @@
   const proteinDensity = $derived(
     macros && macros.calories > 0 ? Math.round((macros.proteinG / macros.calories) * 1000) / 10 : 0,
   )
+
+  const diabeticMembers = $derived(appState.members.filter((m) => hasDiabetesManagement(m)))
+
+  const carbChoiceGrams = $derived.by(() => {
+    const first = diabeticMembers[0]
+    if (!first) return 15
+    return normalizeDiabetesProfile(first.diabetesProfileJson).carbChoiceGrams || 15
+  })
+
+  const netCarbsG = $derived(macros ? computeNetCarbsG(macros.carbsG, macros.fiberG) : 0)
+  const carbChoices = $derived(macros ? computeCarbChoices(macros.carbsG, carbChoiceGrams) : 0)
+
+  const baseGlycemicAssessment = $derived.by(() => {
+    if (!macros) return null
+    return assessMealGlycemicImpact({
+      carbsG: macros.carbsG,
+      fiberG: macros.fiberG,
+      sugarG: macros.sugarG,
+      addedSugarG: macros.addedSugarG,
+      proteinG: macros.proteinG,
+      fatG: macros.fatG,
+      carbChoiceGrams,
+    })
+  })
+
+  const diabeticMemberAssessments = $derived.by(() => {
+    if (!macros || diabeticMembers.length === 0) return []
+    return diabeticMembers.map((m) => {
+      const profile = normalizeDiabetesProfile(m.diabetesProfileJson)
+      const assessment = assessMealGlycemicImpact({
+        carbsG: macros.carbsG,
+        fiberG: macros.fiberG,
+        sugarG: macros.sugarG,
+        addedSugarG: macros.addedSugarG,
+        proteinG: macros.proteinG,
+        fatG: macros.fatG,
+        perMealCarbTargetG: profile.perMealCarbTargetG,
+        carbChoiceGrams: profile.carbChoiceGrams,
+      })
+      return {
+        id: m.id,
+        displayName: m.displayName,
+        profile,
+        assessment,
+      }
+    })
+  })
 
   const totalMinutes = $derived(
     recipe ? (recipe.prepMinutes ?? 0) + (recipe.cookMinutes ?? 0) : 0,
@@ -489,43 +545,130 @@
               </div>
             </div>
 
-            <!-- Per-Serving Macros Bar (Pediatric-Aware) -->
+            <!-- Per-Serving Macros Bar (Pediatric-Aware + Carb Counting Details) -->
             {#if macros}
-              <div class="grid grid-cols-2 sm:grid-cols-5 overflow-hidden rounded-xl border border-border bg-surface-raised text-center tabular-nums">
-                {#if pediatricMode}
-                  <div class="bg-success/10 px-2 py-2.5">
-                    <p class="text-[10px] font-medium uppercase tracking-wide text-muted flex items-center justify-center gap-1">
-                      <Sprout class="h-3 w-3 text-success" /> Growth Fuel
+              <div class="overflow-hidden rounded-xl border border-border bg-surface-raised">
+                <div class="grid grid-cols-2 sm:grid-cols-5 text-center tabular-nums">
+                  {#if pediatricMode}
+                    <div class="bg-success/10 px-2 py-2.5">
+                      <p class="text-[10px] font-medium uppercase tracking-wide text-muted flex items-center justify-center gap-1">
+                        <Sprout class="h-3 w-3 text-success" /> Growth Fuel
+                      </p>
+                      <p class="text-base font-bold text-success">Balanced</p>
+                    </div>
+                  {:else}
+                    <div class="px-2 py-2.5">
+                      <p class="text-[10px] font-medium uppercase tracking-wide text-muted">Calories</p>
+                      <p class="text-base font-bold text-fg">{Math.round(macros.calories)}</p>
+                    </div>
+                  {/if}
+                  <div class="border-l border-border/60 bg-macro-protein/10 px-2 py-2.5">
+                    <p class="text-[10px] font-medium uppercase tracking-wide text-muted">Protein</p>
+                    <p class="text-base font-bold text-macro-protein">{macros.proteinG}g</p>
+                  </div>
+                  <div class="border-t sm:border-t-0 sm:border-l border-border/60 px-2 py-2.5">
+                    <p class="text-[10px] font-medium uppercase tracking-wide text-muted">Total Carbs</p>
+                    <p class="text-base font-bold text-macro-carbs">{macros.carbsG}g</p>
+                  </div>
+                  <div class="border-t sm:border-t-0 border-l border-border/60 px-2 py-2.5">
+                    <p class="text-[10px] font-medium uppercase tracking-wide text-muted">Fat</p>
+                    <p class="text-base font-bold text-macro-fat">{macros.fatG}g</p>
+                  </div>
+                  <div class="col-span-2 sm:col-span-1 border-t sm:border-t-0 sm:border-l border-border/60 px-2 py-2.5">
+                    <p class="text-[10px] font-medium uppercase tracking-wide text-muted">
+                      {pediatricMode ? 'Dietary Fiber' : 'Fiber / P-Dens'}
                     </p>
-                    <p class="text-base font-bold text-success">Balanced</p>
+                    <p class="text-sm font-bold text-macro-fiber">
+                      {macros.fiberG}g{#if !pediatricMode && proteinDensity > 0}<span class="text-muted font-normal"> · {proteinDensity}</span>{/if}
+                    </p>
                   </div>
-                {:else}
-                  <div class="px-2 py-2.5">
-                    <p class="text-[10px] font-medium uppercase tracking-wide text-muted">Calories</p>
-                    <p class="text-base font-bold text-fg">{Math.round(macros.calories)}</p>
+                </div>
+
+                <!-- Carb Counting Sub-Row (Net Carbs, Added Sugar, Carb Choices) -->
+                <div class="grid grid-cols-3 border-t border-border/70 bg-surface/70 text-center tabular-nums text-xs">
+                  <div class="px-2 py-1.5">
+                    <span class="text-[10px] text-muted uppercase tracking-wide block">Net Carbs</span>
+                    <span class="font-bold text-fg">{netCarbsG}g</span>
                   </div>
-                {/if}
-                <div class="border-l border-border/60 bg-macro-protein/10 px-2 py-2.5">
-                  <p class="text-[10px] font-medium uppercase tracking-wide text-muted">Protein</p>
-                  <p class="text-base font-bold text-macro-protein">{macros.proteinG}g</p>
-                </div>
-                <div class="border-t sm:border-t-0 sm:border-l border-border/60 px-2 py-2.5">
-                  <p class="text-[10px] font-medium uppercase tracking-wide text-muted">Carbs</p>
-                  <p class="text-base font-bold text-macro-carbs">{macros.carbsG}g</p>
-                </div>
-                <div class="border-t sm:border-t-0 border-l border-border/60 px-2 py-2.5">
-                  <p class="text-[10px] font-medium uppercase tracking-wide text-muted">Fat</p>
-                  <p class="text-base font-bold text-macro-fat">{macros.fatG}g</p>
-                </div>
-                <div class="col-span-2 sm:col-span-1 border-t sm:border-t-0 sm:border-l border-border/60 px-2 py-2.5">
-                  <p class="text-[10px] font-medium uppercase tracking-wide text-muted">
-                    {pediatricMode ? 'Fiber' : 'Fiber / P-Dens'}
-                  </p>
-                  <p class="text-sm font-bold text-macro-fiber">
-                    {macros.fiberG}g{#if !pediatricMode && proteinDensity > 0}<span class="text-muted font-normal"> · {proteinDensity}</span>{/if}
-                  </p>
+                  <div class="border-l border-border/60 px-2 py-1.5">
+                    <span class="text-[10px] text-muted uppercase tracking-wide block">Added Sugar</span>
+                    <span class="font-bold text-fg">{macros.addedSugarG ?? 0}g</span>
+                  </div>
+                  <div class="border-l border-border/60 px-2 py-1.5">
+                    <span class="text-[10px] text-muted uppercase tracking-wide block">{carbChoiceGrams}g Carb Choices</span>
+                    <span class="font-bold text-primary">{carbChoices}</span>
+                  </div>
                 </div>
               </div>
+
+              <!-- Diabetic Carb & Glycemic Summary Strip -->
+              {#if diabeticMemberAssessments.length > 0 && baseGlycemicAssessment}
+                <div class="rounded-xl border border-primary/30 bg-sidebar-accent/30 p-3 space-y-2 text-xs">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="font-semibold text-fg flex items-center gap-1.5">
+                      <Droplets class="h-3.5 w-3.5 text-primary" />
+                      Diabetic Carb &amp; Glycemic Summary (per serving)
+                    </span>
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <Badge
+                        tone={baseGlycemicAssessment.glycemicImpact === 'low'
+                          ? 'success'
+                          : baseGlycemicAssessment.glycemicImpact === 'high'
+                            ? 'danger'
+                            : 'warning'}
+                        class="capitalize"
+                      >
+                        {baseGlycemicAssessment.glycemicImpact} glycemic impact
+                      </Badge>
+                      {#if baseGlycemicAssessment.fatProteinDelayWarning}
+                        <Badge tone="warning">
+                          <AlertTriangle class="h-3 w-3" /> High Fat+Protein · delayed rise (3–5h)
+                        </Badge>
+                      {/if}
+                    </div>
+                  </div>
+
+                  <div class="flex flex-wrap gap-1.5">
+                    {#each diabeticMemberAssessments as item (item.id)}
+                      <div
+                        class={`inline-flex flex-wrap items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] tabular-nums ${
+                          item.assessment.targetStatus === 'over_target'
+                            ? 'border-warning/45 bg-warning/15 text-fg'
+                            : item.assessment.targetStatus === 'within_target'
+                              ? 'border-success/35 bg-success/10 text-fg'
+                              : 'border-border bg-surface text-fg'
+                        }`}
+                      >
+                        <span class="font-bold">{item.displayName.split(' ')[0]}</span>
+                        {#if item.profile.perMealCarbTargetG != null}
+                          <span class="text-muted">({item.assessment.totalCarbsG}g / {item.profile.perMealCarbTargetG}g budget)</span>
+                          {#if item.assessment.targetStatus === 'over_target'}
+                            <span class="font-semibold text-warning">
+                              +{Math.round((item.assessment.totalCarbsG - item.profile.perMealCarbTargetG) * 10) / 10}g over
+                            </span>
+                          {:else if item.assessment.targetStatus === 'near_limit'}
+                            <span class="font-semibold text-warning">Near limit</span>
+                          {:else}
+                            <span class="font-semibold text-success">Within budget</span>
+                          {/if}
+                        {:else}
+                          <span class="text-muted">
+                            {item.assessment.totalCarbsG}g C · {item.assessment.carbChoices} choices ({item.profile.carbChoiceGrams}g)
+                          </span>
+                        {/if}
+                      </div>
+                    {/each}
+                  </div>
+
+                  {#if baseGlycemicAssessment.notes.length > 0}
+                    <ul class="space-y-0.5 text-[11px] text-muted">
+                      {#each baseGlycemicAssessment.notes as note (note)}
+                        <li>• {note}</li>
+                      {/each}
+                    </ul>
+                  {/if}
+                </div>
+              {/if}
             {/if}
 
             <!-- Honest Local Cost Strip -->

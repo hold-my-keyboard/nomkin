@@ -1,5 +1,6 @@
 import type { RequestHandler } from './$types'
 import { householdMembers, users } from '@meal-plan/db'
+import { DiabetesProfileSchema, normalizeDiabetesProfile } from '@meal-plan/domain'
 import { and, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireHousehold, requireHouseholdAdmin } from '$lib/server/auth'
@@ -40,6 +41,7 @@ const UpdateMemberSchema = z.object({
   dislikes: z.array(z.string().trim().min(1)).optional(),
   medicalNotes: z.array(z.string().trim().min(1)).optional(),
   dietaryPreferences: z.array(z.string().trim().min(1)).optional(),
+  diabetesProfileJson: DiabetesProfileSchema.nullable().optional(),
   recalculateTargets: z.boolean().optional(),
 })
 
@@ -135,15 +137,35 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
         activityLevel: body.activityLevel ?? existing.activityLevel,
         goalKind: body.goalKind ?? existing.goalKind,
         dailyCalorieTarget:
-          explicitCal !== undefined ? explicitCal : existing.dailyCalorieTarget,
+          explicitCal !== undefined
+            ? explicitCal
+            : biometricsChanged
+              ? undefined
+              : existing.dailyCalorieTarget,
         dailyProteinTargetG:
-          explicitProtein !== undefined ? explicitProtein : existing.dailyProteinTargetG,
+          explicitProtein !== undefined
+            ? explicitProtein
+            : biometricsChanged
+              ? undefined
+              : existing.dailyProteinTargetG,
         dailyCarbsTargetG:
-          explicitCarbs !== undefined ? explicitCarbs : existing.dailyCarbsTargetG,
+          explicitCarbs !== undefined
+            ? explicitCarbs
+            : biometricsChanged
+              ? undefined
+              : existing.dailyCarbsTargetG,
         dailyFatTargetG:
-          explicitFat !== undefined ? explicitFat : existing.dailyFatTargetG,
+          explicitFat !== undefined
+            ? explicitFat
+            : biometricsChanged
+              ? undefined
+              : existing.dailyFatTargetG,
         dailyFiberTargetG:
-          explicitFiber !== undefined ? explicitFiber : existing.dailyFiberTargetG,
+          explicitFiber !== undefined
+            ? explicitFiber
+            : biometricsChanged
+              ? undefined
+              : existing.dailyFiberTargetG,
       },
       {
         preserveExplicitAdultTargets: !resetToFormula && (!biometricsChanged || explicitTargetsProvided),
@@ -173,6 +195,12 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
     if (body.dislikes !== undefined) updates.dislikes = body.dislikes
     if (body.medicalNotes !== undefined) updates.medicalNotes = body.medicalNotes
     if (body.dietaryPreferences !== undefined) updates.dietaryPreferences = body.dietaryPreferences
+    if (body.diabetesProfileJson !== undefined) {
+      updates.diabetesProfileJson =
+        body.diabetesProfileJson === null
+          ? null
+          : normalizeDiabetesProfile(body.diabetesProfileJson)
+    }
 
     if (biometricsChanged || explicitTargetsProvided || computed.isPediatric) {
       updates.dailyCalorieTarget = computed.dailyCalorieTarget
