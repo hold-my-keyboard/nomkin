@@ -183,6 +183,29 @@
     })
   }
 
+  function fitActiveZone(animate = true): boolean {
+    if (!L || !map) return false
+    if (boundaryMode === 'polygon' && polygonLayer && polygon.length >= 3) {
+      const bounds = polygonLayer.getBounds()
+      if (bounds.isValid()) {
+        map.fitBounds(bounds, { padding: [32, 32], maxZoom: 15, animate })
+        return true
+      }
+    }
+    if (boundaryMode === 'circle' && circleLayer) {
+      const bounds = circleLayer.getBounds()
+      if (bounds.isValid()) {
+        map.fitBounds(bounds, { padding: [32, 32], maxZoom: 15, animate })
+        return true
+      }
+    }
+    if (home) {
+      map.setView([home.lat, home.lng], 13, { animate })
+      return true
+    }
+    return false
+  }
+
   function syncBoundaryLayers() {
     if (!L || !map) return
 
@@ -254,6 +277,12 @@
         })
       }
     }
+
+    if (!hasAutoCentered && ((boundaryMode === 'polygon' && polygon.length >= 3) || Boolean(home))) {
+      if (fitActiveZone(false)) {
+        hasAutoCentered = true
+      }
+    }
   }
 
   function syncHomeMarker() {
@@ -281,11 +310,6 @@
       })
     } else {
       homeMarker.setLatLng([home.lat, home.lng])
-    }
-
-    if (!hasAutoCentered) {
-      hasAutoCentered = true
-      map.setView([home.lat, home.lng], 11)
     }
   }
 
@@ -386,7 +410,6 @@
         zoomControl: true,
       })
       map = instance
-      if (home) hasAutoCentered = true
 
       applyTileLayer()
       vertexGroup = L.layerGroup().addTo(instance)
@@ -573,26 +596,38 @@
     class="w-full h-full min-h-[360px] lg:min-h-[540px]"
   ></div>
 
-  <!-- Map / Satellite Toggle -->
-  <div class="absolute top-3 right-3 z-[450] flex items-center rounded-lg border border-border bg-surface/95 p-0.5 text-[11px] font-semibold shadow backdrop-blur">
-    <button
-      type="button"
-      onclick={() => (mapStyle = 'streets')}
-      class={`rounded-md px-2.5 py-1 transition cursor-pointer ${
-        mapStyle === 'streets' ? 'bg-primary text-primary-fg' : 'text-muted hover:text-fg'
-      }`}
-    >
-      Map
-    </button>
-    <button
-      type="button"
-      onclick={() => (mapStyle = 'satellite')}
-      class={`rounded-md px-2.5 py-1 transition cursor-pointer ${
-        mapStyle === 'satellite' ? 'bg-primary text-primary-fg' : 'text-muted hover:text-fg'
-      }`}
-    >
-      Satellite
-    </button>
+  <!-- Fit Zone + Map / Satellite Toggle -->
+  <div class="absolute top-3 right-3 z-[450] flex items-center gap-1.5">
+    {#if home || polygon.length >= 3}
+      <button
+        type="button"
+        onclick={() => fitActiveZone(true)}
+        class="rounded-lg border border-border bg-surface/95 px-2.5 py-1.5 text-[11px] font-semibold text-fg shadow backdrop-blur hover:bg-hover transition cursor-pointer"
+        title="Zoom map to fit your selected shopping zone"
+      >
+        Fit Zone
+      </button>
+    {/if}
+    <div class="flex items-center rounded-lg border border-border bg-surface/95 p-0.5 text-[11px] font-semibold shadow backdrop-blur">
+      <button
+        type="button"
+        onclick={() => (mapStyle = 'streets')}
+        class={`rounded-md px-2.5 py-1 transition cursor-pointer ${
+          mapStyle === 'streets' ? 'bg-primary text-primary-fg' : 'text-muted hover:text-fg'
+        }`}
+      >
+        Map
+      </button>
+      <button
+        type="button"
+        onclick={() => (mapStyle = 'satellite')}
+        class={`rounded-md px-2.5 py-1 transition cursor-pointer ${
+          mapStyle === 'satellite' ? 'bg-primary text-primary-fg' : 'text-muted hover:text-fg'
+        }`}
+      >
+        Satellite
+      </button>
+    </div>
   </div>
 
   <!-- Floating Draw Mode Hint + Finish Controls -->
