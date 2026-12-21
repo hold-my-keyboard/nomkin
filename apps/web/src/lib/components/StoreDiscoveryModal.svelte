@@ -23,6 +23,7 @@
     type StoreSuggestionDTO,
   } from '$lib/client/api'
   import { appState } from '$lib/client/state.svelte'
+  import { buildGoogleMapsUrl, normalizeSafeHttpUrl } from '$lib/client/store-links'
   import type { GeoPoint } from './StoreGeoMap.svelte'
 
   interface StepItem {
@@ -662,6 +663,8 @@
             {@const k = keyFor(s)}
             {@const checked = selectedKeys.has(k)}
             {@const isFresh = recentKeys.has(k)}
+            {@const mapsUrl = buildGoogleMapsUrl(s)}
+            {@const safeWebsite = normalizeSafeHttpUrl(s.websiteUrl)}
             <div
               class={`flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 px-3 py-2.5 text-xs transition ${
                 s.alreadyApproved
@@ -709,7 +712,10 @@
                     {#if s.supportsPickup}<Badge tone="neutral">Pickup</Badge>{/if}
                     {#if s.supportsDelivery}<Badge tone="neutral">Delivery</Badge>{/if}
                   </div>
-                  <p class="mt-0.5 text-[11px] text-muted truncate">
+                  <p
+                    class="mt-0.5 text-[11px] text-muted line-clamp-2"
+                    title={s.address ?? `${s.latitude.toFixed(4)}, ${s.longitude.toFixed(4)}`}
+                  >
                     {s.address ?? `${s.latitude.toFixed(4)}, ${s.longitude.toFixed(4)}`}
                   </p>
                   {#if s.aiReason}
@@ -718,7 +724,7 @@
                 </div>
               </button>
 
-              <div class="flex items-center gap-2 shrink-0 w-full sm:w-auto justify-end">
+              <div class="flex items-center gap-1.5 shrink-0 w-full sm:w-auto justify-end">
                 {#if !s.alreadyApproved}
                   <div class="w-36">
                     <Select
@@ -731,6 +737,31 @@
                       class="h-8 text-xs"
                     />
                   </div>
+                {/if}
+                {#if mapsUrl}
+                  <a
+                    href={mapsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-surface px-2 text-[11px] font-medium text-muted hover:border-primary/40 hover:text-primary transition"
+                    title={`Open ${s.name} in Google Maps`}
+                    aria-label={`Open ${s.name} in Google Maps`}
+                  >
+                    <span>Maps</span>
+                    <ExternalLink class="h-3 w-3 shrink-0" />
+                  </a>
+                {/if}
+                {#if safeWebsite}
+                  <a
+                    href={safeWebsite}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-surface text-muted hover:border-primary/40 hover:text-primary transition"
+                    title={`Visit website: ${safeWebsite}`}
+                    aria-label={`Visit ${s.name} website`}
+                  >
+                    <Globe class="h-3.5 w-3.5" />
+                  </a>
                 {/if}
                 {#if onPreviewPoint}
                   <button

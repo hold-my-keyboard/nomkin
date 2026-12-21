@@ -12,6 +12,7 @@
     Copy,
     Crosshair,
     ExternalLink,
+    Globe,
     Hand,
     Lasso,
     Loader2,
@@ -43,6 +44,7 @@
     type StoreSuggestionDTO,
   } from '$lib/client/api'
   import { appState, startOfWeekIso, todayIso } from '$lib/client/state.svelte'
+  import { buildGoogleMapsUrl, normalizeSafeHttpUrl } from '$lib/client/store-links'
   import StoreDiscoveryModal from '$lib/components/StoreDiscoveryModal.svelte'
   import StoreGeoMap, { type DrawTool, type GeoPoint } from '$lib/components/StoreGeoMap.svelte'
 
@@ -1192,6 +1194,8 @@
                 {:else}
                   {#each storeSuggestions as s (`${s.name}@${s.latitude},${s.longitude}`)}
                     {@const sKey = `${s.name}@${s.latitude},${s.longitude}`}
+                    {@const mapsUrl = buildGoogleMapsUrl(s)}
+                    {@const safeWebsite = normalizeSafeHttpUrl(s.websiteUrl)}
                     <div
                       role="button"
                       tabindex="0"
@@ -1206,26 +1210,54 @@
                             {s.distanceMiles ? `${s.distanceMiles.toFixed(1)} mi` : 'Nearby'}
                           </Badge>
                         </div>
-                        <p class="text-[11px] text-muted truncate mt-0.5">{s.address ?? s.chainSlug}</p>
+                        <p class="text-[11px] text-muted truncate mt-0.5" title={s.address ?? s.chainSlug}>{s.address ?? s.chainSlug}</p>
                       </div>
-                      <Button
-                        size="sm"
-                        variant={s.alreadyApproved ? 'outline' : 'primary'}
-                        class="shrink-0"
-                        disabled={addingSuggestionKey === sKey || s.alreadyApproved}
-                        onclick={(e) => {
-                          e.stopPropagation()
-                          void addStoreFromSuggestion(s)
-                        }}
-                      >
-                        {#if addingSuggestionKey === sKey}
-                          <Loader2 class="h-3.5 w-3.5 animate-spin" />
-                        {:else if s.alreadyApproved}
-                          <CheckCircle2 class="h-3.5 w-3.5 text-success" /> Approved
-                        {:else}
-                          <Plus class="h-3.5 w-3.5" /> Add
+                      <div class="flex items-center gap-1.5 shrink-0">
+                        {#if mapsUrl}
+                          <a
+                            href={mapsUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onclick={(e) => e.stopPropagation()}
+                            class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-surface text-muted hover:border-primary/40 hover:text-primary transition"
+                            title={`Open ${s.name} in Google Maps`}
+                            aria-label={`Open ${s.name} in Google Maps`}
+                          >
+                            <ExternalLink class="h-3.5 w-3.5" />
+                          </a>
                         {/if}
-                      </Button>
+                        {#if safeWebsite}
+                          <a
+                            href={safeWebsite}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onclick={(e) => e.stopPropagation()}
+                            class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-surface text-muted hover:border-primary/40 hover:text-primary transition"
+                            title={`Visit website: ${safeWebsite}`}
+                            aria-label={`Visit ${s.name} website`}
+                          >
+                            <Globe class="h-3.5 w-3.5" />
+                          </a>
+                        {/if}
+                        <Button
+                          size="sm"
+                          variant={s.alreadyApproved ? 'outline' : 'primary'}
+                          class="shrink-0"
+                          disabled={addingSuggestionKey === sKey || s.alreadyApproved}
+                          onclick={(e) => {
+                            e.stopPropagation()
+                            void addStoreFromSuggestion(s)
+                          }}
+                        >
+                          {#if addingSuggestionKey === sKey}
+                            <Loader2 class="h-3.5 w-3.5 animate-spin" />
+                          {:else if s.alreadyApproved}
+                            <CheckCircle2 class="h-3.5 w-3.5 text-success" /> Approved
+                          {:else}
+                            <Plus class="h-3.5 w-3.5" /> Add
+                          {/if}
+                        </Button>
+                      </div>
                     </div>
                   {/each}
                 {/if}
@@ -1282,6 +1314,8 @@
           {:else}
             <div class="space-y-2 max-h-[440px] overflow-y-auto pr-0.5">
               {#each filteredStores as st (st.id)}
+                {@const stMapsUrl = buildGoogleMapsUrl(st)}
+                {@const stWebsite = normalizeSafeHttpUrl(st.websiteUrl)}
                 <div
                   role="button"
                   tabindex="0"
@@ -1349,9 +1383,34 @@
                         class="h-8 text-xs"
                       />
                     </div>
-                    <div class="flex items-center gap-1">
+                    <div class="flex items-center gap-1.5">
                       {#if st.supportsPickup}<Badge tone="neutral">Pickup</Badge>{/if}
                       {#if st.supportsDelivery}<Badge tone="neutral">Delivery</Badge>{/if}
+                      {#if stMapsUrl}
+                        <a
+                          href={stMapsUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-surface px-2 text-[11px] font-medium text-muted hover:border-primary/40 hover:text-primary transition"
+                          title={`Open ${st.name} in Google Maps`}
+                          aria-label={`Open ${st.name} in Google Maps`}
+                        >
+                          <span>Maps</span>
+                          <ExternalLink class="h-3 w-3 shrink-0" />
+                        </a>
+                      {/if}
+                      {#if stWebsite}
+                        <a
+                          href={stWebsite}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border bg-surface text-muted hover:border-primary/40 hover:text-primary transition"
+                          title={`Visit website: ${stWebsite}`}
+                          aria-label={`Visit ${st.name} website`}
+                        >
+                          <Globe class="h-3.5 w-3.5" />
+                        </a>
+                      {/if}
                     </div>
                   </div>
                 </div>
