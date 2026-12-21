@@ -1,5 +1,6 @@
 import type { RequestHandler } from './$types'
 import { households, localStores } from '@meal-plan/db'
+import { inferCountryFromTimeZone, normalizeCountryCode } from '@meal-plan/domain'
 import { getSeasonalProduceForMonth, polygonCentroid } from '@meal-plan/stores'
 import { eq } from 'drizzle-orm'
 import { z } from 'zod'
@@ -66,7 +67,9 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     }
 
     if ((lat === null || lng === null) && zipCode) {
-      const geo = await geocodeZipCode(zipCode)
+      const effectiveCountry =
+        normalizeCountryCode(household.countryCode) ?? inferCountryFromTimeZone(household.timezone)
+      const geo = await geocodeZipCode(zipCode, { countryCode: effectiveCountry })
       if (geo) {
         lat = geo.lat
         lng = geo.lng
@@ -98,7 +101,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     if (lat === null || lng === null) {
       throw new ApiError(
         400,
-        'Drop your home pin on the map, enter a ZIP/city, or draw a boundary first.',
+        'Drop your home pin on the map, enter a postal/ZIP code or city, or draw a boundary first.',
         { code: 'MISSING_LOCATION' },
       )
     }

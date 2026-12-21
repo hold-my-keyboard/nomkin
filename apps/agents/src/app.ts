@@ -1073,7 +1073,7 @@ export function createAgentsApp(options?: CreateAgentsAppOptions) {
       const prompt = [
         `Estimate realistic nutrition facts for: "${query}"`,
         `Quantity & unit consumed: ${quantity} ${unit || 'serving'}${grams ? ` (${Math.round(grams)}g)` : ''}.`,
-        'If no brand was specified, use an iconic everyday US grocery/homemade portion (e.g. Knorr Cheddar Broccoli pasta/rice side prepared, Sweet Baby Ray’s BBQ sauce, skinless cooked chicken breast, USDA cooked rice).',
+        'If no brand was specified, use the closest widely available everyday grocery brand or standard whole-food/homemade nutrition entry (e.g. Knorr side dish prepared, standard BBQ sauce, skinless cooked chicken breast, cooked white rice).',
         'Return ONLY a compact JSON object with these exact numeric keys:',
         '{ "name": string, "grams": number, "servingSizeText": string, "calories": number, "proteinG": number, "carbsG": number, "fatG": number, "fiberG": number, "sugarG": number, "addedSugarG": number, "saturatedFatG": number, "sodiumMg": number, "note": string }',
       ].join('\n')

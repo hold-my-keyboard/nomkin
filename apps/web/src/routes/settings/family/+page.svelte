@@ -1,5 +1,13 @@
 <script lang="ts">
-  import { calculateDailyTargets, inchesToCm, type DinnerwareProfile } from '@meal-plan/domain'
+  import {
+    COUNTRY_OPTIONS,
+    calculateDailyTargets,
+    getCountryOption,
+    inchesToCm,
+    inferCountryFromTimeZone,
+    listTimeZoneOptions,
+    type DinnerwareProfile,
+  } from '@meal-plan/domain'
   import {
     Badge,
     Button,
@@ -84,21 +92,26 @@
 
   // Household editable fields
   let hhName = $state('')
+  let hhCountry = $state('')
   let hhZip = $state('')
   let hhTimezone = $state('America/New_York')
   let hhBudgetDollars = $state('220')
 
-  const TIMEZONE_OPTIONS: SelectOption[] = [
-    { value: 'America/New_York', label: 'Eastern (America/New_York)' },
-    { value: 'America/Chicago', label: 'Central (America/Chicago)' },
-    { value: 'America/Denver', label: 'Mountain (America/Denver)' },
-    { value: 'America/Phoenix', label: 'Arizona (America/Phoenix)' },
-    { value: 'America/Los_Angeles', label: 'Pacific (America/Los_Angeles)' },
-    { value: 'America/Anchorage', label: 'Alaska (America/Anchorage)' },
-    { value: 'Pacific/Honolulu', label: 'Hawaii (Pacific/Honolulu)' },
-    { value: 'Europe/London', label: 'London (Europe/London)' },
-    { value: 'UTC', label: 'UTC' },
+  const browserTimeZone =
+    typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone || null : null
+
+  const COUNTRY_SELECT_OPTIONS: SelectOption[] = [
+    { value: '', label: 'Auto / Global' },
+    ...COUNTRY_OPTIONS.map((c) => ({ value: c.code, label: c.label })),
   ]
+
+  const timezoneOptions = $derived<SelectOption[]>(
+    listTimeZoneOptions([hhTimezone, browserTimeZone]),
+  )
+
+  const postalPlaceholder = $derived(
+    getCountryOption(hhCountry)?.postalExample ?? '44100 / 78701',
+  )
 
   interface MemoryRow {
     id: string
@@ -235,6 +248,7 @@
       members = res.members
       if (res.household) {
         hhName = res.household.name
+        hhCountry = res.household.countryCode ?? ''
         hhZip = res.household.zipCode ?? ''
         hhTimezone =
           res.household.timezone ??
@@ -275,6 +289,7 @@
     try {
       await api.updateHousehold({
         name: hhName.trim() || 'My Family Kitchen',
+        countryCode: hhCountry || null,
         zipCode: hhZip.trim() || null,
         timezone: hhTimezone || null,
         maxTravelMiles: hhRadius,
@@ -507,17 +522,17 @@
         />
       </label>
       <label class="space-y-1">
-        <span class="text-muted">ZIP Code</span>
+        <span class="text-muted">Postal / ZIP Code</span>
         <input
           type="text"
           bind:value={hhZip}
           disabled={!canEdit}
-          placeholder="46544"
+          placeholder={postalPlaceholder}
           class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg disabled:opacity-60"
         />
       </label>
       <label class="space-y-1">
-        <span class="text-muted">Weekly Grocery Budget ($)</span>
+        <span class="text-muted">Weekly Grocery Budget</span>
         <input
           type="number"
           bind:value={hhBudgetDollars}
@@ -527,13 +542,29 @@
         />
       </label>
       <div class="sm:col-span-2 space-y-1">
+        <span class="text-muted block">Country / Region (for postal codes &amp; local stores)</span>
+        <Select
+          ariaLabel="Household country or region"
+          items={COUNTRY_SELECT_OPTIONS}
+          value={hhCountry}
+          disabled={!canEdit}
+          onchange={(v) => (hhCountry = v)}
+        />
+      </div>
+      <div class="sm:col-span-2 space-y-1">
         <span class="text-muted block">Household Timezone (dates &amp; streaks)</span>
         <Select
           ariaLabel="Household IANA timezone"
-          items={TIMEZONE_OPTIONS}
+          items={timezoneOptions}
           value={hhTimezone}
           disabled={!canEdit}
-          onchange={(v) => (hhTimezone = v)}
+          onchange={(v) => {
+            hhTimezone = v
+            if (!hhCountry) {
+              const inferred = inferCountryFromTimeZone(v)
+              if (inferred) hhCountry = inferred
+            }
+          }}
         />
       </div>
     </div>

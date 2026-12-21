@@ -1,6 +1,7 @@
 export * from './nutrition'
 export * from './food-estimator'
 export * from './timezone'
+export * from './locale'
 export * from './exercise'
 export * from './habits'
 export * from './gamification'

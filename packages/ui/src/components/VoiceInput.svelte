@@ -84,7 +84,7 @@
       stop?: () => void
     }
     activeSpeechRec = rec
-    rec.lang = 'en-US'
+    rec.lang = (typeof navigator !== 'undefined' && navigator.language) || 'en-US'
     rec.interimResults = false
     recording = true
     sttError = null

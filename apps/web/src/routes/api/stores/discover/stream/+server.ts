@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { RequestHandler } from './$types'
 import { agentConfigs, householdAiProviders, households, localStores } from '@meal-plan/db'
+import { inferCountryFromTimeZone, normalizeCountryCode } from '@meal-plan/domain'
 import {
   haversineMiles,
   isWithinShoppingBoundary,
@@ -148,8 +149,11 @@ export const POST: RequestHandler = async ({ locals, request }) => {
             }
           }
 
+          const effectiveCountry =
+            normalizeCountryCode(household.countryCode) ?? inferCountryFromTimeZone(household.timezone)
+
           if ((lat === null || lng === null) && zipCode) {
-            const geo = await geocodeZipCode(zipCode)
+            const geo = await geocodeZipCode(zipCode, { countryCode: effectiveCountry })
             if (geo) {
               lat = geo.lat
               lng = geo.lng
@@ -161,7 +165,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
               id: 'geo',
               label: 'Resolving Selected Map Region',
               status: 'error',
-              detail: 'No home pin, ZIP code, or drawn boundary provided.',
+              detail: 'No home pin, postal/ZIP code, or drawn boundary provided.',
             })
             send('error', { message: 'Set a home location or draw a boundary on the map first.' })
             return
@@ -183,7 +187,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
               .where(eq(households.id, householdId)),
           ])
 
-          const areaLabel = areaNames.length > 0 ? areaNames.join(' · ') : zipCode ? `ZIP ${zipCode}` : `${lat.toFixed(4)}, ${lng.toFixed(4)}`
+          const areaLabel = areaNames.length > 0 ? areaNames.join(' · ') : zipCode ? `Postal ${zipCode}` : `${lat.toFixed(4)}, ${lng.toFixed(4)}`
           const zoneSummary =
             boundary?.mode === 'polygon' && boundary.polygon && boundary.polygon.length >= 3
               ? `Custom drawn zone covering ${areaLabel}`
@@ -329,28 +333,67 @@ export const POST: RequestHandler = async ({ locals, request }) => {
           let chainsAdded = 0
           let marketsAdded = 0
 
+          const regionalPrimarySweeps: Array<{ label: string; promise: ReturnType<typeof queryArcgisStores> }> =
+            effectiveCountry === 'MX'
+              ? [
+                  { label: 'Soriana', promise: queryArcgisStores({ singleLine: 'Soriana', bb, center: home, maxLocations: 8 }) },
+                  { label: 'Chedraui', promise: queryArcgisStores({ singleLine: 'Chedraui', bb, center: home, maxLocations: 8 }) },
+                  { label: 'Bodega Aurrera', promise: queryArcgisStores({ singleLine: 'Bodega Aurrera', bb, center: home, maxLocations: 8 }) },
+                  { label: 'La Comer / Fresko', promise: queryArcgisStores({ singleLine: 'Fresko', bb, center: home, maxLocations: 6 }) },
+                  { label: 'Walmart', promise: queryArcgisStores({ singleLine: 'Walmart', bb, center: home, maxLocations: 8 }) },
+                  { label: 'Costco', promise: queryArcgisStores({ singleLine: 'Costco', bb, center: home, maxLocations: 5 }) },
+                  { label: "Sam's Club", promise: queryArcgisStores({ singleLine: "Sam's Club", bb, center: home, maxLocations: 5 }) },
+                  { label: 'City Club', promise: queryArcgisStores({ singleLine: 'City Club', bb, center: home, maxLocations: 5 }) },
+                  { label: 'H-E-B', promise: queryArcgisStores({ singleLine: 'H-E-B', bb, center: home, maxLocations: 6 }) },
+                ]
+              : effectiveCountry === 'US' || !effectiveCountry
+                ? [
+                    { label: 'Costco', promise: queryArcgisStores({ singleLine: 'Costco', bb, center: home, maxLocations: 5 }) },
+                    { label: "Sam's Club", promise: queryArcgisStores({ singleLine: "Sam's Club", bb, center: home, maxLocations: 5 }) },
+                    { label: "BJ's Wholesale", promise: queryArcgisStores({ singleLine: "BJ's Wholesale", bb, center: home, maxLocations: 5 }) },
+                    { label: 'Target', promise: queryArcgisStores({ singleLine: 'Target', bb, center: home, maxLocations: 6 }) },
+                    { label: 'Food Lion', promise: queryArcgisStores({ singleLine: 'Food Lion', bb, center: home, maxLocations: 6 }) },
+                    { label: 'Lidl', promise: queryArcgisStores({ singleLine: 'Lidl', bb, center: home, maxLocations: 4 }) },
+                    { label: 'Whole Foods / Trader Joe', promise: queryArcgisStores({ singleLine: 'Whole Foods', bb, center: home, maxLocations: 4 }) },
+                  ]
+                : [
+                    { label: 'Costco', promise: queryArcgisStores({ singleLine: 'Costco', bb, center: home, maxLocations: 5 }) },
+                    { label: 'Walmart', promise: queryArcgisStores({ singleLine: 'Walmart', bb, center: home, maxLocations: 6 }) },
+                    { label: 'Aldi', promise: queryArcgisStores({ singleLine: 'Aldi', bb, center: home, maxLocations: 6 }) },
+                    { label: 'Lidl', promise: queryArcgisStores({ singleLine: 'Lidl', bb, center: home, maxLocations: 6 }) },
+                    { label: 'Carrefour', promise: queryArcgisStores({ singleLine: 'Carrefour', bb, center: home, maxLocations: 6 }) },
+                  ]
+
           const primarySweeps: Array<{ label: string; promise: ReturnType<typeof queryArcgisStores> }> = [
             { label: 'Grocery Directory', promise: queryArcgisStores({ category: 'Grocery', bb, center: home, maxLocations: 50 }) },
             { label: 'Big-Box Supercenters', promise: queryArcgisStores({ category: 'Department Store', bb, center: home, maxLocations: 25 }) },
-            { label: 'Costco', promise: queryArcgisStores({ singleLine: 'Costco', bb, center: home, maxLocations: 5 }) },
-            { label: "Sam's Club", promise: queryArcgisStores({ singleLine: "Sam's Club", bb, center: home, maxLocations: 5 }) },
-            { label: "BJ's Wholesale", promise: queryArcgisStores({ singleLine: "BJ's Wholesale", bb, center: home, maxLocations: 5 }) },
-            { label: 'Target', promise: queryArcgisStores({ singleLine: 'Target', bb, center: home, maxLocations: 6 }) },
-            { label: 'Food Lion', promise: queryArcgisStores({ singleLine: 'Food Lion', bb, center: home, maxLocations: 6 }) },
-            { label: 'Lidl', promise: queryArcgisStores({ singleLine: 'Lidl', bb, center: home, maxLocations: 4 }) },
-            { label: 'Whole Foods / Trader Joe', promise: queryArcgisStores({ singleLine: 'Whole Foods', bb, center: home, maxLocations: 4 }) },
+            ...regionalPrimarySweeps,
           ]
+
+          const regionalMarketSweeps: Array<{ label: string; promise: ReturnType<typeof queryArcgisStores> }> =
+            effectiveCountry === 'MX'
+              ? [
+                  { label: 'Tiendas 3B', promise: queryArcgisStores({ singleLine: 'Tiendas 3B', bb, center: home, maxLocations: 8 }) },
+                  { label: 'Farmacias Guadalajara', promise: queryArcgisStores({ singleLine: 'Farmacias Guadalajara', bb, center: home, maxLocations: 8 }) },
+                  { label: 'OXXO', promise: queryArcgisStores({ singleLine: 'OXXO', bb, center: home, maxLocations: 8 }) },
+                  { label: 'Mercados Locales', promise: queryArcgisStores({ singleLine: 'Mercado', bb, center: home, maxLocations: 12 }) },
+                ]
+              : effectiveCountry === 'US' || !effectiveCountry
+                ? [
+                    { label: 'Handy Mart / Sheetz / 7-Eleven', promise: queryArcgisStores({ singleLine: 'Handy Mart', bb, center: home, maxLocations: 8 }) },
+                    { label: 'Sheetz', promise: queryArcgisStores({ singleLine: 'Sheetz', bb, center: home, maxLocations: 8 }) },
+                    { label: 'CVS / Walgreens / Dollar Markets', promise: queryArcgisStores({ singleLine: 'CVS', bb, center: home, maxLocations: 8 }) },
+                    { label: 'Walgreens', promise: queryArcgisStores({ singleLine: 'Walgreens', bb, center: home, maxLocations: 8 }) },
+                    { label: 'Dollar General', promise: queryArcgisStores({ singleLine: 'Dollar General', bb, center: home, maxLocations: 10 }) },
+                  ]
+                : []
 
           const marketSweeps: Array<{ label: string; promise: ReturnType<typeof queryArcgisStores> }> = [
             { label: 'Farmers Markets & Local Markets', promise: queryArcgisStores({ category: 'Market', bb, center: home, maxLocations: 40 }) },
             { label: 'Butchers & Specialty Food', promise: queryArcgisStores({ category: 'Food and Beverage Shop', bb, center: home, maxLocations: 25 }) },
             { label: 'Orchards & Farm Stands', promise: queryArcgisStores({ category: 'Farm', bb, center: home, maxLocations: 30 }) },
             { label: 'Convenience & Grab-and-Go Food', promise: queryArcgisStores({ category: 'Convenience Store', bb, center: home, maxLocations: 40 }) },
-            { label: 'Handy Mart / Sheetz / 7-Eleven', promise: queryArcgisStores({ singleLine: 'Handy Mart', bb, center: home, maxLocations: 8 }) },
-            { label: 'Sheetz', promise: queryArcgisStores({ singleLine: 'Sheetz', bb, center: home, maxLocations: 8 }) },
-            { label: 'CVS / Walgreens / Dollar Markets', promise: queryArcgisStores({ singleLine: 'CVS', bb, center: home, maxLocations: 8 }) },
-            { label: 'Walgreens', promise: queryArcgisStores({ singleLine: 'Walgreens', bb, center: home, maxLocations: 8 }) },
-            { label: 'Dollar General', promise: queryArcgisStores({ singleLine: 'Dollar General', bb, center: home, maxLocations: 10 }) },
+            ...regionalMarketSweeps,
           ]
 
           const runPrimary = Promise.all(

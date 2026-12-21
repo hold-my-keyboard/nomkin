@@ -1,6 +1,6 @@
 import type { RequestHandler } from './$types'
 import { householdInvites, householdMembers, households } from '@meal-plan/db'
-import { isValidIanaTimeZone } from '@meal-plan/domain'
+import { inferCountryFromTimeZone, isValidIanaTimeZone, normalizeCountryCode } from '@meal-plan/domain'
 import { and, asc, desc, eq, gt, isNull } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireHousehold, requireHouseholdAdmin } from '$lib/server/auth'
@@ -37,6 +37,7 @@ const ShoppingBoundarySchema = z
 const UpdateHouseholdSchema = z.object({
   name: z.string().trim().min(1).max(120).optional(),
   timezone: z.string().trim().min(1).max(100).optional(),
+  countryCode: z.string().trim().max(10).nullable().optional(),
   zipCode: z.string().trim().max(20).nullable().optional(),
   latitude: z.number().min(-90).max(90).nullable().optional(),
   longitude: z.number().min(-180).max(180).nullable().optional(),
@@ -112,6 +113,17 @@ export const PATCH: RequestHandler = async ({ locals, request }) => {
       }
       updates.timezone = body.timezone
     }
+    if (body.countryCode !== undefined) {
+      if (body.countryCode === null || body.countryCode === '') {
+        updates.countryCode = null
+      } else {
+        const normalizedCountry = normalizeCountryCode(body.countryCode)
+        if (!normalizedCountry) {
+          throw new ApiError(400, 'Invalid ISO country code (use a 2-letter code such as MX or US)')
+        }
+        updates.countryCode = normalizedCountry
+      }
+    }
     if (body.zipCode !== undefined) updates.zipCode = body.zipCode
     if (body.latitude !== undefined) updates.latitude = body.latitude
     if (body.longitude !== undefined) updates.longitude = body.longitude
@@ -123,9 +135,23 @@ export const PATCH: RequestHandler = async ({ locals, request }) => {
     if (body.kitchenEquipment !== undefined) updates.kitchenEquipment = body.kitchenEquipment
     if (body.dinnerwareProfiles !== undefined) updates.dinnerwareProfiles = body.dinnerwareProfiles
 
-    // Auto-geocode zip code if user updated zip without providing explicit lat/lng
+    // Auto-geocode postal/ZIP code if user updated it without providing explicit lat/lng
     if (body.zipCode && body.latitude === undefined && body.longitude === undefined) {
-      const geo = await geocodeZipCode(body.zipCode)
+      let effectiveCountry = updates.countryCode !== undefined ? updates.countryCode : null
+      let effectiveTimezone = updates.timezone ?? null
+      if (!effectiveCountry) {
+        const [existingHh] = await db
+          .select({ countryCode: households.countryCode, timezone: households.timezone })
+          .from(households)
+          .where(eq(households.id, householdId))
+          .limit(1)
+        if (updates.countryCode === undefined) {
+          effectiveCountry = existingHh?.countryCode ?? null
+        }
+        effectiveTimezone = effectiveTimezone ?? existingHh?.timezone ?? null
+      }
+      const geocodeCountry = effectiveCountry ?? inferCountryFromTimeZone(effectiveTimezone)
+      const geo = await geocodeZipCode(body.zipCode, { countryCode: geocodeCountry })
       if (geo) {
         updates.latitude = geo.lat
         updates.longitude = geo.lng

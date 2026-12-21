@@ -54,6 +54,7 @@ export interface LocationSuggestionDTO {
   label: string
   city?: string | null
   state?: string | null
+  countryCode?: string | null
   zipCode?: string | null
   lat: number
   lng: number
@@ -81,6 +82,7 @@ export interface StoreSuggestionDTO {
 export interface HouseholdDTO {
   id: string
   name: string
+  countryCode?: string | null
   zipCode: string | null
   timezone?: string | null
   latitude: number | null
