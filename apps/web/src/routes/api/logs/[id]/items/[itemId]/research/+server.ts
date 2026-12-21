@@ -75,7 +75,7 @@ function buildResearchPrompt(
   return [
     `Research ONE real-world atomic commercial/whole-food Product Card for: "${searchQuery}".`,
     `User consumed: ${existingItem.quantity} ${existingItem.unit ?? 'serving'}${existingItem.grams ? ` (${Math.round(existingItem.grams)}g)` : ''}.`,
-    'BE HELPFUL ON CASUAL PHRASES: If no brand was typed (e.g. "cheesy rice, in a packet", "bbq sauce", "cooked white rice"), pick the closest iconic everyday US grocery brand (e.g. Knorr Cheddar Broccoli Side, Sweet Baby Ray’s) or USDA whole-food generic entry — NEVER refuse just because a brand was not specified.',
+    'BE HELPFUL ON CASUAL PHRASES: If no brand was typed (e.g. "cheesy rice, in a packet", "bbq sauce", "cooked white rice"), pick the closest widely available everyday grocery brand or standard whole-food generic entry — NEVER refuse just because a brand was not specified.',
     'STRICT ATOMICITY: Save ONLY a single real-world atomic Product Card (NEVER homemade or assembled).',
     'IMPORTANT: Use the exact single-serving nutrition label (e.g. "1 slice (43g)", "1 large egg (50g)", "1 can (142g)") — NEVER leave a per-100g default if the product is sold in slices, eggs, cans, or tablespoons.',
     'Run 1-2 quick searches max, then IMMEDIATELY call save_product_card ONCE with exact servingSizeText, servingWeightGrams, macros, brand, and imageUrl (leave imageUrl blank to auto-discover).',

@@ -1,5 +1,6 @@
 import type { RequestHandler } from './$types'
 import { households, localStores } from '@meal-plan/db'
+import { inferCountryFromTimeZone, normalizeCountryCode } from '@meal-plan/domain'
 import { eq } from 'drizzle-orm'
 import { requireHousehold } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
@@ -17,7 +18,18 @@ export const GET: RequestHandler = async ({ locals, url }) => {
     }
 
     if (mode === 'location') {
-      const locations = await searchLocationsAutocomplete(q, 6)
+      const db = getDb()
+      const explicitCountry = normalizeCountryCode(url.searchParams.get('countryCode'))
+      let countryCode = explicitCountry
+      if (!countryCode) {
+        const [hh] = await db
+          .select({ countryCode: households.countryCode, timezone: households.timezone })
+          .from(households)
+          .where(eq(households.id, householdId))
+          .limit(1)
+        countryCode = normalizeCountryCode(hh?.countryCode) ?? inferCountryFromTimeZone(hh?.timezone)
+      }
+      const locations = await searchLocationsAutocomplete(q, 6, { countryCode })
       return apiOk({ mode, locations })
     }
 

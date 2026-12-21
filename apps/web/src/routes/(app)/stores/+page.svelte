@@ -74,6 +74,7 @@
 
   // Geo & Map Boundary State
   let zipCode = $state('')
+  let countryCode = $state<string | null>(null)
   let home = $state<GeoPoint | null>(null)
   let boundaryMode = $state<'circle' | 'polygon'>('circle')
   let radiusMiles = $state(15)
@@ -265,6 +266,7 @@
     if (!hh || hydratedFromHousehold) return
     hydratedFromHousehold = true
     zipCode = hh.zipCode ?? ''
+    countryCode = hh.countryCode ?? null
     if (hh.zipCode) locationQuery = hh.zipCode
     if (typeof hh.latitude === 'number' && typeof hh.longitude === 'number') {
       home = { lat: hh.latitude, lng: hh.longitude }
@@ -329,6 +331,7 @@
   async function pickLocation(loc: LocationSuggestionDTO) {
     locationQuery = loc.label
     if (loc.zipCode) zipCode = loc.zipCode
+    if (loc.countryCode) countryCode = loc.countryCode
     home = { lat: loc.lat, lng: loc.lng }
     locationDropdownOpen = false
     geoDirty = true
@@ -355,7 +358,7 @@
       },
       () => {
         locatingGps = false
-        appState.pushToast('Could not read browser location — search a city/ZIP or click the map', 'warning')
+        appState.pushToast('Could not read browser location — search a city/postal code or click the map', 'warning')
       },
       { timeout: 8000 },
     )
@@ -366,6 +369,7 @@
     savingGeo = true
     try {
       await api.updateHousehold({
+        ...(countryCode ? { countryCode } : {}),
         zipCode: zipCode.trim() || null,
         latitude: home?.lat ?? null,
         longitude: home?.lng ?? null,
@@ -389,7 +393,7 @@
       return
     }
     if (!home && !zipCode.trim() && polygon.length < 3) {
-      appState.pushToast('Search your city/ZIP or drop your Home pin on the map first', 'warning')
+      appState.pushToast('Search your city/postal code or drop your Home pin on the map first', 'warning')
       return
     }
     discoveryUseAgent = useAgent
@@ -907,7 +911,7 @@
                 onfocus={() => {
                   if (locationResults.length > 0) locationDropdownOpen = true
                 }}
-                placeholder="Set Home Base: type city, ZIP, or address (e.g. Austin, TX or 78701)..."
+                placeholder="Set Home Base: type city, postal/ZIP code, or address (e.g. Guadalajara, MX or 44100)..."
                 aria-label="Home location search"
                 class="h-10 w-full rounded-lg border border-input bg-surface-raised pl-9 pr-9 text-sm text-fg focus:border-primary focus:outline-none"
               />

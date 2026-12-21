@@ -589,7 +589,7 @@
         start: () => void
         stop: () => void
       }
-      rec.lang = 'en-US'
+      rec.lang = (typeof navigator !== 'undefined' && navigator.language) || 'en-US'
       rec.interimResults = false
       activeSpeechRec = rec
       phase = 'listening'

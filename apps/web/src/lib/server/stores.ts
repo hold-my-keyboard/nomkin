@@ -1,4 +1,8 @@
 import {
+  iso2ToIso3CountryCode,
+  normalizeCountryCode,
+} from '@meal-plan/domain'
+import {
   haversineMiles,
   isWithinShoppingBoundary,
   polygonBoundingBox,
@@ -27,6 +31,7 @@ export interface LocationSuggestion {
   label: string
   city?: string | null
   state?: string | null
+  countryCode?: string | null
   zipCode?: string | null
   lat: number
   lng: number
@@ -42,6 +47,9 @@ export function inferChainAndRole(name: string, tags?: Record<string, string>): 
   const amenity = (tags?.amenity ?? '').toLowerCase()
   const shop = (tags?.shop ?? '').toLowerCase()
 
+  if (lower.includes('walmart express') || lower.includes('superama')) {
+    return { chainSlug: 'walmart-express', storeRole: 'primary', supportsPickup: true, supportsDelivery: true }
+  }
   if (lower.includes('walmart')) {
     return { chainSlug: 'walmart', storeRole: 'primary', supportsPickup: true, supportsDelivery: true }
   }
@@ -51,8 +59,26 @@ export function inferChainAndRole(name: string, tags?: Record<string, string>): 
   if (lower.includes("sam's club") || lower.includes('sams club')) {
     return { chainSlug: 'sams-club', storeRole: 'bulk', supportsPickup: true, supportsDelivery: true }
   }
+  if (lower.includes('city club')) {
+    return { chainSlug: 'city-club', storeRole: 'bulk', supportsPickup: true, supportsDelivery: true }
+  }
   if (lower.includes("bj's") || lower.includes('bjs wholesale')) {
     return { chainSlug: 'bjs', storeRole: 'bulk', supportsPickup: true, supportsDelivery: true }
+  }
+  if (lower.includes('soriana')) {
+    return { chainSlug: 'soriana', storeRole: 'primary', supportsPickup: true, supportsDelivery: true }
+  }
+  if (lower.includes('chedraui') || lower.includes('super che')) {
+    return { chainSlug: 'chedraui', storeRole: 'primary', supportsPickup: true, supportsDelivery: true }
+  }
+  if (lower.includes('la comer') || lower.includes('lacomer') || lower.includes('fresko') || lower.includes('city market')) {
+    return { chainSlug: slugifyStoreName(name), storeRole: 'primary', supportsPickup: true, supportsDelivery: true }
+  }
+  if (/\bh-?e-?b\b/.test(lower) || lower.includes('casa ley') || lower.includes('calimax') || lower.includes('alsuper') || lower.includes('al super') || lower.includes('carrefour') || lower.includes('mercadona') || lower.includes('tesco')) {
+    return { chainSlug: slugifyStoreName(name), storeRole: 'primary', supportsPickup: true, supportsDelivery: true }
+  }
+  if (lower.includes('bodega aurrera') || lower.includes('bodega aurrerá') || lower.includes('aurrera') || lower.includes('aurrerá') || lower.includes('tiendas 3b') || /\b3b\b/.test(lower) || lower.includes('tiendas neto') || /\bbara\b/.test(lower)) {
+    return { chainSlug: slugifyStoreName(name), storeRole: 'deals', supportsPickup: false, supportsDelivery: true }
   }
   if ((lower.includes("martin's") || lower.includes('martin’s') || /\bmartins\b/.test(lower)) && !/plumb|plump|auto|tire|repair|law|dental|realty|church/.test(lower)) {
     return { chainSlug: 'martins', storeRole: 'primary', supportsPickup: true, supportsDelivery: true }
@@ -106,7 +132,7 @@ export function inferChainAndRole(name: string, tags?: Record<string, string>): 
   if (
     shop === 'convenience' ||
     shop === 'pharmacy' ||
-    /\b(handy\s*mart|sheetz|wawa|7-?eleven|royal\s*farms|circle\s*k|speedway|rutters|rutter[’']?s|quiktrip|casey[’']?s|love[’']?s|pilot|flying\s*j|loves\s*travel|convenience|mini\s*mart|food\s*mart|xpress|cvs|walgreens|rite\s*aid)\b/.test(
+    /\b(handy\s*mart|sheetz|wawa|7-?eleven|royal\s*farms|circle\s*k|speedway|rutters|rutter[’']?s|quiktrip|casey[’']?s|love[’']?s|pilot|flying\s*j|loves\s*travel|convenience|mini\s*mart|food\s*mart|xpress|cvs|walgreens|rite\s*aid|oxxo|kiosko|farmacias?\s*guadalajara|minisuper|mini\s*super|abarrotes)\b/.test(
       lower,
     )
   ) {
@@ -119,6 +145,7 @@ export function inferChainAndRole(name: string, tags?: Record<string, string>): 
   }
   if (
     lower.includes('supermarket') ||
+    lower.includes('supermercado') ||
     lower.includes('megamart') ||
     lower.includes('food maxx') ||
     lower.includes('foodmaxx')
@@ -126,22 +153,6 @@ export function inferChainAndRole(name: string, tags?: Record<string, string>): 
     return {
       chainSlug: slugifyStoreName(name),
       storeRole: 'primary',
-      supportsPickup: false,
-      supportsDelivery: false,
-    }
-  }
-  if (
-    shop === 'health_food' ||
-    shop === 'organic' ||
-    shop === 'butcher' ||
-    shop === 'greengrocer' ||
-    shop === 'bakery' ||
-    shop === 'seafood' ||
-    /\b(meat|meats|butcher|seafood|beef|slaughter|deli|mercado|latin|international|asian|indian|caribbean|halal|kosher|organic|natural foods)\b/.test(lower)
-  ) {
-    return {
-      chainSlug: slugifyStoreName(name),
-      storeRole: 'specialty',
       supportsPickup: false,
       supportsDelivery: false,
     }
@@ -156,6 +167,9 @@ export function inferChainAndRole(name: string, tags?: Record<string, string>): 
     lower.includes('farm produce') ||
     lower.includes('fruit market') ||
     lower.includes('orchard') ||
+    lower.includes('tianguis') ||
+    lower.includes('mercado de abastos') ||
+    lower.includes('mercado municipal') ||
     /\bcsa\b/.test(lower) ||
     /\bfarm\b/.test(lower) ||
     lower.includes('homestead')
@@ -163,6 +177,22 @@ export function inferChainAndRole(name: string, tags?: Record<string, string>): 
     return {
       chainSlug: 'farmers-market',
       storeRole: 'farmers_market',
+      supportsPickup: false,
+      supportsDelivery: false,
+    }
+  }
+  if (
+    shop === 'health_food' ||
+    shop === 'organic' ||
+    shop === 'butcher' ||
+    shop === 'greengrocer' ||
+    shop === 'bakery' ||
+    shop === 'seafood' ||
+    /\b(meat|meats|butcher|seafood|beef|slaughter|deli|mercado|latin|international|asian|indian|caribbean|halal|kosher|organic|natural foods|carnicer[ií]a|fruter[ií]a|verduler[ií]a|cremer[ií]a|pescader[ií]a|panader[ií]a|tortiller[ií]a|poller[ií]a)\b/.test(lower)
+  ) {
+    return {
+      chainSlug: slugifyStoreName(name),
+      storeRole: 'specialty',
       supportsPickup: false,
       supportsDelivery: false,
     }
@@ -194,27 +224,56 @@ export function slugifyStoreName(name: string): string {
   )
 }
 
-export async function geocodeZipCode(zipCode: string): Promise<{
+function isPostalCodeLike(input: string): boolean {
+  const clean = input.trim()
+  return (
+    /^\d{4,6}(?:-\d{3,4})?$/.test(clean) || // MX, US, DE, FR, ES, AU, BR, IN, etc.
+    /^[A-Za-z]\d[A-Za-z][ -]?\d[A-Za-z]\d$/.test(clean) || // Canada
+    /^[A-Za-z]{1,2}\d[A-Za-z\d]?\s*\d[A-Za-z]{2}$/.test(clean) // UK
+  )
+}
+
+export async function geocodePostalCode(
+  postalCode: string,
+  options?: { countryCode?: string | null; fetchImpl?: typeof fetch },
+): Promise<{
   lat: number
   lng: number
   displayName?: string
+  countryCode?: string | null
 } | null> {
-  const clean = zipCode.trim()
+  const clean = postalCode.trim()
   if (!clean) return null
+  const doFetch = options?.fetchImpl ?? fetch
+  const iso2 = normalizeCountryCode(options?.countryCode)
+  const iso3 = iso2ToIso3CountryCode(iso2)
+
   try {
     const au = new URL('https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates')
     au.searchParams.set('f', 'json')
     au.searchParams.set('SingleLine', clean)
-    au.searchParams.set('countryCode', 'USA')
+    if (iso3) {
+      au.searchParams.set('countryCode', iso3)
+    }
+    au.searchParams.set('outFields', 'Country')
     au.searchParams.set('maxLocations', '1')
-    const ares = await fetch(au, { signal: AbortSignal.timeout(5000) })
+    const ares = await doFetch(au, { signal: AbortSignal.timeout(5000) })
     if (ares.ok) {
       const aj = (await ares.json()) as {
-        candidates?: Array<{ address?: string; location?: { x?: number; y?: number } }>
+        candidates?: Array<{
+          address?: string
+          location?: { x?: number; y?: number }
+          attributes?: { Country?: string }
+        }>
       }
       const c = aj.candidates?.[0]
       if (typeof c?.location?.y === 'number' && typeof c?.location?.x === 'number') {
-        return { lat: c.location.y, lng: c.location.x, displayName: c.address }
+        return {
+          lat: c.location.y,
+          lng: c.location.x,
+          displayName: c.address,
+          countryCode: normalizeCountryCode(c.attributes?.Country) ?? iso2,
+        }
       }
     }
   } catch {
@@ -223,17 +282,20 @@ export async function geocodeZipCode(zipCode: string): Promise<{
 
   try {
     const url = new URL('https://nominatim.openstreetmap.org/search')
-    if (/^\d{5}(?:-\d{4})?$/.test(clean)) {
-      url.searchParams.set('postalcode', clean.slice(0, 5))
-      url.searchParams.set('country', 'US')
+    if (isPostalCodeLike(clean) && iso2) {
+      url.searchParams.set('postalcode', clean)
+      url.searchParams.set('countrycodes', iso2.toLowerCase())
     } else {
       url.searchParams.set('q', clean)
-      url.searchParams.set('countrycodes', 'us')
+      if (iso2) {
+        url.searchParams.set('countrycodes', iso2.toLowerCase())
+      }
     }
     url.searchParams.set('format', 'json')
+    url.searchParams.set('addressdetails', '1')
     url.searchParams.set('limit', '1')
 
-    const res = await fetch(url, {
+    const res = await doFetch(url, {
       headers: {
         'User-Agent': 'MealPlanOS/0.1 (self-hosted family meal planner)',
         Accept: 'application/json',
@@ -241,17 +303,30 @@ export async function geocodeZipCode(zipCode: string): Promise<{
       signal: AbortSignal.timeout(6000),
     })
     if (!res.ok) return null
-    const json = (await res.json()) as Array<{ lat?: string; lon?: string; display_name?: string }>
+    const json = (await res.json()) as Array<{
+      lat?: string
+      lon?: string
+      display_name?: string
+      address?: { country_code?: string }
+    }>
     const first = json[0]
     if (!first?.lat || !first?.lon) return null
     const lat = Number(first.lat)
     const lng = Number(first.lon)
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null
-    return { lat, lng, displayName: first.display_name }
+    return {
+      lat,
+      lng,
+      displayName: first.display_name,
+      countryCode: normalizeCountryCode(first.address?.country_code) ?? iso2,
+    }
   } catch {
     return null
   }
 }
+
+/** Backwards-compatible alias for `geocodePostalCode`. */
+export const geocodeZipCode = geocodePostalCode
 
 interface PhotonFeature {
   geometry?: { coordinates?: [number, number] }
@@ -264,6 +339,7 @@ interface PhotonFeature {
     village?: string
     state?: string
     postcode?: string
+    country?: string
     countrycode?: string
     osm_key?: string
     osm_value?: string
@@ -273,25 +349,33 @@ interface PhotonFeature {
 function formatPhotonAddress(p: NonNullable<PhotonFeature['properties']>): string | null {
   const street = [p.housenumber, p.street].filter(Boolean).join(' ')
   const city = p.city || p.town || p.village
-  const parts = [street, city, p.state, p.postcode].filter(Boolean)
+  const parts = [street, city, p.state, p.postcode, p.country].filter(Boolean)
   return parts.length > 0 ? parts.join(', ') : null
 }
 
-/** Fast live autocomplete for US cities, ZIP codes, and home addresses. */
-export async function searchLocationsAutocomplete(query: string, limit = 6): Promise<LocationSuggestion[]> {
+/** Fast live international autocomplete for cities, postal/ZIP codes, and home addresses. */
+export async function searchLocationsAutocomplete(
+  query: string,
+  limit = 6,
+  options?: { countryCode?: string | null; fetchImpl?: typeof fetch },
+): Promise<LocationSuggestion[]> {
   const q = query.trim()
   if (q.length < 2) return []
 
-  // Exact 5-digit US ZIP fast path via Nominatim (much more accurate for US postal codes than Photon)
-  if (/^\d{5}$/.test(q)) {
-    const zipHit = await geocodeZipCode(q)
-    if (zipHit) {
+  const doFetch = options?.fetchImpl ?? fetch
+  const preferredCountry = normalizeCountryCode(options?.countryCode)
+
+  // Exact postal-code fast path when a household country is configured (prevents MX/US 5-digit collisions)
+  if (isPostalCodeLike(q) && preferredCountry) {
+    const postalHit = await geocodePostalCode(q, { countryCode: preferredCountry, fetchImpl: doFetch })
+    if (postalHit) {
       return [
         {
-          label: zipHit.displayName ?? `ZIP ${q}`,
+          label: postalHit.displayName ?? `${q} (${preferredCountry})`,
+          countryCode: postalHit.countryCode ?? preferredCountry,
           zipCode: q,
-          lat: zipHit.lat,
-          lng: zipHit.lng,
+          lat: postalHit.lat,
+          lng: postalHit.lng,
         },
       ]
     }
@@ -300,10 +384,9 @@ export async function searchLocationsAutocomplete(query: string, limit = 6): Pro
   try {
     const url = new URL('https://photon.komoot.io/api/')
     url.searchParams.set('q', q)
-    url.searchParams.set('limit', String(Math.min(12, limit * 2)))
-    url.searchParams.set('lang', 'en')
+    url.searchParams.set('limit', String(Math.min(18, limit * 3)))
 
-    const res = await fetch(url, {
+    const res = await doFetch(url, {
       headers: {
         'User-Agent': 'MealPlanOS/0.1 (self-hosted family meal planner)',
         Accept: 'application/json',
@@ -312,74 +395,99 @@ export async function searchLocationsAutocomplete(query: string, limit = 6): Pro
     })
     if (res.ok) {
       const json = (await res.json()) as { features?: PhotonFeature[] }
-      const out: LocationSuggestion[] = []
+      const prioritized: LocationSuggestion[] = []
+      const others: LocationSuggestion[] = []
       const seen = new Set<string>()
       for (const f of json.features ?? []) {
         const coords = f.geometry?.coordinates
         const p = f.properties
         if (!coords || !p) continue
-        if (p.countrycode && p.countrycode.toUpperCase() !== 'US') continue
-        // Skip random retail shops when searching for a city, ZIP, or home address
+        // Skip random retail shops when searching for a city, postal code, or home address
         if (p.osm_key === 'shop' || p.osm_key === 'amenity') continue
         const [lng, lat] = coords
         if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue
         const city = p.city || p.town || p.village || null
+        const countryCode = normalizeCountryCode(p.countrycode)
         const pieces = [p.name, formatPhotonAddress(p)].filter(Boolean)
         const label = [...new Set(pieces)].join(' — ')
         if (!label) continue
         const key = `${label.toLowerCase()}@${lat.toFixed(2)},${lng.toFixed(2)}`
         if (seen.has(key)) continue
         seen.add(key)
-        out.push({
+        const item: LocationSuggestion = {
           label,
           city,
           state: p.state ?? null,
+          countryCode,
           zipCode: p.postcode ?? null,
           lat,
           lng,
-        })
-        if (out.length >= limit) break
+        }
+        if (preferredCountry && countryCode === preferredCountry) {
+          prioritized.push(item)
+        } else {
+          others.push(item)
+        }
       }
-      if (out.length > 0) return out
+      const combined = [...prioritized, ...others].slice(0, limit)
+      if (combined.length > 0) return combined
     }
   } catch {
     // Fall through to Nominatim
   }
 
-  try {
-    const url = new URL('https://nominatim.openstreetmap.org/search')
-    url.searchParams.set('q', q)
-    url.searchParams.set('countrycodes', 'us')
-    url.searchParams.set('format', 'json')
-    url.searchParams.set('addressdetails', '1')
-    url.searchParams.set('limit', String(limit))
-    const res = await fetch(url, {
-      headers: {
-        'User-Agent': 'MealPlanOS/0.1 (self-hosted family meal planner)',
-        Accept: 'application/json',
-      },
-      signal: AbortSignal.timeout(7000),
-    })
-    if (!res.ok) return []
-    const json = (await res.json()) as Array<{
-      lat?: string
-      lon?: string
-      display_name?: string
-      address?: { postcode?: string; city?: string; town?: string; state?: string }
-    }>
-    return json
-      .map((item) => ({
-        label: item.display_name ?? q,
-        city: item.address?.city ?? item.address?.town ?? null,
-        state: item.address?.state ?? null,
-        zipCode: item.address?.postcode ?? null,
-        lat: Number(item.lat),
-        lng: Number(item.lon),
-      }))
-      .filter((r) => Number.isFinite(r.lat) && Number.isFinite(r.lng))
-  } catch {
-    return []
+  const runNominatim = async (countryFilter: string | null): Promise<LocationSuggestion[]> => {
+    try {
+      const url = new URL('https://nominatim.openstreetmap.org/search')
+      url.searchParams.set('q', q)
+      if (countryFilter) {
+        url.searchParams.set('countrycodes', countryFilter.toLowerCase())
+      }
+      url.searchParams.set('format', 'json')
+      url.searchParams.set('addressdetails', '1')
+      url.searchParams.set('limit', String(limit))
+      const res = await doFetch(url, {
+        headers: {
+          'User-Agent': 'MealPlanOS/0.1 (self-hosted family meal planner)',
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(7000),
+      })
+      if (!res.ok) return []
+      const json = (await res.json()) as Array<{
+        lat?: string
+        lon?: string
+        display_name?: string
+        address?: {
+          postcode?: string
+          city?: string
+          town?: string
+          village?: string
+          state?: string
+          country_code?: string
+        }
+      }>
+      return json
+        .map((item) => ({
+          label: item.display_name ?? q,
+          city: item.address?.city ?? item.address?.town ?? item.address?.village ?? null,
+          state: item.address?.state ?? null,
+          countryCode: normalizeCountryCode(item.address?.country_code) ?? countryFilter,
+          zipCode: item.address?.postcode ?? null,
+          lat: Number(item.lat),
+          lng: Number(item.lon),
+        }))
+        .filter((r) => Number.isFinite(r.lat) && Number.isFinite(r.lng))
+    } catch {
+      return []
+    }
   }
+
+  if (preferredCountry) {
+    const scoped = await runNominatim(preferredCountry)
+    if (scoped.length > 0) return scoped
+  }
+  return await runNominatim(null)
 }
 
 function buildStoreQueryVariants(raw: string): string[] {
@@ -393,7 +501,7 @@ function buildStoreQueryVariants(raw: string): string[] {
 
   const aliases: Array<[RegExp, string[]]> = [
     [/\bmartin[’']?s?\b/i, ["Martin's Food", "Martin's Super", "Martin's"]],
-    [/\bwal-?mart\b/i, ['Walmart Supercenter', 'Walmart']],
+    [/\bwal-?mart\b/i, ['Walmart Supercenter', 'Walmart Express', 'Walmart']],
     [/\bcostco\b/i, ['Costco Wholesale', 'Costco']],
     [/\bsam[’']?s\b/i, ["Sam's Club", "Sam's"]],
     [/\bbj[’']?s\b/i, ["BJ's Wholesale", "BJ's"]],
@@ -401,6 +509,12 @@ function buildStoreQueryVariants(raw: string): string[] {
     [/\bwhole\s*foods?\b/i, ['Whole Foods Market', 'Whole Foods']],
     [/\bfood\s*lion\b/i, ['Food Lion']],
     [/\bsharp\s*shopper\b/i, ['Sharp Shopper Grocery Outlet', 'Sharp Shopper']],
+    [/\baurrer[aá]\b/i, ['Bodega Aurrera', 'Bodega Aurrera Express']],
+    [/\bsoriana\b/i, ['Soriana Híper', 'Soriana Mercado', 'Soriana']],
+    [/\bchedraui\b/i, ['Chedraui Selecto', 'Chedraui']],
+    [/\bla\s*comer\b/i, ['La Comer', 'Fresko']],
+    [/\bheb\b/i, ['H-E-B', 'HEB']],
+    [/\bfarmacias?\s*gdl\b/i, ['Farmacias Guadalajara']],
   ]
   for (const [re, replacements] of aliases) {
     if (re.test(lower)) {
@@ -449,15 +563,15 @@ const FOOD_STORE_TAGS = new Set([
 ])
 
 const BIG_BOX_GROCERY_RE =
-  /\b(walmart|wal-mart|target|costco|sam[’']?s\s+club|bj[’']?s|meijer|fred\s+meyer|bi-mart|winco)\b/i
+  /\b(walmart|wal-mart|target|costco|sam[’']?s\s+club|city\s*club|bj[’']?s|meijer|fred\s+meyer|bi-mart|winco|soriana|chedraui|bodega\s*aurrer[aá]|aurrer[aá]|la\s*comer|fresko|city\s*market|h-?e-?b|superama|casa\s*ley|calimax|alsuper|carrefour|mercadona|tesco)\b/i
 
 const SUB_DEPARTMENT_RE =
   /\b(photo\s*center|vision\s*center|optical|tire\s*&?\s*lube|auto\s*care\s*center|money\s*center|garden\s*center|food\s*court|gasoline|fuel\s*center|liquor\s*store|demonstration\s*service)\b/i
 
-const RETAIL_PHARMACY_CHAIN_RE = /\b(cvs|walgreens|rite\s*aid)\b/i
+const RETAIL_PHARMACY_CHAIN_RE = /\b(cvs|walgreens|rite\s*aid|farmacias?\s*guadalajara)\b/i
 
 const CONVENIENCE_FOOD_CHAIN_RE =
-  /\b(handy\s*mart|sheetz|wawa|7-?eleven|royal\s*farms|circle\s*k|speedway|rutter[’']?s|quiktrip|casey[’']?s|dollar\s*general|family\s*dollar|food\s*mart|mini\s*mart|quick\s*stop|kwik\s*stop|convenience|country\s*store|general\s*store)\b/i
+  /\b(handy\s*mart|sheetz|wawa|7-?eleven|royal\s*farms|circle\s*k|speedway|rutter[’']?s|quiktrip|casey[’']?s|dollar\s*general|family\s*dollar|food\s*mart|mini\s*mart|quick\s*stop|kwik\s*stop|convenience|country\s*store|general\s*store|oxxo|kiosko|tiendas?\s*3b|tiendas?\s*neto|minisuper|mini\s*super|abarrotes)\b/i
 
 const RESTAURANT_EATERY_RE =
   /\b(pizza|pizzeria|tacos|taqueria|grill|bistro|cafe|coffee|donuts|doughnuts|bagels|burgers|bbq|barbecue|steakhouse|sushi|noodles|kitchen|catering|ciderworks|brewery|brewing|winery|distillery|pub|tavern|saloon|diner|eatery|ice\s*cream|creamery|gelato|wings|sub\s*shop|sandwich\s*shop|gringo\s*gordo)\b/i
@@ -471,7 +585,7 @@ const ALWAYS_NON_FOOD_RE =
 const SOFT_NON_FOOD_RE = /\b(bank|gym|hardware|spa|painting|storage)\b/i
 
 const EXPLICIT_FOOD_WORD_RE =
-  /\b(grocery|grocer|supermarket|market|mercado|foods|food\s*store|butcher|meats|produce|orchard|farm|dairy|deli|seafood|organic|megamart|food\s*maxx|foodmaxx|sharp\s*shopper|aldi|lidl|costco|walmart|martin[’']?s|wegmans|kroger|giant|weis|publix|safeway|target|trader\s*joe|whole\s*foods|sprouts|food\s*lion|beef|prime|handy\s*mart|sheetz|wawa|7-?eleven|royal\s*farms|circle\s*k|speedway|cvs|walgreens|rite\s*aid|dollar\s*general|family\s*dollar|convenience|mini\s*mart|food\s*mart)\b/i
+  /\b(grocery|grocer|supermarket|supermercado|market|mercado|tianguis|foods|food\s*store|butcher|meats|produce|orchard|farm|dairy|deli|seafood|organic|megamart|food\s*maxx|foodmaxx|sharp\s*shopper|aldi|lidl|costco|walmart|martin[’']?s|wegmans|kroger|giant|weis|publix|safeway|target|trader\s*joe|whole\s*foods|sprouts|food\s*lion|beef|prime|handy\s*mart|sheetz|wawa|7-?eleven|royal\s*farms|circle\s*k|speedway|cvs|walgreens|rite\s*aid|dollar\s*general|family\s*dollar|convenience|mini\s*mart|food\s*mart|soriana|chedraui|bodega\s*aurrer[aá]|aurrer[aá]|la\s*comer|fresko|city\s*market|city\s*club|h-?e-?b|superama|tiendas?\s*3b|tiendas?\s*neto|oxxo|kiosko|farmacias?\s*guadalajara|carnicer[ií]a|fruter[ií]a|verduler[ií]a|cremer[ií]a|pescader[ií]a|panader[ií]a|tortiller[ií]a|abarrotes|minisuper|mini\s*super|carrefour|mercadona|tesco)\b/i
 
 export function getNonFoodRejectionReason(
   name: string,
@@ -502,7 +616,12 @@ export function getNonFoodRejectionReason(
 
   if (SUB_DEPARTMENT_RE.test(clean)) return 'Store sub-department (photo/fuel/optical)'
   if (ALWAYS_NON_FOOD_RE.test(clean)) return 'Non-grocery retail or service business'
-  if (CORPORATE_NON_RETAIL_RE.test(clean) && !/\b(orchards?|farm|market|supermarket|grocery|mart)\b/i.test(clean)) {
+  if (
+    CORPORATE_NON_RETAIL_RE.test(clean) &&
+    !/\b(orchards?|farm|market|mercado|supermarket|supermercado|grocery|mart|soriana|chedraui|walmart|costco|aurrer[aá]|la\s*comer|fresko|h-?e-?b)\b/i.test(
+      clean,
+    )
+  ) {
     return 'Corporate / wholesale / non-retail listing'
   }
   if (
