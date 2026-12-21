@@ -1669,7 +1669,7 @@ export const api = {
     return Array.isArray(res) ? res : asArray<LocalStoreDTO>(res.stores)
   },
 
-  createStore(body: Partial<LocalStoreDTO> & { name: string; chainSlug: string }) {
+  createStore(body: Partial<LocalStoreDTO> & { name: string; metadata?: Record<string, unknown> }) {
     return request<{ ok: boolean; store: LocalStoreDTO }>('/api/stores', {
       method: 'POST',
       body: JSON.stringify(body),
