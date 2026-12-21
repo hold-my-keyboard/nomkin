@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite dev --port 5173 --host",
-    "build": "vite build",
+    "dev": "bun --bun vite dev --port 5173 --host",
+    "build": "bun --bun vite build",
     "preview": "CONNECTION_IDLE_TIMEOUT=180 bun ./build/index.js",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "test": "bun test"
