@@ -136,13 +136,24 @@
   let locationDropdownOpen = $state(false)
   let locationTimer: ReturnType<typeof setTimeout> | null = null
 
-  // Store IntelliSense Autocomplete
+  // Store IntelliSense Autocomplete & Manual Custom Store
   let storeSearchQuery = $state('')
   let storeSuggestions = $state<StoreSuggestionDTO[]>([])
   let storeSearching = $state(false)
   let storeDropdownOpen = $state(false)
   let addingSuggestionKey = $state<string | null>(null)
   let storeSearchTimer: ReturnType<typeof setTimeout> | null = null
+  let customStoreOpen = $state(false)
+  let savingCustomStore = $state(false)
+  let customStore = $state({
+    name: '',
+    storeRole: 'primary' as LocalStoreDTO['storeRole'],
+    address: '',
+    zipCode: '',
+    websiteUrl: '',
+    supportsPickup: false,
+    supportsDelivery: false,
+  })
 
   // Stores & Filtering
   let stores = $state<LocalStoreDTO[]>([])
@@ -463,6 +474,53 @@
       appState.pushToast(err instanceof Error ? err.message : 'Could not add store', 'danger')
     } finally {
       addingSuggestionKey = null
+    }
+  }
+
+  function openCustomStoreForm(prefillName = '') {
+    customStore = {
+      name: prefillName.trim(),
+      storeRole: 'primary',
+      address: '',
+      zipCode: zipCode.trim(),
+      websiteUrl: '',
+      supportsPickup: false,
+      supportsDelivery: false,
+    }
+    customStoreOpen = true
+    storeDropdownOpen = false
+  }
+
+  async function handleCreateCustomStore(e: SubmitEvent) {
+    e.preventDefault()
+    const cleanName = customStore.name.trim()
+    if (!cleanName) return
+    savingCustomStore = true
+    try {
+      const res = await api.createStore({
+        name: cleanName,
+        storeRole: customStore.storeRole,
+        address: customStore.address.trim() || null,
+        zipCode: customStore.zipCode.trim() || null,
+        websiteUrl: customStore.websiteUrl.trim() || null,
+        supportsPickup: customStore.supportsPickup,
+        supportsDelivery: customStore.supportsDelivery,
+        approved: true,
+        metadata: { source: 'manual' },
+      })
+      appState.pushToast(`Added & approved ${res.store.name}`, 'success')
+      selectedStoreId = res.store.id
+      customStoreOpen = false
+      storeSearchQuery = ''
+      storeSuggestions = []
+      if (typeof res.store.latitude === 'number' && typeof res.store.longitude === 'number') {
+        flyTo(res.store.latitude, res.store.longitude, 13)
+      }
+      await loadAll()
+    } catch (err) {
+      appState.pushToast(err instanceof Error ? err.message : 'Could not save custom store', 'danger')
+    } finally {
+      savingCustomStore = false
     }
   }
 
@@ -1148,11 +1206,105 @@
 
       <!-- Right Column: Store IntelliSense + Approved/Discovered Store Directory -->
       <div class="xl:col-span-5 space-y-3 min-w-0">
-        <!-- Real-Time Store IntelliSense Search -->
+        <!-- Real-Time Store IntelliSense Search + Manual Custom Store -->
         <Card
           title="Find & Add a Store"
-          subtitle="Search nearby stores and add them to your approved list."
+          subtitle="Search nearby stores or add any local grocer manually."
         >
+          {#snippet actions()}
+            <Button
+              size="sm"
+              variant={customStoreOpen ? 'primary' : 'secondary'}
+              onclick={() => {
+                if (customStoreOpen) {
+                  customStoreOpen = false
+                } else {
+                  openCustomStoreForm(storeSearchQuery)
+                }
+              }}
+            >
+              {#if customStoreOpen}
+                <X class="h-3.5 w-3.5" /> Close
+              {:else}
+                <Plus class="h-3.5 w-3.5" /> Custom Store
+              {/if}
+            </Button>
+          {/snippet}
+
+          {#if customStoreOpen}
+            <form onsubmit={handleCreateCustomStore} class="mb-3 space-y-2.5 rounded-xl border border-primary/30 bg-surface-raised p-3 text-xs">
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <label class="space-y-1">
+                  <span class="text-muted">Store Name *</span>
+                  <input
+                    required
+                    type="text"
+                    bind:value={customStore.name}
+                    placeholder="e.g. Supermercado El Torito"
+                    class="h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-fg focus:border-primary focus:outline-none"
+                  />
+                </label>
+                <div class="space-y-1">
+                  <span class="block text-muted">Store Role</span>
+                  <Select
+                    ariaLabel="Custom store role"
+                    items={STORE_ROLES}
+                    value={customStore.storeRole}
+                    onchange={(v) => (customStore.storeRole = v as LocalStoreDTO['storeRole'])}
+                    class="h-9 text-xs"
+                  />
+                </div>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <label class="sm:col-span-2 space-y-1">
+                  <span class="text-muted">Address (optional — auto-pinned if found)</span>
+                  <input
+                    type="text"
+                    bind:value={customStore.address}
+                    placeholder="e.g. Carretera Oriente 56, Ajijic, Jalisco"
+                    class="h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-fg focus:border-primary focus:outline-none"
+                  />
+                </label>
+                <label class="space-y-1">
+                  <span class="text-muted">Postal / ZIP</span>
+                  <input
+                    type="text"
+                    bind:value={customStore.zipCode}
+                    placeholder="45920"
+                    class="h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-fg focus:border-primary focus:outline-none"
+                  />
+                </label>
+              </div>
+              <label class="block space-y-1">
+                <span class="text-muted">Website (optional — used by Deal Scout)</span>
+                <input
+                  type="text"
+                  bind:value={customStore.websiteUrl}
+                  placeholder="https://..."
+                  class="h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-fg focus:border-primary focus:outline-none"
+                />
+              </label>
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div class="flex items-center gap-4">
+                  <Switch bind:checked={customStore.supportsPickup} label="Pickup" />
+                  <Switch bind:checked={customStore.supportsDelivery} label="Delivery" />
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <Button type="button" size="sm" variant="ghost" onclick={() => (customStoreOpen = false)}>
+                    Cancel
+                  </Button>
+                  <Button type="submit" size="sm" variant="primary" disabled={savingCustomStore || !customStore.name.trim()}>
+                    {#if savingCustomStore}
+                      <Loader2 class="h-3.5 w-3.5 animate-spin" /> Saving...
+                    {:else}
+                      <CheckCircle2 class="h-3.5 w-3.5" /> Save &amp; Approve
+                    {/if}
+                  </Button>
+                </div>
+              </div>
+            </form>
+          {/if}
+
           <div class="relative">
             <div class="relative flex items-center">
               <Search class="pointer-events-none absolute left-3 h-4 w-4 text-primary" />
@@ -1161,9 +1313,9 @@
                 value={storeSearchQuery}
                 oninput={(e) => handleStoreSearchInput((e.currentTarget as HTMLInputElement).value)}
                 onfocus={() => {
-                  if (storeSuggestions.length > 0) storeDropdownOpen = true
+                  if (storeSuggestions.length > 0 || storeSearchQuery.trim().length >= 2) storeDropdownOpen = true
                 }}
-                placeholder="Search Walmart, Costco, Martin's, Aldi, Food Lion, Farmers Market..."
+                placeholder="Search local grocers, markets, or add a custom store..."
                 aria-label="Search nearby stores"
                 class="h-10 w-full rounded-lg border border-input bg-surface-raised pl-9 pr-9 text-sm text-fg focus:border-primary focus:outline-none"
               />
@@ -1185,7 +1337,7 @@
               {/if}
             </div>
 
-            {#if storeDropdownOpen && (storeSuggestions.length > 0 || storeSearching)}
+            {#if storeDropdownOpen && (storeSuggestions.length > 0 || storeSearching || storeSearchQuery.trim().length >= 2)}
               <div class="mt-2 max-h-72 overflow-y-auto rounded-xl border border-primary/35 bg-surface-raised divide-y divide-border shadow-lg">
                 {#if storeSearching && storeSuggestions.length === 0}
                   <p class="px-3 py-4 text-center text-xs text-muted flex items-center justify-center gap-2">
@@ -1260,6 +1412,23 @@
                       </div>
                     </div>
                   {/each}
+                  {#if !storeSearching && storeSearchQuery.trim().length >= 2}
+                    <div class="flex items-center justify-between gap-2 bg-surface/60 px-3 py-2 text-xs">
+                      <span class="text-muted truncate">
+                        {storeSuggestions.length === 0
+                          ? `No directory matches for “${storeSearchQuery.trim()}”`
+                          : 'Store not listed above?'}
+                      </span>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        class="shrink-0"
+                        onclick={() => openCustomStoreForm(storeSearchQuery)}
+                      >
+                        <Plus class="h-3.5 w-3.5" /> Add Custom
+                      </Button>
+                    </div>
+                  {/if}
                 {/if}
               </div>
             {/if}
