@@ -6,6 +6,7 @@ import {
   GLUCOSE_UNITS,
   INSULIN_KINDS,
   classifyGlucoseLevel,
+  classifyKetones,
   computeGlycemicStats,
   correlateMealsWithGlucose,
   normalizeDiabetesProfile,
@@ -243,7 +244,21 @@ export const POST: RequestHandler = async ({ locals, request }) => {
       return { reading: createdReading, insulinLog: createdInsulin }
     })
 
-    const classification = classifyGlucoseLevel(valueMgDl, member.diabetesProfileJson)
+    const baseClassification = classifyGlucoseLevel(valueMgDl, member.diabetesProfileJson)
+    const ketoneAlert = classifyKetones(reading.ketonesMmol)
+    const combinedAlert = [baseClassification.safetyAlert, ketoneAlert?.safetyAlert]
+      .filter(Boolean)
+      .join(' ')
+    const classification = {
+      ...baseClassification,
+      tone:
+        ketoneAlert?.tone === 'danger' || baseClassification.tone === 'danger'
+          ? ('danger' as const)
+          : ketoneAlert?.tone === 'warning' || baseClassification.tone === 'warning'
+            ? ('warning' as const)
+            : ('success' as const),
+      safetyAlert: combinedAlert || null,
+    }
 
     return apiOk(
       {

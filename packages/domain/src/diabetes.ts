@@ -153,7 +153,7 @@ export function hasDiabetesManagement(member: {
     return true
   }
   const notes = member.medicalNotes ?? []
-  return notes.some((n) => /\b(diabet|t1d|t2d|insulin|glycemic|cgm)\b/i.test(n))
+  return notes.some((n) => /\b(?:pre)?diabet|\b(?:t1d|t2d|insulin|glycemic|cgm)\b/i.test(n))
 }
 
 /* ============================================================================
@@ -224,13 +224,16 @@ export function classifyGlucoseLevel(
   profileInput?: Partial<DiabetesProfile> | null,
 ): GlucoseClassification {
   const p = normalizeDiabetesProfile(profileInput)
+  const urgentLowStr = formatGlucose(p.urgentLowMgDl, p.glucoseUnit)
+  const targetLowStr = formatGlucose(p.targetLowMgDl, p.glucoseUnit)
+  const veryHighStr = formatGlucose(p.veryHighMgDl, p.glucoseUnit)
   if (valueMgDl < p.urgentLowMgDl) {
     return {
       level: 'urgent_low',
       label: 'Urgent Low',
       tone: 'danger',
       safetyAlert:
-        'Level 2 hypoglycemia (<54 mg/dL). Follow your care team’s emergency low protocol immediately (fast-acting carbs if conscious & able to swallow, 15-min recheck; use glucagon / call emergency services if severe or unresponsive).',
+        `Level 2 hypoglycemia (<${urgentLowStr}). Follow your care team’s emergency low protocol immediately (fast-acting carbs if conscious & able to swallow, 15-min recheck; use glucagon / call emergency services if severe or unresponsive).`,
     }
   }
   if (valueMgDl < p.targetLowMgDl) {
@@ -239,7 +242,7 @@ export function classifyGlucoseLevel(
       label: 'Low',
       tone: 'danger',
       safetyAlert:
-        'Hypoglycemia (<70 mg/dL). Standard ADA 15-15 guidance: consider 15g fast-acting carbohydrates (glucose tabs, 4 oz juice) and recheck blood sugar in 15 minutes per your care plan.',
+        `Hypoglycemia (<${targetLowStr}). Standard ADA 15-15 guidance: consider 15g fast-acting carbohydrates (glucose tabs, 4 oz juice) and recheck blood sugar in 15 minutes per your care plan.`,
     }
   }
   if (valueMgDl <= p.targetHighMgDl) {
@@ -250,7 +253,7 @@ export function classifyGlucoseLevel(
       safetyAlert: null,
     }
   }
-  if (valueMgDl <= p.veryHighMgDl) {
+  if (valueMgDl < p.veryHighMgDl) {
     return {
       level: 'high',
       label: 'High',
@@ -263,7 +266,38 @@ export function classifyGlucoseLevel(
     label: 'Very High',
     tone: 'danger',
     safetyAlert:
-      'Level 2 hyperglycemia (>250 mg/dL). For Type 1 diabetes, check blood or urine ketones, hydrate with water, and follow your care team’s sick-day / high-glucose action plan.',
+      `Level 2 hyperglycemia (≥${veryHighStr}). For Type 1 diabetes, check blood or urine ketones, hydrate with water, and follow your care team’s sick-day / high-glucose action plan.`,
+  }
+}
+
+export interface KetoneClassification {
+  level: 'trace_moderate' | 'high' | 'urgent'
+  tone: 'warning' | 'danger'
+  safetyAlert: string
+}
+
+export function classifyKetones(ketonesMmol: number | null | undefined): KetoneClassification | null {
+  if (typeof ketonesMmol !== 'number' || !Number.isFinite(ketonesMmol) || ketonesMmol < 0.6) {
+    return null
+  }
+  if (ketonesMmol >= 3.0) {
+    return {
+      level: 'urgent',
+      tone: 'danger',
+      safetyAlert: `Urgent blood ketones (${ketonesMmol.toFixed(1)} mmol/L ≥3.0). High DKA risk — seek urgent medical evaluation immediately and follow your care team’s emergency sick-day protocol.`,
+    }
+  }
+  if (ketonesMmol >= 1.5) {
+    return {
+      level: 'high',
+      tone: 'danger',
+      safetyAlert: `Elevated blood ketones (${ketonesMmol.toFixed(1)} mmol/L ≥1.5). Hydrate with water, contact your diabetes care team promptly, and follow your sick-day / ketone action plan.`,
+    }
+  }
+  return {
+    level: 'trace_moderate',
+    tone: 'warning',
+    safetyAlert: `Trace/moderate blood ketones (${ketonesMmol.toFixed(1)} mmol/L ≥0.6). Hydrate with water, monitor symptoms, and recheck ketones per your care plan.`,
   }
 }
 

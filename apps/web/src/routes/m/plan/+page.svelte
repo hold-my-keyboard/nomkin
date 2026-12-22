@@ -248,13 +248,21 @@
         ? Math.round(parsedServings * 100) / 100
         : editingEntry.servings ?? editingEntry.recipe?.servings ?? 1
 
-    const memberPortionsJson: Record<string, number> = {}
-    const memberTweaksJson: Record<string, MealPlanMemberTweak> = {}
+    const memberPortionsJson: Record<string, number> = {
+      ...(editingEntry.memberPortionsJson ?? {}),
+    }
+    const memberTweaksJson: Record<string, MealPlanMemberTweak> = {
+      ...(editingEntry.memberTweaksJson ?? {}),
+    }
     for (const m of appState.members) {
       const draft = editMemberTweaks[m.id]
       if (!draft) continue
       const pNum = Number(draft.portion)
-      const portion = Number.isFinite(pNum) && pNum >= 0.1 && pNum <= 6 ? Math.round(pNum * 100) / 100 : 1
+      const fallbackPortion = editingEntry.memberPortionsJson?.[m.id] ?? 1
+      const portion =
+        Number.isFinite(pNum) && pNum >= 0 && pNum <= 20
+          ? Math.round(pNum * 100) / 100
+          : fallbackPortion
       memberPortionsJson[m.id] = portion
       const tweak: MealPlanMemberTweak = {}
       const trimmedSwap = draft.carbSwap.trim()
@@ -271,6 +279,8 @@
       if (tweak.carbSwap || tweak.platingNote || tweak.targetCarbsG !== undefined) {
         tweak.portionMultiplier = portion
         memberTweaksJson[m.id] = tweak
+      } else {
+        delete memberTweaksJson[m.id]
       }
     }
 

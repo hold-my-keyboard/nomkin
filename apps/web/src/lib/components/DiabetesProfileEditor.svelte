@@ -177,7 +177,7 @@
       <div class={`grid grid-cols-2 ${compact ? 'sm:grid-cols-3' : 'sm:grid-cols-5'} gap-2`}>
         <label class="space-y-1">
           <span class="text-[11px] text-muted flex items-center justify-between gap-1">
-            <span>Target Low</span>
+            <span>Target Low{draft.glucoseUnit === 'mmol/L' ? ' (mg/dL)' : ''}</span>
             {#if draft.glucoseUnit === 'mmol/L'}
               <span class="text-[10px] text-primary tabular-nums">{mmolHint(draft.targetLowMgDl)}</span>
             {/if}
@@ -195,7 +195,7 @@
 
         <label class="space-y-1">
           <span class="text-[11px] text-muted flex items-center justify-between gap-1">
-            <span>Target High</span>
+            <span>Target High{draft.glucoseUnit === 'mmol/L' ? ' (mg/dL)' : ''}</span>
             {#if draft.glucoseUnit === 'mmol/L'}
               <span class="text-[10px] text-primary tabular-nums">{mmolHint(draft.targetHighMgDl)}</span>
             {/if}
@@ -213,7 +213,7 @@
 
         <label class="space-y-1">
           <span class="text-[11px] text-muted flex items-center justify-between gap-1">
-            <span>Pre-Meal High</span>
+            <span>Pre-Meal High{draft.glucoseUnit === 'mmol/L' ? ' (mg/dL)' : ''}</span>
             {#if draft.glucoseUnit === 'mmol/L'}
               <span class="text-[10px] text-primary tabular-nums">{mmolHint(draft.preMealTargetHighMgDl)}</span>
             {/if}
@@ -231,7 +231,7 @@
 
         <label class="space-y-1">
           <span class="text-[11px] text-muted flex items-center justify-between gap-1">
-            <span>Urgent Low</span>
+            <span>Urgent Low{draft.glucoseUnit === 'mmol/L' ? ' (mg/dL)' : ''}</span>
             {#if draft.glucoseUnit === 'mmol/L'}
               <span class="text-[10px] text-danger tabular-nums">{mmolHint(draft.urgentLowMgDl)}</span>
             {/if}
@@ -249,7 +249,7 @@
 
         <label class="space-y-1">
           <span class="text-[11px] text-muted flex items-center justify-between gap-1">
-            <span>Very High</span>
+            <span>Very High{draft.glucoseUnit === 'mmol/L' ? ' (mg/dL)' : ''}</span>
             {#if draft.glucoseUnit === 'mmol/L'}
               <span class="text-[10px] text-warning tabular-nums">{mmolHint(draft.veryHighMgDl)}</span>
             {/if}

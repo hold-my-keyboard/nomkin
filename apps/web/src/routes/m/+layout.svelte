@@ -33,6 +33,7 @@
     ThemePicker,
     type ThemePreference,
   } from '@meal-plan/ui'
+  import { hasDiabetesManagement } from '@meal-plan/domain'
   import { appState } from '$lib/client/state.svelte'
   import FamilyInboxDrawer from '$lib/components/FamilyInboxDrawer.svelte'
   import JobQueueDrawer from '$lib/components/JobQueueDrawer.svelte'
@@ -280,14 +281,16 @@
         >
           <BookOpen class="h-3 w-3" /> Cookbooks
         </a>
-        <a
-          href="/m/glucose"
-          class={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-semibold transition ${
-            isGlucose ? 'border-primary bg-sidebar-accent text-sidebar-accent-fg' : 'border-border bg-surface-raised text-muted hover:text-fg'
-          }`}
-        >
-          <Droplet class="h-3 w-3" /> BG
-        </a>
+        {#if shell.members.some((m) => hasDiabetesManagement(m as Parameters<typeof hasDiabetesManagement>[0]))}
+          <a
+            href="/m/glucose"
+            class={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-semibold transition ${
+              isGlucose ? 'border-primary bg-sidebar-accent text-sidebar-accent-fg' : 'border-border bg-surface-raised text-muted hover:text-fg'
+            }`}
+          >
+            <Droplet class="h-3 w-3" /> BG
+          </a>
+        {/if}
       </div>
     </header>
 

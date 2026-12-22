@@ -37,6 +37,7 @@
     UtensilsCrossed,
     X,
   } from '@lucide/svelte'
+  import { hasDiabetesManagement } from '@meal-plan/domain'
   import { api } from '$lib/client/api'
   import { appState, isMemberChild } from '$lib/client/state.svelte'
   import FamilyInboxDrawer from '$lib/components/FamilyInboxDrawer.svelte'
@@ -81,13 +82,15 @@
     sprites?: readonly [string, string]
   }
 
-  const navGroups: Array<{ group: string; items: NavItem[] }> = [
+  const hasAnyDiabetesMember = $derived(appState.members.some((m) => hasDiabetesManagement(m)))
+
+  const navGroups = $derived<Array<{ group: string; items: NavItem[] }>>([
     {
       group: 'Daily',
       items: [
         { href: '/', label: 'Today HQ', icon: LayoutDashboard },
         { href: '/log', label: 'Food Log', icon: UtensilsCrossed },
-        { href: '/glucose', label: 'Blood Sugar', icon: Droplet },
+        ...(hasAnyDiabetesMember ? [{ href: '/glucose', label: 'Blood Sugar', icon: Droplet }] : []),
         { href: '/move', label: 'Move', icon: Dumbbell },
         { href: '/quests', label: 'Quests & Habits', icon: CheckSquare },
       ],
@@ -107,9 +110,9 @@
         { href: '/chat', label: 'Crew Chat', icon: Sparkles, sprites: ['/brand/staff/chat.png', '/brand/staff/chef.png'] },
       ],
     },
-  ]
+  ])
 
-  const allNavItems = navGroups.flatMap((g) => g.items)
+  const allNavItems = $derived(navGroups.flatMap((g) => g.items))
 
   const currentPath = $derived(page.url.pathname)
   const isChatRoute = $derived(currentPath === '/chat' || currentPath.startsWith('/chat/'))

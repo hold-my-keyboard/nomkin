@@ -240,6 +240,7 @@ export interface AgentRunner {
     userId?: string | null
     timeZone?: string
     voiceMode?: boolean
+    agentId?: string
   }): Promise<Record<string, TemplateValue>>
   setRuntimeToolDeps?(deps: AgentRunnerToolDeps): void
 }
@@ -510,8 +511,19 @@ function formatMemberBriefNeeds(m: HouseholdMemberContextLike): string | null {
   return notes.join('; ')
 }
 
-function formatHouseholdMembersSummary(allMembers: readonly HouseholdMemberContextLike[]): string {
+const AGENTS_WITHOUT_OTHER_MEMBER_MEDICAL = new Set([
+  'product-researcher',
+  'recipe-hunter',
+  'deal-scout',
+  'fitness-coach',
+])
+
+function formatHouseholdMembersSummary(
+  allMembers: readonly HouseholdMemberContextLike[],
+  includeMedicalDetails = true,
+): string {
   const roster = allMembers.map((m) => `${m.displayName} (${m.role})`).join(', ')
+  if (!includeMedicalDetails) return roster
   const memberNotes = allMembers
     .map((m) => {
       const brief = formatMemberBriefNeeds(m)
@@ -524,6 +536,7 @@ function formatHouseholdMembersSummary(allMembers: readonly HouseholdMemberConte
 function buildDietaryContextForHousehold(
   activeMember: HouseholdMemberContextLike | undefined,
   allMembers: readonly HouseholdMemberContextLike[],
+  includeOtherMembersMedical = true,
 ): string | null {
   const parts: string[] = []
   if (activeMember) {
@@ -547,16 +560,18 @@ function buildDietaryContextForHousehold(
     if (activeMember.dietaryPreferences?.length) parts.push(`Preferences: ${activeMember.dietaryPreferences.join(', ')}`)
   }
 
-  const otherNeeds: string[] = []
-  for (const m of allMembers) {
-    if (activeMember && m.id === activeMember.id) continue
-    const brief = formatMemberBriefNeeds(m)
-    if (brief) {
-      otherNeeds.push(`${m.displayName}: ${brief}`)
+  if (includeOtherMembersMedical) {
+    const otherNeeds: string[] = []
+    for (const m of allMembers) {
+      if (activeMember && m.id === activeMember.id) continue
+      const brief = formatMemberBriefNeeds(m)
+      if (brief) {
+        otherNeeds.push(`${m.displayName}: ${brief}`)
+      }
     }
-  }
-  if (otherNeeds.length > 0) {
-    parts.push(`Household medical/dietary needs: ${otherNeeds.join(' | ')}`)
+    if (otherNeeds.length > 0) {
+      parts.push(`Household medical/dietary needs: ${otherNeeds.join(' | ')}`)
+    }
   }
 
   return parts.length > 0 ? parts.join(' | ') : null
@@ -586,7 +601,10 @@ export function createAgentRunner(params: {
     userId?: string | null
     timeZone?: string
     voiceMode?: boolean
+    agentId?: string
   }): Promise<Record<string, TemplateValue>> {
+    const includeOtherMembersMedical =
+      !opts.agentId || !AGENTS_WITHOUT_OTHER_MEMBER_MEDICAL.has(opts.agentId)
     const now = new Date()
     const effectiveTz = resolveEffectiveTimeZone(opts.timeZone)
     const todayDate = formatDateInTimeZone(now, effectiveTz)
@@ -630,7 +648,7 @@ export function createAgentRunner(params: {
         }
         allMembers = [...memStore.householdMembers.values()].filter((m) => m.householdId === hhId)
         if (allMembers.length) {
-          out.familyMembers = formatHouseholdMembersSummary(allMembers)
+          out.familyMembers = formatHouseholdMembersSummary(allMembers, includeOtherMembersMedical)
         }
         const unreadCount = [...dbRuntime.memory.familyMessages.values()].filter((msg) => {
           if (msg.householdId !== hhId || msg.readAt) return false
@@ -650,7 +668,7 @@ export function createAgentRunner(params: {
         const pediatricTag = isChild ? ' [CHILD — GROWTH-POSITIVE ONLY]' : ''
         out.activeMember = `${member.displayName} (role: ${member.role}${pediatricTag})`
       }
-      const dietaryCtx = buildDietaryContextForHousehold(member, allMembers)
+      const dietaryCtx = buildDietaryContextForHousehold(member, allMembers, includeOtherMembersMedical)
       if (dietaryCtx) out.dietaryContext = dietaryCtx
       return out
     }
@@ -701,7 +719,7 @@ export function createAgentRunner(params: {
             .where(and(eq(householdMembers.householdId, opts.householdId), isNull(householdMembers.archivedAt)))
             .orderBy(asc(householdMembers.createdAt))
           if (allDbMembers.length) {
-            out.familyMembers = formatHouseholdMembersSummary(allDbMembers)
+            out.familyMembers = formatHouseholdMembersSummary(allDbMembers, includeOtherMembersMedical)
             if (isUuid(opts.memberId)) {
               resolvedMember = allDbMembers.find((m) => m.id === opts.memberId)
             } else if (isUuid(opts.userId)) {
@@ -755,7 +773,7 @@ export function createAgentRunner(params: {
           out.activeMember = `${resolvedMember.displayName} (role: ${resolvedMember.role}${pediatricTag})`
         }
 
-        const dietaryCtx = buildDietaryContextForHousehold(resolvedMember, allDbMembers)
+        const dietaryCtx = buildDietaryContextForHousehold(resolvedMember, allDbMembers, includeOtherMembersMedical)
         if (dietaryCtx) out.dietaryContext = dietaryCtx
 
         if (isUuid(opts.householdId)) {
@@ -1035,6 +1053,7 @@ export function createAgentRunner(params: {
       userId: req.userId,
       timeZone: effectiveTimeZone,
       voiceMode: req.voiceMode,
+      agentId: req.agentId,
     })
 
     const renderedBasePrompt = docsManager.renderAgentSystemPrompt({
