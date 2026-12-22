@@ -3,6 +3,7 @@
     COUNTRY_OPTIONS,
     DIABETES_TYPE_LABELS,
     calculateDailyTargets,
+    extractConditionTermsFromAllergies,
     formatGlucoseValue,
     getCountryOption,
     hasDiabetesManagement,
@@ -23,6 +24,7 @@
   } from '@meal-plan/ui'
   import {
     Activity,
+    AlertTriangle,
     Check,
     ChevronDown,
     ChevronRight,
@@ -277,6 +279,17 @@
     memberDraft.dietary.exclusions.length +
       memberDraft.dietary.limits.length +
       memberDraft.dietary.preferences.length,
+  )
+
+  function splitCsv(s: string): string[] {
+    return s
+      .split(',')
+      .map((x) => x.trim())
+      .filter(Boolean)
+  }
+
+  const allergyConditionHints = $derived(
+    extractConditionTermsFromAllergies(splitCsv(memberDraft.allergiesText)),
   )
 
   const previewTargets = $derived.by(() => {
@@ -623,11 +636,6 @@
     const targetMember = members.find((m) => m.id === id)
     const kid = targetMember ? isMemberChild(targetMember) : false
     savingMember = true
-    const splitCsv = (s: string) =>
-      s
-        .split(',')
-        .map((x) => x.trim())
-        .filter(Boolean)
     try {
       const targetPatch =
         !kid && memberDraft.useCustomOverride
@@ -1154,15 +1162,33 @@
                     />
                   {/if}
                 </div>
-                <label class="sm:col-span-3 space-y-1">
-                  <span class="text-muted">Allergies (comma-separated)</span>
-                  <input
-                    type="text"
-                    bind:value={memberDraft.allergiesText}
-                    placeholder="peanuts, shellfish"
-                    class="h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-fg"
-                  />
-                </label>
+                <div class="sm:col-span-3 space-y-1">
+                  <label class="block space-y-1">
+                    <span class="text-muted">Allergies (comma-separated)</span>
+                    <input
+                      type="text"
+                      bind:value={memberDraft.allergiesText}
+                      placeholder="peanuts, shellfish"
+                      class="h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-fg"
+                    />
+                  </label>
+                  {#if allergyConditionHints.length > 0}
+                    <p
+                      role="note"
+                      class="flex items-start gap-1.5 rounded-lg border border-warning/35 bg-warning/10 px-2.5 py-1.5 text-[11px] leading-snug text-warning"
+                    >
+                      <AlertTriangle class="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                      <span>
+                        Tip: {allergyConditionHints.join(', ')}
+                        {allergyConditionHints.length === 1
+                          ? ' looks like a medical condition'
+                          : ' look like medical conditions'} — consider putting conditions in
+                        <strong class="font-semibold">Medical / Clinical Notes</strong> instead. We&apos;ll still
+                        translate {allergyConditionHints.length === 1 ? 'it' : 'them'} into safe dietary restrictions if you save here.
+                      </span>
+                    </p>
+                  {/if}
+                </div>
                 <label class="sm:col-span-3 space-y-1">
                   <span class="text-muted">Dislikes (comma-separated)</span>
                   <input

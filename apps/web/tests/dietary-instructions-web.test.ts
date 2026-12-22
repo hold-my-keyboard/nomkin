@@ -7,6 +7,7 @@ import type { AgentsProxyResult } from '../src/lib/server/agents-proxy'
 import {
   buildMealPlanGenerationPrompt,
   generateMemberDietaryInstructions,
+  haveDietaryInputsChanged,
 } from '../src/lib/server/dietary-instructions'
 
 describe('Pass 1 generateMemberDietaryInstructions (apps/web)', () => {
@@ -111,8 +112,9 @@ describe('Pass 1 generateMemberDietaryInstructions (apps/web)', () => {
       'household:11111111-1111-4111-8111-111111111111',
     )
 
-    expect(result.exclusions).toEqual(['shellfish'])
+    expect(result.exclusions).toEqual(['shellfish', 'gluten', 'wheat', 'barley', 'rye'])
     expect(result.exclusions).not.toContain('celiac disease')
+    expect(result.preferences).toContain('strict gluten-free preparation')
     expect(result.preferences).toContain('Mediterranean style')
     expect(result.preferences).not.toContain('diabetic friendly')
     expect(result.limits).toContainEqual({
@@ -180,6 +182,284 @@ describe('Pass 1 generateMemberDietaryInstructions (apps/web)', () => {
     expect(result.limits.some((l) => l.nutrient === 'glucose')).toBe(false)
     expect(result.preferences).toContain('low sodium herbs')
     expect(result.preferences).not.toContain('manage Type 1 diabetes with Humalog')
+  })
+
+  test('preserves existingInstructions when household provider is unavailable or call rejects', async () => {
+    const existingInstructions: DietaryInstructions = {
+      exclusions: ['peanuts', 'grapefruit'],
+      limits: [
+        {
+          nutrient: 'sodium',
+          direction: 'max',
+          amount: 1800,
+          unit: 'mg',
+          period: 'per_day',
+        },
+      ],
+      preferences: ['manual clinician note: keep dinner under 30g net carbs'],
+    }
+
+    const unavailableAgents = async (): Promise<
+      AgentsProxyResult<{
+        ok: boolean
+        dietaryInstructions: DietaryInstructions
+        householdProviderUnavailable: boolean
+        synthesizedWithLlm: boolean
+      }>
+    > => ({
+      ok: true,
+      status: 200,
+      data: {
+        ok: true,
+        householdProviderUnavailable: true,
+        synthesizedWithLlm: false,
+        dietaryInstructions: {
+          exclusions: ['peanuts'],
+          limits: [],
+          preferences: [],
+        },
+      },
+    })
+
+    const preservedOnUnavailable = await generateMemberDietaryInstructions(
+      {
+        householdId: '33333333-3333-4333-8333-333333333333',
+        member: {
+          role: 'adult',
+          allergies: ['peanuts'],
+          medicalNotes: ['Hypertension, keep sodium under 1800mg, avoid grapefruit'],
+        },
+        existingInstructions,
+      },
+      { callAgents: unavailableAgents as never },
+    )
+
+    expect(preservedOnUnavailable).toEqual(existingInstructions)
+
+    const rejectingAgents = async (): Promise<AgentsProxyResult<Record<string, unknown>>> => {
+      throw new Error('Network timeout')
+    }
+
+    const preservedOnReject = await generateMemberDietaryInstructions(
+      {
+        householdId: '33333333-3333-4333-8333-333333333333',
+        member: {
+          role: 'adult',
+          allergies: ['peanuts'],
+          medicalNotes: ['Hypertension, keep sodium under 1800mg, avoid grapefruit'],
+        },
+        existingInstructions,
+      },
+      { callAgents: rejectingAgents as never },
+    )
+
+    expect(preservedOnReject).toEqual(existingInstructions)
+  })
+
+  test('never calls agents with site scope and preserves existingInstructions when only site scope is given', async () => {
+    let called = false
+    const spyAgents = async () => {
+      called = true
+      return { ok: true, status: 200, data: {} }
+    }
+
+    const existingInstructions: DietaryInstructions = {
+      exclusions: ['grapefruit'],
+      limits: [],
+      preferences: ['low sodium'],
+    }
+
+    const result = await generateMemberDietaryInstructions(
+      {
+        scope: 'site',
+        member: {
+          role: 'adult',
+          medicalNotes: ['Hypertension, avoid grapefruit'],
+        },
+        existingInstructions,
+      },
+      { callAgents: spyAgents as never },
+    )
+
+    expect(called).toBe(false)
+    expect(result).toEqual(existingInstructions)
+  })
+
+  test('maps celiac in allergies to gluten/wheat/barley/rye without leaking celiac when agents is offline and no existingInstructions', async () => {
+    let called = false
+    const offlineAgents = async (): Promise<AgentsProxyResult<Record<string, unknown>>> => {
+      called = true
+      return {
+        ok: false,
+        status: 503,
+        offline: true,
+        error: 'Agents service offline',
+      }
+    }
+
+    const result = await generateMemberDietaryInstructions(
+      {
+        householdId: '44444444-4444-4444-8444-444444444444',
+        member: {
+          role: 'adult',
+          allergies: ['celiac'],
+          medicalNotes: [],
+        },
+        existingInstructions: null,
+      },
+      { callAgents: offlineAgents as never },
+    )
+
+    expect(called).toBe(true)
+    expect(result.exclusions).toEqual(['gluten', 'wheat', 'barley', 'rye'])
+    expect(result.exclusions).not.toContain('celiac')
+    expect(result.preferences).toContain('strict gluten-free preparation')
+    for (const text of [...result.exclusions, ...result.preferences]) {
+      expect(containsMedicalConditionTerm(text)).toBe(false)
+    }
+  })
+})
+
+describe('haveDietaryInputsChanged (apps/web)', () => {
+  const existingAdult = {
+    role: 'adult',
+    goalKind: 'maintain',
+    birthYear: 1990,
+    birthDate: null,
+    allergies: ['peanuts'],
+    dislikes: ['olives'],
+    medicalNotes: ['Keep sodium under 2000mg'],
+    dietaryPreferences: ['high protein'],
+    diabetesProfileJson: {
+      diabetesType: 'type1' as const,
+      perMealCarbTargetG: 45,
+      snackCarbTargetG: 15,
+      maxAddedSugarG: 20,
+    },
+    dailyCalorieTarget: 2100,
+    dailyProteinTargetG: 150,
+    dailyCarbsTargetG: 140,
+    dailyFatTargetG: 65,
+    dailyFiberTargetG: 32,
+  }
+
+  test('returns false for weigh-in updates (weightKg + recalculateTargets)', () => {
+    expect(
+      haveDietaryInputsChanged(existingAdult, {
+        weightKg: 78.5,
+        bodyFatPct: 18,
+        recalculateTargets: true,
+      }),
+    ).toBe(false)
+  })
+
+  test('returns false for profile saves sending identical birthYear, goalKind, diabetesProfileJson, and dietary arrays', () => {
+    expect(
+      haveDietaryInputsChanged(existingAdult, {
+        birthYear: 1990,
+        goalKind: 'maintain',
+        activityLevel: 'active',
+        heightCm: 180,
+        weightKg: 79,
+        allergies: ['peanuts'],
+        dislikes: ['olives'],
+        medicalNotes: ['Keep sodium under 2000mg'],
+        dietaryPreferences: ['high protein'],
+        diabetesProfileJson: {
+          diabetesType: 'type1',
+          glucoseUnit: 'mg/dL',
+          targetLowMgDl: 70,
+          targetHighMgDl: 180,
+          urgentLowMgDl: 54,
+          veryHighMgDl: 250,
+          preMealTargetHighMgDl: 130,
+          postMealTargetHighMgDl: 180,
+          perMealCarbTargetG: 45,
+          snackCarbTargetG: 15,
+          maxAddedSugarG: 20,
+          carbChoiceGrams: 15,
+          showNetCarbs: true,
+          rapidInsulinName: null,
+          basalInsulinName: null,
+          deliveryMethod: null,
+          careTeamRefNotes: null,
+          emergencyNotes: null,
+        },
+        recalculateTargets: true,
+        customTargetOverrides: null,
+      }),
+    ).toBe(false)
+
+    // Identical customTargetOverrides values also do not trigger regeneration
+    expect(
+      haveDietaryInputsChanged(existingAdult, {
+        recalculateTargets: false,
+        customTargetOverrides: {
+          dailyCalorieTarget: 2100,
+          dailyProteinTargetG: 150,
+          dailyCarbsTargetG: 140,
+          dailyFatTargetG: 70, // fat is not part of dietary instruction limits
+          dailyFiberTargetG: 32,
+        },
+      }),
+    ).toBe(false)
+
+    // Changing adult goalKind between non-child goals or adult birthYear does not trigger regeneration
+    expect(
+      haveDietaryInputsChanged(existingAdult, {
+        birthYear: 1989,
+        goalKind: 'lose_slow',
+        recalculateTargets: true,
+      }),
+    ).toBe(false)
+  })
+
+  test('returns true when allergies, medicalNotes, diabetesProfileJson.perMealCarbTargetG, customTargetOverrides.dailyCarbsTargetG, or child boundary change', () => {
+    expect(
+      haveDietaryInputsChanged(existingAdult, {
+        allergies: ['peanuts', 'shellfish'],
+      }),
+    ).toBe(true)
+
+    expect(
+      haveDietaryInputsChanged(existingAdult, {
+        medicalNotes: ['Keep sodium under 1500mg'],
+      }),
+    ).toBe(true)
+
+    expect(
+      haveDietaryInputsChanged(existingAdult, {
+        diabetesProfileJson: {
+          ...existingAdult.diabetesProfileJson,
+          perMealCarbTargetG: 60,
+        },
+      }),
+    ).toBe(true)
+
+    expect(
+      haveDietaryInputsChanged(existingAdult, {
+        recalculateTargets: false,
+        customTargetOverrides: {
+          dailyCalorieTarget: 2100,
+          dailyProteinTargetG: 150,
+          dailyCarbsTargetG: 120,
+          dailyFiberTargetG: 32,
+        },
+      }),
+    ).toBe(true)
+
+    // Crossing the <18 child boundary or child_growth triggers regeneration
+    expect(
+      haveDietaryInputsChanged(existingAdult, {
+        birthYear: new Date().getUTCFullYear() - 10,
+      }),
+    ).toBe(true)
+
+    expect(
+      haveDietaryInputsChanged(existingAdult, {
+        goalKind: 'child_growth',
+      }),
+    ).toBe(true)
   })
 })
 

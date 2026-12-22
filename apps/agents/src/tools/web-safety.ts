@@ -11,6 +11,7 @@ export const WEB_CAPABLE_TOOL_NAMES: ReadonlySet<string> = new Set([
   'import_recipe_url',
   'hunt_recipes',
   'browser_session',
+  'research_product',
 ])
 
 export const UNTRUSTED_WEB_START = '<untrusted_web_content'

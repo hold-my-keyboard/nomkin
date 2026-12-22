@@ -19,6 +19,7 @@ import {
   ScaleReferenceKindSchema,
   compileStructuredDietaryInstructions,
   estimateFoodMacros,
+  extractConditionTermsFromAllergies,
   isNaturallyZeroCalorieFood,
   mergeDietaryInstructions,
   type DiabetesProfile,
@@ -1196,8 +1197,10 @@ export function createAgentsApp(options?: CreateAgentsAppOptions) {
     const medicalNotes = (member.medicalNotes ?? [])
       .map((note) => note.trim())
       .filter((note) => note.length > 0)
+    const conditionAllergies = extractConditionTermsFromAllergies(member.allergies)
+    const freeTextInputs = [...new Set([...medicalNotes, ...conditionAllergies])]
 
-    if (medicalNotes.length === 0) {
+    if (freeTextInputs.length === 0) {
       return c.json({
         ok: true,
         dietaryInstructions: structured,
@@ -1208,6 +1211,16 @@ export function createAgentsApp(options?: CreateAgentsAppOptions) {
     const resolvedScope: SecretScope =
       scopeCheck.scope ??
       (isUuid(parsedBody.data.householdId) ? parseProviderScope(`household:${parsedBody.data.householdId}`) : 'site')
+
+    // Never send raw medicalNotes or condition terms to a site-scoped provider.
+    if (resolvedScope === 'site') {
+      return c.json({
+        ok: true,
+        dietaryInstructions: structured,
+        synthesizedWithLlm: false,
+        householdProviderUnavailable: true,
+      })
+    }
 
     const trySynthesizeNotes = async (): Promise<DietaryInstructions | null> => {
       const cfg =
@@ -1220,24 +1233,17 @@ export function createAgentsApp(options?: CreateAgentsAppOptions) {
           ? await providers.resolveChatExecution(cfg.providerId, cfg.modelId, resolvedScope)
           : { ok: false as const }
 
-      if (!exec.ok && cfg?.providerId && cfg?.modelId && resolvedScope !== 'site') {
-        exec = await providers.resolveChatExecution(cfg.providerId, cfg.modelId, 'site')
-      }
       if (!exec.ok) {
-        const scopesToCheck: SecretScope[] = resolvedScope === 'site' ? ['site'] : [resolvedScope, 'site']
-        for (const candidateScope of scopesToCheck) {
-          const records = await providers.listProviderRecords('chat', candidateScope).catch(() => [])
-          for (const rec of records) {
-            if (!rec.enabled) continue
-            const m = rec.configJson?.defaultModel || rec.configJson?.modelIds?.[0]
-            if (!m) continue
-            const probe = await providers.resolveChatExecution(rec.id, m, candidateScope)
-            if (probe.ok) {
-              exec = probe
-              break
-            }
+        const records = await providers.listProviderRecords('chat', resolvedScope).catch(() => [])
+        for (const rec of records) {
+          if (!rec.enabled) continue
+          const m = rec.configJson?.defaultModel || rec.configJson?.modelIds?.[0]
+          if (!m) continue
+          const probe = await providers.resolveChatExecution(rec.id, m, resolvedScope)
+          if (probe.ok) {
+            exec = probe
+            break
           }
-          if (exec.ok) break
         }
       }
       if (!exec.ok) return null
@@ -1245,7 +1251,7 @@ export function createAgentsApp(options?: CreateAgentsAppOptions) {
       const prompt = [
         'Translate the following free-text notes into strictly condition-free dietary instructions JSON.',
         'Free-text notes:',
-        ...medicalNotes.map((note) => `- ${note}`),
+        ...freeTextInputs.map((note) => `- ${note}`),
         '',
         'Return ONLY a compact JSON object with this exact shape:',
         '{ "exclusions": string[], "limits": [{ "nutrient": string, "direction": "max" | "min" | "target", "amount": number, "unit": "g" | "mg" | "kcal", "period": "per_meal" | "per_snack" | "per_day" }], "preferences": string[] }',
@@ -1311,6 +1317,7 @@ export function createAgentsApp(options?: CreateAgentsAppOptions) {
       ok: true,
       dietaryInstructions: structured,
       synthesizedWithLlm: false,
+      householdProviderUnavailable: true,
     })
   })
 

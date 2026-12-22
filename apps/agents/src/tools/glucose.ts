@@ -848,9 +848,10 @@ export const logGlucoseReadingTool: RegisteredTool = {
       }
     }
 
+    const webTurn = hasWebToolInTurn(ctx)
     const target = resolved.member
-    const profile = normalizeDiabetesProfile(target.diabetesProfileJson)
-    const effectiveUnit = args.unit ?? profile.glucoseUnit ?? 'mg/dL'
+    const profile = webTurn ? null : normalizeDiabetesProfile(target.diabetesProfileJson)
+    const effectiveUnit = args.unit ?? profile?.glucoseUnit ?? 'mg/dL'
     const valueMgDl = effectiveUnit === 'mmol/L' ? mmolToMgdl(args.value) : Math.round(args.value)
 
     if (valueMgDl < 20 || valueMgDl > 750) {
@@ -866,7 +867,6 @@ export const logGlucoseReadingTool: RegisteredTool = {
       timeZone: ctx.timeZone,
     })
 
-    const classification = classifyGlucoseLevel(valueMgDl, profile)
     const householdId = ctx.householdId!
 
     const saved = await ctx.dbRuntime.runSafe(
@@ -943,6 +943,28 @@ export const logGlucoseReadingTool: RegisteredTool = {
       },
     )
 
+    if (webTurn) {
+      return {
+        ok: true,
+        redactedForWebContext: true,
+        reading: {
+          id: saved.id,
+          memberId: target.id,
+          memberName: target.displayName,
+          readingDate: saved.readingDate,
+          readingTime: saved.readingTime,
+          valueMgDl: saved.valueMgDl,
+          context: saved.context,
+          source: saved.source,
+          carbsConsumedG: saved.carbsConsumedG,
+          rescueCarbsG: saved.rescueCarbsG,
+          ketonesMmol: saved.ketonesMmol,
+        },
+        clinicalSafetyNote: CLINICAL_SAFETY_NOTE,
+      }
+    }
+
+    const classification = classifyGlucoseLevel(valueMgDl, profile!)
     // Adds a ketone reminder to any reading >= 250 mg/dL that has no alert from the member's thresholds,
     // and appends DKA guidance whenever elevated blood ketones are logged.
     const glucoseAlert =
@@ -1049,13 +1071,18 @@ export const logInsulinDoseTool: RegisteredTool = {
       }
     }
 
+    const webTurn = hasWebToolInTurn(ctx)
     const target = resolved.member
-    const profile = normalizeDiabetesProfile(target.diabetesProfileJson)
-    const defaultInsulinName =
-      args.insulinName ??
-      (args.insulinKind === 'basal'
-        ? (profile.basalInsulinName ?? undefined)
-        : (profile.rapidInsulinName ?? undefined))
+    const explicitInsulinName = args.insulinName?.trim() || null
+    const defaultInsulinName = webTurn
+      ? explicitInsulinName
+      : (explicitInsulinName ??
+          (() => {
+            const profile = normalizeDiabetesProfile(target.diabetesProfileJson)
+            return args.insulinKind === 'basal'
+              ? (profile.basalInsulinName ?? null)
+              : (profile.rapidInsulinName ?? null)
+          })())
 
     const { recordedAt: administeredAt, dateIso: logDate, timeHHMM: logTime } = resolveTimestamp({
       dateStr: args.logDate,
@@ -1142,6 +1169,25 @@ export const logInsulinDoseTool: RegisteredTool = {
         return rec
       },
     )
+
+    if (webTurn) {
+      return {
+        ok: true,
+        redactedForWebContext: true,
+        insulinLog: {
+          id: saved.id,
+          memberId: target.id,
+          memberName: target.displayName,
+          logDate: saved.logDate,
+          logTime: saved.logTime,
+          insulinKind: saved.insulinKind,
+          insulinName: explicitInsulinName,
+          units: saved.units,
+          carbsCoveredG: saved.carbsCoveredG,
+        },
+        clinicalSafetyNote: CLINICAL_SAFETY_NOTE,
+      }
+    }
 
     return {
       ok: true,

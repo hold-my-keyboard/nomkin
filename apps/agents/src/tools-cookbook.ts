@@ -532,7 +532,10 @@ export function buildCookbookTools(deps: CookbookToolsDependencies = {}): Record
 
       recordAllowedUrls(
         ctx,
-        res.cards.map((card) => (card as { sourceUrl?: string | null; url?: string | null }).sourceUrl ?? card.url),
+        res.cards.flatMap((card) => {
+          const c = card as { sourceUrl?: string | null; url?: string | null; imageUrl?: string | null }
+          return [c.sourceUrl, c.url, c.imageUrl]
+        }),
       )
 
       return {

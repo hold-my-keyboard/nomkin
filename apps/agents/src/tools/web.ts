@@ -151,10 +151,20 @@ export const searchWebTool: RegisteredTool = {
       includeEnrich: args.includeEnrich,
     })
     const hits = Array.isArray(res.hits) ? res.hits : []
-    const results = Array.isArray((res as { results?: Array<{ url?: string }> }).results)
-      ? (res as { results?: Array<{ url?: string }> }).results!
+    const results = Array.isArray(
+      (res as { results?: Array<{ url?: string; imageUrl?: string; thumbnail?: string; thumbnailUrl?: string }> }).results,
+    )
+      ? (res as { results?: Array<{ url?: string; imageUrl?: string; thumbnail?: string; thumbnailUrl?: string }> }).results!
       : []
-    recordAllowedUrls(ctx, [...hits.map((h) => h?.url), ...results.map((r) => r?.url)])
+    recordAllowedUrls(ctx, [
+      ...hits.flatMap((h) => [
+        h?.url,
+        h?.thumbnailUrl,
+        (h as { imageUrl?: string; thumbnail?: string })?.imageUrl,
+        (h as { thumbnail?: string })?.thumbnail,
+      ]),
+      ...results.flatMap((r) => [r?.url, r?.imageUrl, r?.thumbnail, r?.thumbnailUrl]),
+    ])
     return res
   },
 }
@@ -223,6 +233,8 @@ export const extractPageTool: RegisteredTool = {
       const imageUrl =
         normalizeImageCandidate(product?.imageUrl, res.finalUrl) ??
         extractPageImageUrl(html, res.finalUrl)
+
+      recordAllowedUrls(ctx, [res.finalUrl, imageUrl, product?.imageUrl, recipe?.imageUrl])
 
       return {
         ok: true,

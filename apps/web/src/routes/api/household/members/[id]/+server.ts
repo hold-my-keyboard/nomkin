@@ -10,7 +10,10 @@ import { and, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireHousehold, requireHouseholdAdmin } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
-import { generateMemberDietaryInstructions } from '$lib/server/dietary-instructions'
+import {
+  generateMemberDietaryInstructions,
+  haveDietaryInputsChanged,
+} from '$lib/server/dietary-instructions'
 import { computeMemberTargets } from '$lib/server/family'
 import { ApiError, apiOk, handleApiError, isUuid, parseJsonBody } from '$lib/server/http'
 import { householdScope } from '$lib/server/providers'
@@ -219,23 +222,23 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
       updates.dailyFiberTargetG = computed.dailyFiberTargetG
     }
 
-    const dietaryInputsChanged =
-      body.allergies !== undefined ||
-      body.dislikes !== undefined ||
-      body.medicalNotes !== undefined ||
-      body.dietaryPreferences !== undefined ||
-      body.diabetesProfileJson !== undefined ||
-      body.goalKind !== undefined ||
-      body.role !== undefined ||
-      body.birthYear !== undefined ||
-      body.birthDate !== undefined ||
-      body.dailyCalorieTarget !== undefined ||
-      body.dailyProteinTargetG !== undefined ||
-      body.dailyCarbsTargetG !== undefined ||
-      body.dailyFatTargetG !== undefined ||
-      body.dailyFiberTargetG !== undefined ||
-      body.customTargetOverrides !== undefined ||
-      biometricsChanged
+    const dietaryInputsChanged = haveDietaryInputsChanged(existing, {
+      role: updates.role ?? existing.role,
+      goalKind: updates.goalKind ?? existing.goalKind,
+      birthYear: body.birthYear !== undefined ? body.birthYear : existing.birthYear,
+      birthDate: body.birthDate !== undefined ? body.birthDate : existing.birthDate,
+      allergies: body.allergies,
+      dislikes: body.dislikes,
+      medicalNotes: body.medicalNotes,
+      dietaryPreferences: body.dietaryPreferences,
+      diabetesProfileJson: body.diabetesProfileJson,
+      recalculateTargets: body.recalculateTargets,
+      customTargetOverrides: body.customTargetOverrides,
+      dailyCalorieTarget: body.dailyCalorieTarget,
+      dailyProteinTargetG: body.dailyProteinTargetG,
+      dailyCarbsTargetG: body.dailyCarbsTargetG,
+      dailyFiberTargetG: body.dailyFiberTargetG,
+    })
 
     if (body.dietaryInstructionsJson != null && !body.regenerateDietaryInstructions) {
       updates.dietaryInstructionsJson = sanitizeDietaryInstructions(body.dietaryInstructionsJson)
@@ -282,6 +285,10 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
         householdId,
         scope: householdScope(householdId),
         member: mergedMemberForDietary,
+        existingInstructions:
+          body.dietaryInstructionsJson === null
+            ? null
+            : (existing.dietaryInstructionsJson ?? null),
       })
     }
 

@@ -154,6 +154,70 @@ function isChildProfileForLimits(m: MemberProfileForDietaryInstructions): boolea
 }
 
 /**
+ * Deterministic dietary restrictions for common medical conditions entered in
+ * the allergies field (e.g. "celiac", "ibs", "crohn", "gerd", "hypertension")
+ * so condition-named entries yield actionable restrictions without leaking
+ * condition names into web-capable agents.
+ */
+const CONDITION_ALLERGY_MAPPINGS: ReadonlyArray<{
+  pattern: RegExp
+  exclusions?: readonly string[]
+  limits?: readonly DietaryLimit[]
+  preferences?: readonly string[]
+}> = [
+  {
+    pattern: /\bceliac\b/i,
+    exclusions: ['gluten', 'wheat', 'barley', 'rye'],
+    preferences: ['strict gluten-free preparation'],
+  },
+  {
+    pattern: /\bibs\b/i,
+    preferences: ['low FODMAP friendly', 'avoid high-FODMAP triggers like onion and garlic'],
+  },
+  {
+    pattern: /\b(?:crohn\w*|colitis|ibd)\b/i,
+    preferences: ['gentle low-residue whole foods', 'avoid heavy fried and very spicy foods'],
+  },
+  {
+    pattern: /\bgerd\b/i,
+    preferences: ['avoid acidic spicy and high-fat trigger foods'],
+  },
+  {
+    pattern: /\bhypertension\b/i,
+    limits: [{ nutrient: 'sodium', direction: 'max', amount: 1500, unit: 'mg', period: 'per_day' }],
+    preferences: ['low sodium'],
+  },
+  {
+    pattern: /\b(?:high\s*cholesterol|hyperlipidemia|dyslipidemia|heart\s*disease|cardiovascular|coronary)\b/i,
+    preferences: ['low saturated fat', 'high soluble fiber'],
+  },
+  {
+    pattern: /\bgout\b/i,
+    exclusions: ['organ meats'],
+    preferences: ['low purine foods', 'limit shellfish and sugary drinks'],
+  },
+  {
+    pattern: /\b(?:kidney\s*disease|renal|ckd)\b/i,
+    preferences: ['moderate sodium and potassium', 'avoid high-phosphorus additives'],
+  },
+  {
+    pattern: /\b(?:(?:pre)?diabet\w*|t1d|t2d|insulin|hypoglycemi\w*|hyperglycemi\w*)\b/i,
+    preferences: ['low added sugar', 'prefer slow-digesting high-fiber carbohydrates'],
+  },
+]
+
+/**
+ * Returns entries from an allergies list that match medical condition terms
+ * (used to prompt users toward Medical Notes and forward to Pass 1 synthesis).
+ */
+export function extractConditionTermsFromAllergies(allergies: readonly string[] | null | undefined): string[] {
+  if (!Array.isArray(allergies)) return []
+  return allergies
+    .map((item) => (typeof item === 'string' ? item.trim() : ''))
+    .filter((item) => Boolean(item) && containsMedicalConditionTerm(item))
+}
+
+/**
  * Deterministically maps structured member fields (allergies, dislikes,
  * diabetes profile limits, macro targets, and preferences) to condition-free
  * DietaryInstructions with no LLM call.
@@ -167,10 +231,19 @@ export function compileStructuredDietaryInstructions(
   const limits: DietaryLimit[] = []
   const preferences: string[] = []
 
-  // 1. Allergies -> strict exclusions
+  // 1. Allergies -> strict exclusions (and condition-to-dietary mapping when a condition is entered)
   for (const item of member.allergies ?? []) {
-    if (typeof item === 'string' && item.trim()) {
-      exclusions.push(item.trim())
+    if (typeof item !== 'string' || !item.trim()) continue
+    const trimmed = item.trim()
+    if (containsMedicalConditionTerm(trimmed)) {
+      for (const mapping of CONDITION_ALLERGY_MAPPINGS) {
+        if (!mapping.pattern.test(trimmed)) continue
+        if (mapping.exclusions) exclusions.push(...mapping.exclusions)
+        if (mapping.limits) limits.push(...mapping.limits)
+        if (mapping.preferences) preferences.push(...mapping.preferences)
+      }
+    } else {
+      exclusions.push(trimmed)
     }
   }
 

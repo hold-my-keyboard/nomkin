@@ -1,9 +1,14 @@
 import {
   compileStructuredDietaryInstructions,
+  computeAgeYearsFromBirthDate,
+  extractConditionTermsFromAllergies,
   formatDietaryInstructionsForPrompt,
   formatDietaryLimit,
   mergeDietaryInstructions,
+  normalizeDiabetesProfile,
   resolveEffectiveDietaryInstructions,
+  sanitizeDietaryInstructions,
+  type DiabetesProfile,
   type DietaryInstructions,
   type MemberProfileForDietaryInstructions,
 } from '@meal-plan/domain'
@@ -14,21 +19,182 @@ export type MemberWithMedicalNotes = MemberProfileForDietaryInstructions & {
   medicalNotes?: string[] | null
 }
 
+export interface MemberDietaryInputsSnapshot {
+  role?: string | null
+  goalKind?: string | null
+  birthYear?: number | null
+  birthDate?: string | null
+  allergies?: readonly string[] | null
+  dislikes?: readonly string[] | null
+  medicalNotes?: readonly string[] | null
+  dietaryPreferences?: readonly string[] | null
+  diabetesProfileJson?: Partial<DiabetesProfile> | null
+  dailyCalorieTarget?: number | null
+  dailyProteinTargetG?: number | null
+  dailyCarbsTargetG?: number | null
+  dailyFatTargetG?: number | null
+  dailyFiberTargetG?: number | null
+}
+
+export interface MemberDietaryTargetOverrides {
+  dailyCalorieTarget?: number | null
+  dailyProteinTargetG?: number | null
+  dailyCarbsTargetG?: number | null
+  dailyFatTargetG?: number | null
+  dailyFiberTargetG?: number | null
+}
+
+export interface MemberDietaryInputsUpdate extends MemberDietaryInputsSnapshot {
+  weightKg?: number | null
+  heightCm?: number | null
+  bodyFatPct?: number | null
+  activityLevel?: string | null
+  recalculateTargets?: boolean
+  customTargetOverrides?: MemberDietaryTargetOverrides | null
+}
+
+function normalizeStringList(items: readonly string[] | null | undefined): string[] {
+  if (!Array.isArray(items)) return []
+  return items
+    .map((item) => (typeof item === 'string' ? item.replace(/\s+/g, ' ').trim() : ''))
+    .filter((item) => item.length > 0)
+}
+
+function stringListsEqual(
+  a: readonly string[] | null | undefined,
+  b: readonly string[] | null | undefined,
+): boolean {
+  const normA = normalizeStringList(a)
+  const normB = normalizeStringList(b)
+  if (normA.length !== normB.length) return false
+  for (let i = 0; i < normA.length; i++) {
+    if (normA[i] !== normB[i]) return false
+  }
+  return true
+}
+
+function diabetesProfilesEqual(
+  a: Partial<DiabetesProfile> | null | undefined,
+  b: Partial<DiabetesProfile> | null | undefined,
+): boolean {
+  const normA = normalizeDiabetesProfile(a ?? null)
+  const normB = normalizeDiabetesProfile(b ?? null)
+  const keys = Object.keys(normA) as Array<keyof DiabetesProfile>
+  for (const key of keys) {
+    if (normA[key] !== normB[key]) return false
+  }
+  return true
+}
+
+function isChildMemberForDietary(member: {
+  role?: string | null
+  goalKind?: string | null
+  birthYear?: number | null
+  birthDate?: string | null
+}): boolean {
+  if (member.role === 'child' || member.goalKind === 'child_growth') return true
+  const birthDateAge = computeAgeYearsFromBirthDate(member.birthDate)
+  if (birthDateAge !== null) return birthDateAge < 18
+  const currentYear = new Date().getUTCFullYear()
+  if (
+    typeof member.birthYear === 'number' &&
+    member.birthYear > 1900 &&
+    member.birthYear <= currentYear
+  ) {
+    return currentYear - member.birthYear < 18
+  }
+  return false
+}
+
+/**
+ * Determines whether a member update actually changed any dietary input that
+ * requires regenerating `dietaryInstructionsJson`.
+ *
+ * Biometric-only updates (weigh-ins, height, body fat, activity level, formula
+ * target recalculations, or saving identical profile fields) return `false` so
+ * manual corrections to `dietaryInstructionsJson` are preserved without LLM calls.
+ */
+export function haveDietaryInputsChanged(
+  existing: MemberDietaryInputsSnapshot,
+  next: MemberDietaryInputsUpdate,
+): boolean {
+  if (next.allergies !== undefined && !stringListsEqual(existing.allergies, next.allergies)) {
+    return true
+  }
+  if (next.dislikes !== undefined && !stringListsEqual(existing.dislikes, next.dislikes)) {
+    return true
+  }
+  if (
+    next.medicalNotes !== undefined &&
+    !stringListsEqual(existing.medicalNotes, next.medicalNotes)
+  ) {
+    return true
+  }
+  if (
+    next.dietaryPreferences !== undefined &&
+    !stringListsEqual(existing.dietaryPreferences, next.dietaryPreferences)
+  ) {
+    return true
+  }
+  if (
+    next.diabetesProfileJson !== undefined &&
+    !diabetesProfilesEqual(existing.diabetesProfileJson, next.diabetesProfileJson)
+  ) {
+    return true
+  }
+
+  const existingIsChild = isChildMemberForDietary(existing)
+  const nextIsChild = isChildMemberForDietary({
+    role: next.role !== undefined ? next.role : existing.role,
+    goalKind: next.goalKind !== undefined ? next.goalKind : existing.goalKind,
+    birthYear: next.birthYear !== undefined ? next.birthYear : existing.birthYear,
+    birthDate: next.birthDate !== undefined ? next.birthDate : existing.birthDate,
+  })
+  if (existingIsChild !== nextIsChild) {
+    return true
+  }
+
+  const isFormulaRecalc = Boolean(next.recalculateTargets) || next.customTargetOverrides === null
+  if (!isFormulaRecalc && !nextIsChild) {
+    const overrides = next.customTargetOverrides ?? null
+    const targetFields = [
+      'dailyCalorieTarget',
+      'dailyProteinTargetG',
+      'dailyCarbsTargetG',
+      'dailyFiberTargetG',
+    ] as const
+    for (const field of targetFields) {
+      const explicitVal =
+        overrides && overrides[field] !== undefined ? overrides[field] : next[field]
+      if (explicitVal !== undefined && explicitVal !== (existing[field] ?? null)) {
+        return true
+      }
+    }
+  }
+
+  return false
+}
+
 /**
  * Pass 1 dietary instructions generator.
  *
  * Always computes deterministic condition-free instructions from structured
- * profile fields first. When free-text `medicalNotes` are present, makes a
- * best-effort call to the agents service's toolless synthesis endpoint and
- * merges + sanitizes the result via Zod and the medical-term blocklist.
- * If the agents service is offline or errors, seamlessly falls back to the
- * deterministic structured instructions so saving a member profile never fails.
+ * profile fields first. When free-text `medicalNotes` or medical condition terms
+ * in `allergies` are present, calls the agents service's toolless synthesis
+ * endpoint using ONLY household scope (never `'site'`) and merges + sanitizes
+ * the result via Zod and the medical-term blocklist.
+ *
+ * If the household provider fails or is unavailable, preserves any existing
+ * stored instructions (on member edits) instead of overwriting them with
+ * structured-only rules, or falls back to deterministic structured instructions
+ * when creating a new member with no prior instructions.
  */
 export async function generateMemberDietaryInstructions(
   params: {
     member: MemberWithMedicalNotes
     householdId?: string | null
     scope?: SecretScope
+    existingInstructions?: DietaryInstructions | null
   },
   deps?: {
     callAgents?: typeof callAgentsJson
@@ -38,38 +204,60 @@ export async function generateMemberDietaryInstructions(
   const hasMedicalNotes = (params.member.medicalNotes ?? []).some(
     (note) => typeof note === 'string' && note.trim().length > 0,
   )
+  const allergyConditionTerms = extractConditionTermsFromAllergies(params.member.allergies)
+  const hasFreeTextMedicalInputs = hasMedicalNotes || allergyConditionTerms.length > 0
 
-  if (!hasMedicalNotes) {
+  if (!hasFreeTextMedicalInputs) {
     return structured
   }
 
+  const fallbackInstructions = (): DietaryInstructions =>
+    params.existingInstructions != null
+      ? sanitizeDietaryInstructions(params.existingInstructions)
+      : structured
+
   const trimmedHouseholdId = params.householdId?.trim() || undefined
-  const resolvedScope =
-    params.scope ?? (trimmedHouseholdId ? householdScope(trimmedHouseholdId) : undefined)
+  const requestedScope = params.scope
+  const resolvedScope: SecretScope | undefined =
+    requestedScope && requestedScope !== 'site'
+      ? requestedScope
+      : !requestedScope && trimmedHouseholdId
+        ? householdScope(trimmedHouseholdId)
+        : undefined
+
+  if (!resolvedScope) {
+    return fallbackInstructions()
+  }
+
   const callAgents = deps?.callAgents ?? callAgentsJson
 
   try {
-    const res = await callAgents<{ ok?: boolean; dietaryInstructions?: DietaryInstructions }>(
-      '/api/agents/synthesize-dietary-instructions',
-      {
-        method: 'POST',
-        body: {
-          ...(trimmedHouseholdId ? { householdId: trimmedHouseholdId } : {}),
-          ...(resolvedScope ? { scope: resolvedScope } : {}),
-          member: params.member,
-        },
-        timeoutMs: 8000,
+    const res = await callAgents<{
+      ok?: boolean
+      dietaryInstructions?: DietaryInstructions
+      synthesizedWithLlm?: boolean
+      householdProviderUnavailable?: boolean
+    }>('/api/agents/synthesize-dietary-instructions', {
+      method: 'POST',
+      body: {
+        ...(trimmedHouseholdId ? { householdId: trimmedHouseholdId } : {}),
+        scope: resolvedScope,
+        member: params.member,
       },
-    )
+      timeoutMs: 8000,
+    })
 
-    if (res.ok && res.data?.ok !== false && res.data?.dietaryInstructions) {
+    const providerUnavailable =
+      res.data?.householdProviderUnavailable === true || res.data?.synthesizedWithLlm === false
+
+    if (res.ok && res.data?.ok !== false && !providerUnavailable && res.data?.dietaryInstructions) {
       return mergeDietaryInstructions(structured, res.data.dietaryInstructions)
     }
   } catch {
-    // Non-fatal: fall back seamlessly to deterministic structured instructions
+    // Non-fatal: preserve existing instructions if present, else fall back to structured rules
   }
 
-  return structured
+  return fallbackInstructions()
 }
 
 export interface MealPlanPromptMember extends MemberProfileForDietaryInstructions {

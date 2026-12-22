@@ -3,6 +3,7 @@ import {
   compileStructuredDietaryInstructions,
   containsMedicalConditionTerm,
   DietaryInstructionsSchema,
+  extractConditionTermsFromAllergies,
   formatDietaryInstructionsForPrompt,
   MealPlanMemberTweakSchema,
   mergeDietaryInstructions,
@@ -108,6 +109,22 @@ describe('Dietary Instructions (Pass 1 deterministic compilation & condition-nam
     expect(effective.limits).toHaveLength(1)
     expect(effective.limits[0]!.amount).toBe(40)
     expect(effective.preferences).toEqual(['low added sugar'])
+  })
+
+  test('maps conditions entered in allergies (e.g. celiac, ibs, hypertension) to dietary restrictions without leaking condition names', () => {
+    const condTerms = extractConditionTermsFromAllergies(['peanuts', 'celiac', 'IBS'])
+    expect(condTerms).toEqual(['celiac', 'IBS'])
+
+    const compiled = compileStructuredDietaryInstructions({
+      allergies: ['peanuts', 'celiac', 'hypertension'],
+    })
+    expect(compiled.exclusions).toEqual(expect.arrayContaining(['peanuts', 'gluten', 'wheat', 'barley', 'rye']))
+    expect(compiled.exclusions.some((e) => /celiac|hypertension/i.test(e))).toBe(false)
+    expect(compiled.limits).toEqual(
+      expect.arrayContaining([{ nutrient: 'sodium', direction: 'max', amount: 1500, unit: 'mg', period: 'per_day' }]),
+    )
+    expect(compiled.preferences).toContain('strict gluten-free preparation')
+    expect(compiled.preferences).toContain('low sodium')
   })
 
   test('sanitizeDietaryInstructions handles invalid/malformed inputs safely', () => {
