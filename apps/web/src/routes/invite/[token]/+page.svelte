@@ -235,7 +235,7 @@
             Invited as <strong class="font-semibold">{invite.email}</strong>
             {#if invite.householdName}
               to join <strong class="font-semibold">{invite.householdName}</strong>
-            {/if}. Choose a password below to finish setting up your account.
+            {/if}{#if authMode === 'register'}. Choose a password below to finish setting up your account.{:else}.{/if}
           </div>
         {/if}
 

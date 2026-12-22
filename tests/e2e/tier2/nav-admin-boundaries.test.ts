@@ -224,10 +224,8 @@ describe('Tier 2 — Area A: Three-Surface Navigation & Multi-Tenant Admin Guard
       async ({ page }) => {
         await gotoAndHydrate(page, '/invite/invalid-nonexistent-token-123')
         expect(await page.locator('aside').count()).toBe(0)
-        const acceptBtn = page.getByRole('button', { name: /Accept Family Invitation|Accept Invite/i }).first()
-        await assertVisible(acceptBtn)
-        await acceptBtn.click()
         await assertContainsText(page.locator('body'), /expired|invalid|not found|tampered|unavailable/i)
+        await assertVisible(page.getByRole('button', { name: /Go to Sign In/i }).first())
       },
     )
   })

@@ -93,8 +93,8 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
           .insert(users)
           .values({
             email: normalizedEmail,
-            // Only treat email as pre-verified for the bootstrap owner or an explicit invite-token holder
-            emailVerified: isFirstUser || Boolean(validInvite),
+            // Only treat email as pre-verified for the bootstrap owner or an email-scoped invite token
+            emailVerified: isFirstUser || Boolean(validInvite?.email),
             name: body.name,
             passwordHash,
             isAdmin: isFirstUser,
@@ -132,7 +132,7 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
             boundMember = Boolean(updated)
           }
 
-          if (!boundMember) {
+          if (!boundMember && validInvite.email) {
             const [pending] = await tx
               .select({ id: householdMembers.id })
               .from(householdMembers)
@@ -140,6 +140,8 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
                 and(
                   eq(householdMembers.householdId, validInvite.householdId),
                   isNull(householdMembers.userId),
+                  isNull(householdMembers.archivedAt),
+                  eq(householdMembers.isManagedProfile, false),
                   sql`lower(${householdMembers.pendingEmail}) = ${normalizedEmail}`,
                 ),
               )
