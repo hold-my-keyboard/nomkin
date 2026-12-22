@@ -116,9 +116,13 @@
   ]
 
   const yTicks = $derived(
-    [normProfile.targetLowMgDl, 120, normProfile.targetHighMgDl, normProfile.veryHighMgDl].filter(
-      (v) => v <= yBounds.maxY,
-    ),
+    Array.from(
+      new Set(
+        [normProfile.targetLowMgDl, 120, normProfile.targetHighMgDl, normProfile.veryHighMgDl].filter(
+          (v) => v <= yBounds.maxY,
+        ),
+      ),
+    ).sort((a, b) => a - b),
   )
 </script>
 
@@ -203,7 +207,7 @@
 
       <!-- IQR Band -->
       {#if iqrPolygon}
-        <polygon points={iqrPolygon} fill="var(--mp-primary, #3b82f6)" fill-opacity="0.16" />
+        <polygon points={iqrPolygon} fill="#3b82f6" fill-opacity="0.16" />
       {/if}
 
       <!-- Median Curve -->
@@ -211,7 +215,7 @@
         <polyline
           points={medianPolyline}
           fill="none"
-          stroke="var(--mp-primary, #3b82f6)"
+          stroke="#3b82f6"
           stroke-width="2.5"
           stroke-linejoin="round"
           stroke-linecap="round"

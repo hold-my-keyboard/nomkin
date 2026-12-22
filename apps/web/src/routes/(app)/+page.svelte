@@ -693,14 +693,18 @@
           <div class="min-w-[125px]">
             <p class="text-[10px] font-semibold uppercase tracking-wider text-muted">Latest Reading</p>
             {#if gLatest && gLatestCls}
+              {@const gDate = new Date(gLatest.recordedAt)}
+              {@const gAgeMs = Date.now() - gDate.getTime()}
+              {@const isStale = Number.isFinite(gAgeMs) && gAgeMs > 24 * 3600_000}
+              {@const gStamp = Number.isNaN(gDate.getTime()) ? '' : gDate.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}
               <div class="flex items-center gap-2 mt-0.5">
                 <span class="text-lg font-extrabold text-fg tabular-nums">
                   {formatGlucose(gLatest.valueMgDl, gUnit)}
                 </span>
                 <Badge tone={gLatestCls.tone}>{gLatestCls.label}</Badge>
               </div>
-              <p class="text-[10px] text-muted truncate">
-                {GLUCOSE_CONTEXT_LABELS[gLatest.context] ?? gLatest.context}
+              <p class={`text-[10px] truncate ${isStale ? 'text-warning font-medium' : 'text-muted'}`}>
+                {GLUCOSE_CONTEXT_LABELS[gLatest.context] ?? gLatest.context}{gStamp ? ` · ${gStamp}` : ''}{isStale ? ' · Stale (>24h)' : ''}
               </p>
             {:else}
               <p class="text-sm font-semibold text-muted mt-0.5">No readings yet</p>

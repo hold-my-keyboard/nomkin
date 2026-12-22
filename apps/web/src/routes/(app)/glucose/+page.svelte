@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     classifyGlucoseLevel,
+    classifyKetones,
     DIABETES_TYPE_LABELS,
     formatGlucose,
     formatGlucoseValue,
@@ -219,16 +220,41 @@
     unitSyncedMember = mid
   })
 
+  let dashboardRequestSeq = 0
+  let lastLoadedMemberId = $state<string | null>(null)
+
+  // Reset unsaved inputs and stale dashboard whenever switching household members
+  $effect(() => {
+    const mid = selectedMemberId
+    if (!mid || mid === lastLoadedMemberId) return
+    if (lastLoadedMemberId !== null) {
+      dashboard = null
+      readingInput = ''
+      quickInsulinUnits = ''
+      quickCarbs = ''
+      quickRescueCarbs = ''
+      quickKetones = ''
+      lastSafetyAlert = null
+    }
+    lastLoadedMemberId = mid
+  })
+
   async function loadDashboard(silent = false) {
     if (!selectedMemberId && appState.loadingSession) return
+    const targetMemberId = selectedMemberId
+    const seq = ++dashboardRequestSeq
     if (!silent) loading = true
     loadError = null
     try {
-      dashboard = await fetchGlucoseDashboard({ memberId: selectedMemberId, days })
+      const next = await fetchGlucoseDashboard({ memberId: targetMemberId, days })
+      if (seq !== dashboardRequestSeq) return
+      dashboard = next
     } catch (err) {
+      if (seq !== dashboardRequestSeq) return
+      if (!silent) dashboard = null
       loadError = err instanceof Error ? err.message : 'Unable to load blood sugar data'
     } finally {
-      if (!silent) loading = false
+      if (!silent && seq === dashboardRequestSeq) loading = false
     }
   }
 
@@ -257,6 +283,10 @@
 
   const isEnteredLow = $derived(liveMgDl !== null && liveMgDl < profile.targetLowMgDl)
   const isEnteredVeryHigh = $derived(liveMgDl !== null && liveMgDl >= profile.veryHighMgDl)
+  const liveKetoneAlert = $derived.by(() => {
+    const k = Number(quickKetones.trim())
+    return Number.isFinite(k) && k >= 0.6 ? classifyKetones(k) : null
+  })
 
   // Auto-open extra details when entering an urgent/low or >=250 reading so rescue carbs or ketones are right there
   $effect(() => {
@@ -883,8 +913,8 @@
           <div class="space-y-0.5">
             <p class="font-bold text-danger">
               {liveClassification.level === 'urgent_low'
-                ? 'Urgent Low (<54 mg/dL) — Emergency Hypoglycemia Protocol'
-                : 'Low Blood Sugar (<70 mg/dL) — ADA 15-15 Reminder'}
+                ? `Urgent Low (<${formatGlucose(profile.urgentLowMgDl, displayUnit)}) — Emergency Hypoglycemia Protocol`
+                : `Low Blood Sugar (<${formatGlucose(profile.targetLowMgDl, displayUnit)}) — ADA 15-15 Reminder`}
             </p>
             <p class="text-fg/90 leading-relaxed">
               {liveClassification.safetyAlert}
@@ -903,6 +933,21 @@
                 'Consider checking blood or urine ketones, drinking water, and following your care team’s high-glucose action plan.'}
             </p>
           </div>
+        </div>
+      {/if}
+
+      {#if liveKetoneAlert}
+        <div
+          class={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs ${
+            liveKetoneAlert.tone === 'danger'
+              ? 'border-danger/45 bg-danger/10'
+              : 'border-warning/50 bg-warning/10'
+          }`}
+        >
+          <AlertTriangle
+            class={`h-4 w-4 shrink-0 mt-0.5 ${liveKetoneAlert.tone === 'danger' ? 'text-danger' : 'text-warning'}`}
+          />
+          <p class="text-fg/90 leading-relaxed">{liveKetoneAlert.safetyAlert}</p>
         </div>
       {/if}
 
@@ -1056,7 +1101,7 @@
                   for="quick-ketones"
                   class={`block text-xs font-semibold ${isEnteredVeryHigh ? 'text-warning' : 'text-muted'}`}
                 >
-                  Blood Ketones (mmol/L) {isEnteredVeryHigh ? '· Check if ≥250' : ''}
+                  Blood Ketones (mmol/L) {isEnteredVeryHigh ? `· Check if ≥${formatGlucose(profile.veryHighMgDl, displayUnit)}` : ''}
                 </label>
                 <input
                   id="quick-ketones"

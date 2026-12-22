@@ -16,6 +16,7 @@ import {
   GLUCOSE_UNITS,
   INSULIN_KINDS,
   classifyGlucoseLevel,
+  classifyKetones,
   computeGlycemicStats,
   correlateMealsWithGlucose,
   formatGlucose,
@@ -186,21 +187,26 @@ async function listHouseholdMembers(ctx: ToolExecutionContext): Promise<Resolved
 function matchMemberByName(
   members: readonly ResolvedHouseholdMember[],
   rawName: string,
-): ResolvedHouseholdMember | undefined {
+): { member?: ResolvedHouseholdMember; ambiguous?: ResolvedHouseholdMember[] } {
   const needle = rawName.trim().toLowerCase()
-  if (!needle) return undefined
+  if (!needle) return {}
   // 1. Exact displayName match
-  const exact = members.find((m) => m.displayName.trim().toLowerCase() === needle)
-  if (exact) return exact
+  const exact = members.filter((m) => m.displayName.trim().toLowerCase() === needle)
+  if (exact.length === 1) return { member: exact[0] }
+  if (exact.length > 1) return { ambiguous: exact }
   // 2. First-token or startsWith match
-  const prefix = members.find((m) => {
+  const prefix = members.filter((m) => {
     const lower = m.displayName.trim().toLowerCase()
     const firstWord = lower.split(/\s+/)[0] ?? ''
     return firstWord === needle || lower.startsWith(needle)
   })
-  if (prefix) return prefix
+  if (prefix.length === 1) return { member: prefix[0] }
+  if (prefix.length > 1) return { ambiguous: prefix }
   // 3. Substring match
-  return members.find((m) => m.displayName.trim().toLowerCase().includes(needle))
+  const partial = members.filter((m) => m.displayName.trim().toLowerCase().includes(needle))
+  if (partial.length === 1) return { member: partial[0] }
+  if (partial.length > 1) return { ambiguous: partial }
+  return {}
 }
 
 function resolveMemberFromList(
@@ -222,8 +228,15 @@ function resolveMemberFromList(
   }
 
   if (params.memberName?.trim()) {
-    const byName = matchMemberByName(members, params.memberName)
-    if (byName) return { member: byName }
+    const match = matchMemberByName(members, params.memberName)
+    if (match.member) return { member: match.member }
+    if (match.ambiguous && match.ambiguous.length > 1) {
+      const candidates = match.ambiguous.map((m) => m.displayName).join(', ')
+      return {
+        member: null,
+        error: `Multiple family members match "${params.memberName}": ${candidates}. Please specify the exact member name.`,
+      }
+    }
     const names = members.map((m) => m.displayName).join(', ')
     return {
       member: null,
@@ -774,6 +787,15 @@ export const logGlucoseReadingTool: RegisteredTool = {
         if (!isUuid(householdId) || !isUuid(target.id)) {
           throw new Error('UUID_REQUIRED')
         }
+        let validFoodLogId: string | null = null
+        if (isUuid(args.foodLogId)) {
+          const [ownedLog] = await db
+            .select({ id: foodLogs.id })
+            .from(foodLogs)
+            .where(and(eq(foodLogs.id, args.foodLogId), eq(foodLogs.householdId, householdId)))
+            .limit(1)
+          validFoodLogId = ownedLog?.id ?? null
+        }
         const [row] = await db
           .insert(glucoseReadings)
           .values({
@@ -785,7 +807,7 @@ export const logGlucoseReadingTool: RegisteredTool = {
             valueMgDl,
             context: args.context,
             source: args.source,
-            foodLogId: isUuid(args.foodLogId) ? args.foodLogId : null,
+            foodLogId: validFoodLogId,
             carbsConsumedG: args.carbsConsumedG ?? null,
             rescueCarbsG: args.rescueCarbsG ?? null,
             ketonesMmol: args.ketonesMmol ?? null,
@@ -834,13 +856,15 @@ export const logGlucoseReadingTool: RegisteredTool = {
       },
     )
 
-    // Ensure >=250 mg/dL always carries a ketone safety reminder (classifyGlucoseLevel triggers on > veryHighMgDl,
-    // so explicitly cover exact 250 mg/dL boundary as well).
-    const safetyAlert =
+    // Adds a ketone reminder to any reading >= 250 mg/dL that has no alert from the member's thresholds,
+    // and appends DKA guidance whenever elevated blood ketones are logged.
+    const glucoseAlert =
       classification.safetyAlert ??
       (valueMgDl >= 250
-        ? 'High glucose (>=250 mg/dL). For Type 1 diabetes, check blood or urine ketones, hydrate with water, and follow your care team’s high-glucose / sick-day action plan.'
+        ? 'High glucose (≥250 mg/dL). For Type 1 diabetes, check blood or urine ketones, hydrate with water, and follow your care team’s high-glucose / sick-day action plan.'
         : null)
+    const ketoneAlert = classifyKetones(saved.ketonesMmol)?.safetyAlert ?? null
+    const safetyAlert = [glucoseAlert, ketoneAlert].filter(Boolean).join(' ') || null
 
     return {
       ok: true,
@@ -959,6 +983,24 @@ export const logInsulinDoseTool: RegisteredTool = {
         if (!isUuid(householdId) || !isUuid(target.id)) {
           throw new Error('UUID_REQUIRED')
         }
+        let validGlucoseReadingId: string | null = null
+        if (isUuid(args.glucoseReadingId)) {
+          const [ownedReading] = await db
+            .select({ id: glucoseReadings.id })
+            .from(glucoseReadings)
+            .where(and(eq(glucoseReadings.id, args.glucoseReadingId), eq(glucoseReadings.householdId, householdId)))
+            .limit(1)
+          validGlucoseReadingId = ownedReading?.id ?? null
+        }
+        let validFoodLogId: string | null = null
+        if (isUuid(args.foodLogId)) {
+          const [ownedLog] = await db
+            .select({ id: foodLogs.id })
+            .from(foodLogs)
+            .where(and(eq(foodLogs.id, args.foodLogId), eq(foodLogs.householdId, householdId)))
+            .limit(1)
+          validFoodLogId = ownedLog?.id ?? null
+        }
         const [row] = await db
           .insert(insulinLogs)
           .values({
@@ -971,8 +1013,8 @@ export const logInsulinDoseTool: RegisteredTool = {
             insulinName: defaultInsulinName ?? null,
             units: args.units,
             carbsCoveredG: args.carbsCoveredG ?? null,
-            glucoseReadingId: isUuid(args.glucoseReadingId) ? args.glucoseReadingId : null,
-            foodLogId: isUuid(args.foodLogId) ? args.foodLogId : null,
+            glucoseReadingId: validGlucoseReadingId,
+            foodLogId: validFoodLogId,
             injectionSite: args.injectionSite ?? null,
             notes: args.notes ?? null,
           })

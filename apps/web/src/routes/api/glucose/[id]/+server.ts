@@ -5,6 +5,7 @@ import {
   GLUCOSE_SOURCES,
   GLUCOSE_UNITS,
   classifyGlucoseLevel,
+  classifyKetones,
 } from '@meal-plan/domain'
 import { and, eq } from 'drizzle-orm'
 import { z } from 'zod'
@@ -106,9 +107,24 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
       )
       .limit(1)
 
+    const baseClassification = classifyGlucoseLevel(updated.valueMgDl, member?.diabetesProfileJson)
+    const ketoneAlert = classifyKetones(updated.ketonesMmol)
+    const combinedAlert = [baseClassification.safetyAlert, ketoneAlert?.safetyAlert]
+      .filter(Boolean)
+      .join(' ')
+
     return apiOk({
       reading: updated,
-      classification: classifyGlucoseLevel(updated.valueMgDl, member?.diabetesProfileJson),
+      classification: {
+        ...baseClassification,
+        tone:
+          ketoneAlert?.tone === 'danger' || baseClassification.tone === 'danger'
+            ? ('danger' as const)
+            : ketoneAlert?.tone === 'warning' || baseClassification.tone === 'warning'
+              ? ('warning' as const)
+              : ('success' as const),
+        safetyAlert: combinedAlert || null,
+      },
     })
   } catch (err) {
     return handleApiError(err, 'PATCH /api/glucose/[id]')

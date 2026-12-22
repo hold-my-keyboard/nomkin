@@ -426,7 +426,7 @@
         <polyline
           points={seg}
           fill="none"
-          stroke="var(--mp-primary, #3b82f6)"
+          stroke="#3b82f6"
           stroke-width="2.25"
           stroke-linejoin="round"
           stroke-linecap="round"

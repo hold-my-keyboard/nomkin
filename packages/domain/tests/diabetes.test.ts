@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import {
   assessMealGlycemicImpact,
   classifyGlucoseLevel,
+  classifyKetones,
   computeCarbChoices,
   computeGlycemicStats,
   computeNetCarbsG,
@@ -45,6 +46,9 @@ describe('Type 1 Diabetes domain math & clinical analytics', () => {
   test('detects diabetes management from either structured profile or medical notes', () => {
     expect(hasDiabetesManagement({ diabetesProfileJson: { ...DEFAULT_DIABETES_PROFILE, diabetesType: 'type1' } })).toBe(true)
     expect(hasDiabetesManagement({ diabetesProfileJson: null, medicalNotes: ['Type 1 insulin dependent'] })).toBe(true)
+    expect(hasDiabetesManagement({ diabetesProfileJson: null, medicalNotes: ['Type 1 diabetes'] })).toBe(true)
+    expect(hasDiabetesManagement({ diabetesProfileJson: null, medicalNotes: ['diabetic'] })).toBe(true)
+    expect(hasDiabetesManagement({ diabetesProfileJson: null, medicalNotes: ['prediabetes'] })).toBe(true)
     expect(hasDiabetesManagement({ diabetesProfileJson: null, medicalNotes: ['low sodium'] })).toBe(false)
   })
 
@@ -73,6 +77,23 @@ describe('Type 1 Diabetes domain math & clinical analytics', () => {
     expect(veryHigh.level).toBe('very_high')
     expect(veryHigh.tone).toBe('danger')
     expect(veryHigh.safetyAlert).toContain('ketones')
+
+    const exactVeryHigh = classifyGlucoseLevel(250)
+    expect(exactVeryHigh.level).toBe('very_high')
+    expect(exactVeryHigh.safetyAlert).toContain('250 mg/dL')
+
+    const mmolLow = classifyGlucoseLevel(75, { glucoseUnit: 'mmol/L', targetLowMgDl: 80 })
+    expect(mmolLow.level).toBe('low')
+    expect(mmolLow.safetyAlert).toContain('4.4 mmol/L')
+  })
+
+  test('classifies blood ketones thresholds for DKA safety alerts', () => {
+    expect(classifyKetones(null)).toBeNull()
+    expect(classifyKetones(0.3)).toBeNull()
+    expect(classifyKetones(0.8)?.level).toBe('trace_moderate')
+    expect(classifyKetones(1.8)?.level).toBe('high')
+    expect(classifyKetones(3.2)?.level).toBe('urgent')
+    expect(classifyKetones(3.2)?.safetyAlert).toContain('DKA')
   })
 
   test('computes net carbs, 15g carb choices, and glycemic meal impact with fat+protein delay warning', () => {

@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     classifyGlucoseLevel,
+    classifyKetones,
     formatGlucose,
     formatGlucoseValue,
     GLUCOSE_CONTEXT_LABELS,
@@ -148,16 +149,40 @@
     unitSyncedMember = mid
   })
 
+  let dashboardRequestSeq = 0
+  let lastLoadedMemberId = $state<string | null>(null)
+
+  $effect(() => {
+    const mid = selectedMemberId
+    if (!mid || mid === lastLoadedMemberId) return
+    if (lastLoadedMemberId !== null) {
+      dashboard = null
+      readingInput = ''
+      insulinUnits = ''
+      carbsConsumed = ''
+      rescueCarbs = ''
+      ketones = ''
+      lastSafetyAlert = null
+    }
+    lastLoadedMemberId = mid
+  })
+
   async function loadDashboard(silent = false) {
     if (!selectedMemberId) return
+    const targetMemberId = selectedMemberId
+    const seq = ++dashboardRequestSeq
     if (!silent) loading = true
     loadError = null
     try {
-      dashboard = await fetchGlucoseDashboard({ memberId: selectedMemberId, days })
+      const next = await fetchGlucoseDashboard({ memberId: targetMemberId, days })
+      if (seq !== dashboardRequestSeq) return
+      dashboard = next
     } catch (err) {
+      if (seq !== dashboardRequestSeq) return
+      if (!silent) dashboard = null
       loadError = err instanceof Error ? err.message : 'Unable to load blood sugar data'
     } finally {
-      if (!silent) loading = false
+      if (!silent && seq === dashboardRequestSeq) loading = false
     }
   }
 
@@ -182,6 +207,10 @@
   const liveCls = $derived(liveMgDl !== null ? classifyGlucoseLevel(liveMgDl, profile) : null)
   const isEnteredLow = $derived(liveMgDl !== null && liveMgDl < profile.targetLowMgDl)
   const isEnteredVeryHigh = $derived(liveMgDl !== null && liveMgDl >= profile.veryHighMgDl)
+  const liveKetoneAlert = $derived.by(() => {
+    const k = Number(ketones.trim())
+    return Number.isFinite(k) && k >= 0.6 ? classifyKetones(k) : null
+  })
 
   $effect(() => {
     if (isEnteredLow || isEnteredVeryHigh) {
@@ -627,6 +656,21 @@
           </div>
         {/if}
       </div>
+
+      {#if liveKetoneAlert}
+        <div
+          class={`flex items-start gap-2 rounded-xl border px-3 py-2 text-[11px] ${
+            liveKetoneAlert.tone === 'danger'
+              ? 'border-danger/45 bg-danger/10 text-fg'
+              : 'border-warning/50 bg-warning/10 text-fg'
+          }`}
+        >
+          <AlertTriangle
+            class={`h-4 w-4 shrink-0 mt-0.5 ${liveKetoneAlert.tone === 'danger' ? 'text-danger' : 'text-warning'}`}
+          />
+          <span>{liveKetoneAlert.safetyAlert}</span>
+        </div>
+      {/if}
 
       <Button
         type="submit"
