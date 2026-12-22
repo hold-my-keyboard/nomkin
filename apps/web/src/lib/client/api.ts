@@ -1068,7 +1068,13 @@ export const api = {
     })
   },
 
-  register(body: { email: string; password: string; name: string; householdName?: string }) {
+  register(body: {
+    email: string
+    password: string
+    name: string
+    householdName?: string
+    inviteToken?: string
+  }) {
     return request<{ ok: boolean; user?: AuthUser; error?: string }>('/api/auth/register', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -1140,6 +1146,23 @@ export const api = {
       '/api/household/invites',
       { method: 'POST', body: JSON.stringify(body) },
     )
+  },
+
+  getInvite(token: string) {
+    return request<{
+      ok: boolean
+      invite?: {
+        id: string
+        householdId: string
+        householdName: string
+        email: string | null
+        memberDisplayName: string | null
+        expiresAt: string
+        expired: boolean
+        accepted: boolean
+      }
+      error?: string
+    }>(`/api/invites/${encodeURIComponent(token)}`)
   },
 
   acceptInvite(token: string) {
