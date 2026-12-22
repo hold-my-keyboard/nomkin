@@ -1071,23 +1071,31 @@ describe('Medical Data Defenses 2, 3, 4 & Two-Pass Dietary Instructions', () => 
     await app.close()
   })
 
-  test('Finding #5022621941: log_insulin_dose and log_glucose_reading redact diabetes-profile-derived fields in web-tool turns while preserving them in non-web turns', async () => {
+  test('Findings #5022621941, #5023477114 & #5023477125: log_insulin_dose and log_glucose_reading use profile defaults when saving and preserve clinical safety alerts while redacting profile-derived values from web-turn results', async () => {
     const app = makeTestApp()
     seedSensitiveHousehold(app)
 
-    // Configure Bill's profile with mmol/L unit to verify log_glucose_reading doesn't leak unit conversion in web turns either
+    // Configure Bill's profile with mmol/L unit and custom thresholds to verify:
+    // 1. Omitted unit in log_glucose_reading still converts via profile.glucoseUnit (22 -> 396 mg/dL, NOT 22 mg/dL)
+    // 2. Safety alerts still fire for critical lows, highs >= 250, and ketones in web turns without leaking profile thresholds or diagnosis
+    // 3. Omitted insulinName in log_insulin_dose still stores Humalog/Lantus in the log while omitting it from the web-turn result
     const mem = getAppWideMemoryStore(app.dbRuntime.memory)
     const bill = mem.householdMembers.get(BILL_ID)!
     bill.diabetesProfileJson = {
       ...bill.diabetesProfileJson!,
       glucoseUnit: 'mmol/L',
+      targetLowMgDl: 75,
+      targetHighMgDl: 175,
+      urgentLowMgDl: 56,
+      veryHighMgDl: 245,
     }
 
-    // 1. Web-tool turn: NO rapidInsulinName/basalInsulinName fallback, NO classification, NO safetyAlert, NO "Type 1 diabetes"
+    // 1. Web-tool turn: profile insulin name IS saved to the log, but NOT returned to the model
     const webCtx = makeCtx(app, {
       memberId: BILL_ID,
       enabledToolNames: new Set(['search_web', 'log_insulin_dose', 'log_glucose_reading']),
     })
+    const gStore = getGlucoseMemoryStore(app.dbRuntime.memory)
 
     const webBolus = await dispatchTool(
       'log_insulin_dose',
@@ -1098,12 +1106,14 @@ describe('Medical Data Defenses 2, 3, 4 & Two-Pass Dietary Instructions', () => 
     const webBolusRaw = webBolus.raw as {
       ok: boolean
       redactedForWebContext: boolean
-      insulinLog: { insulinName: string | null; units: number; insulinKind: string; memberName: string }
+      insulinLog: { id: string; insulinName: string | null; units: number; insulinKind: string; memberName: string }
     }
     expect(webBolusRaw.redactedForWebContext).toBe(true)
     expect(webBolusRaw.insulinLog.insulinName).toBeNull()
     expect(JSON.stringify(webBolusRaw)).not.toContain('Humalog')
     expect(JSON.stringify(webBolusRaw)).not.toContain('Lantus')
+    const storedBolus = gStore.insulinLogs.find((r) => r.id === webBolusRaw.insulinLog.id)
+    expect(storedBolus?.insulinName).toBe('Humalog')
 
     const webBasal = await dispatchTool(
       'log_insulin_dose',
@@ -1113,39 +1123,96 @@ describe('Medical Data Defenses 2, 3, 4 & Two-Pass Dietary Instructions', () => 
     expect(webBasal.ok).toBe(true)
     const webBasalRaw = webBasal.raw as {
       redactedForWebContext: boolean
-      insulinLog: { insulinName: string | null }
+      insulinLog: { id: string; insulinName: string | null }
     }
     expect(webBasalRaw.redactedForWebContext).toBe(true)
     expect(webBasalRaw.insulinLog.insulinName).toBeNull()
     expect(JSON.stringify(webBasalRaw)).not.toContain('Lantus')
+    const storedBasal = gStore.insulinLogs.find((r) => r.id === webBasalRaw.insulinLog.id)
+    expect(storedBasal?.insulinName).toBe('Lantus')
 
-    // Verify stored memory record also did not pull profile fallback
-    const gStore = getGlucoseMemoryStore(app.dbRuntime.memory)
-    const latestStoredInsulin = gStore.insulinLogs[gStore.insulinLogs.length - 1]
-    expect(latestStoredInsulin?.insulinName).toBeNull()
-
-    // High glucose reading (>=250) in web turn: NO classification, NO safetyAlert, NO "Type 1 diabetes", NO profile mmol/L unit
-    const webHighGluc = await dispatchTool(
-      'log_glucose_reading',
-      { memberName: 'Bill', value: 280, context: 'post_meal_2h' },
+    // Explicit insulinName passed by user is both saved and echoed back
+    const webExplicitInsulin = await dispatchTool(
+      'log_insulin_dose',
+      { memberName: 'Bill', units: 3, insulinKind: 'bolus', insulinName: 'NovoLog' },
       webCtx,
     )
-    expect(webHighGluc.ok).toBe(true)
-    const webHighRaw = webHighGluc.raw as Record<string, unknown> & {
-      redactedForWebContext: boolean
-      reading: { valueMgDl: number; memberName: string }
-    }
-    expect(webHighRaw.redactedForWebContext).toBe(true)
-    expect(webHighRaw.reading.valueMgDl).toBe(280)
-    expect('classification' in webHighRaw).toBe(false)
-    expect('safetyAlert' in webHighRaw).toBe(false)
-    expect('valueDisplay' in (webHighRaw.reading as Record<string, unknown>)).toBe(false)
-    expect(JSON.stringify(webHighRaw).toLowerCase()).not.toContain('type 1')
-    expect(JSON.stringify(webHighRaw).toLowerCase()).not.toContain('diabetes')
-    expect(JSON.stringify(webHighRaw).toLowerCase()).not.toContain('check blood or urine ketones')
-    expect(JSON.stringify(webHighRaw).toLowerCase()).not.toContain('sick-day')
+    expect(webExplicitInsulin.ok).toBe(true)
+    expect((webExplicitInsulin.raw as { insulinLog: { insulinName: string | null } }).insulinLog.insulinName).toBe(
+      'NovoLog',
+    )
 
-    // 2. Non-web turn: STILL returns profile insulinName fallback, classification, and safetyAlert
+    // High glucose logged without explicit unit for a mmol/L member ("log 22"):
+    // MUST convert 22 mmol/L -> 396 mg/dL (NOT 22 mg/dL!) and emit a safety alert without leaking profile values
+    const webMmolHigh = await dispatchTool(
+      'log_glucose_reading',
+      { memberName: 'Bill', value: 22, context: 'post_meal_2h' },
+      webCtx,
+    )
+    expect(webMmolHigh.ok).toBe(true)
+    const webMmolRaw = webMmolHigh.raw as Record<string, unknown> & {
+      redactedForWebContext: boolean
+      reading: { id: string; valueMgDl: number; memberName: string }
+      safetyAlert: string | null
+    }
+    expect(webMmolRaw.redactedForWebContext).toBe(true)
+    expect(webMmolRaw.reading.valueMgDl).toBe(396)
+    const storedMmolReading = gStore.readings.find((r) => r.id === webMmolRaw.reading.id)
+    expect(storedMmolReading?.valueMgDl).toBe(396)
+    expect('classification' in webMmolRaw).toBe(false)
+    expect('valueDisplay' in (webMmolRaw.reading as Record<string, unknown>)).toBe(false)
+    expect('unit' in (webMmolRaw.reading as Record<string, unknown>)).toBe(false)
+    expect(webMmolRaw.safetyAlert).toBeTruthy()
+    expect(webMmolRaw.safetyAlert!.toLowerCase()).toContain('ketones')
+    expect(JSON.stringify(webMmolRaw).toLowerCase()).not.toContain('type 1')
+    expect(JSON.stringify(webMmolRaw).toLowerCase()).not.toContain('diabetes')
+    expect(JSON.stringify(webMmolRaw)).not.toContain('245')
+    expect(JSON.stringify(webMmolRaw)).not.toContain('175')
+    expect(JSON.stringify(webMmolRaw)).not.toContain('75')
+
+    // Urgent low reading (45 mg/dL) in web turn MUST emit urgent low safety alert without leaking custom thresholds
+    const webUrgentLow = await dispatchTool(
+      'log_glucose_reading',
+      { memberName: 'Bill', value: 45, unit: 'mg/dL', context: 'hypo_check' },
+      webCtx,
+    )
+    expect(webUrgentLow.ok).toBe(true)
+    const webUrgentLowRaw = webUrgentLow.raw as {
+      redactedForWebContext: boolean
+      reading: { valueMgDl: number }
+      safetyAlert: string | null
+    }
+    expect(webUrgentLowRaw.reading.valueMgDl).toBe(45)
+    expect(webUrgentLowRaw.safetyAlert).toBeTruthy()
+    expect(webUrgentLowRaw.safetyAlert!.toLowerCase()).toContain('urgent low')
+    expect(JSON.stringify(webUrgentLowRaw)).not.toContain('56')
+    expect(JSON.stringify(webUrgentLowRaw).toLowerCase()).not.toContain('diabetes')
+
+    // Urgent ketones (3.0 mmol/L) in web turn MUST emit urgent ketone / DKA alert without leaking diagnosis
+    const webUrgentKetones = await dispatchTool(
+      'log_glucose_reading',
+      { memberName: 'Bill', value: 210, unit: 'mg/dL', context: 'other', ketonesMmol: 3.0 },
+      webCtx,
+    )
+    expect(webUrgentKetones.ok).toBe(true)
+    const webKetonesRaw = webUrgentKetones.raw as {
+      safetyAlert: string | null
+    }
+    expect(webKetonesRaw.safetyAlert).toBeTruthy()
+    expect(webKetonesRaw.safetyAlert!.toLowerCase()).toContain('dka')
+    expect(webKetonesRaw.safetyAlert!.toLowerCase()).toContain('3.0')
+    expect(JSON.stringify(webKetonesRaw).toLowerCase()).not.toContain('diabetes')
+
+    // In-range reading with no ketones in web turn produces safetyAlert: null
+    const webNormal = await dispatchTool(
+      'log_glucose_reading',
+      { memberName: 'Bill', value: 115, unit: 'mg/dL', context: 'fasting' },
+      webCtx,
+    )
+    expect(webNormal.ok).toBe(true)
+    expect((webNormal.raw as { safetyAlert: string | null }).safetyAlert).toBeNull()
+
+    // 2. Non-web turn: STILL returns profile insulinName fallback, classification, valueDisplay, and safetyAlert
     const nonWebCtx = makeCtx(app, {
       memberId: BILL_ID,
       enabledToolNames: new Set(['log_insulin_dose', 'log_glucose_reading']),

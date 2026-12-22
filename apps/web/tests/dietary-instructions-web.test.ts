@@ -8,6 +8,7 @@ import {
   buildMealPlanGenerationPrompt,
   generateMemberDietaryInstructions,
   haveDietaryInputsChanged,
+  syncDailyTargetLimitsInDietaryInstructions,
 } from '../src/lib/server/dietary-instructions'
 
 describe('Pass 1 generateMemberDietaryInstructions (apps/web)', () => {
@@ -460,6 +461,215 @@ describe('haveDietaryInputsChanged (apps/web)', () => {
         goalKind: 'child_growth',
       }),
     ).toBe(true)
+  })
+})
+
+describe('syncDailyTargetLimitsInDietaryInstructions (apps/web)', () => {
+  test('updates only the four daily target limits after a weigh-in while preserving exclusions, preferences, and custom limits', () => {
+    const stored: DietaryInstructions = {
+      exclusions: ['peanuts', 'grapefruit'],
+      limits: [
+        {
+          nutrient: 'carbohydrates',
+          direction: 'max',
+          amount: 45,
+          unit: 'g',
+          period: 'per_meal',
+        },
+        {
+          nutrient: 'carbohydrates',
+          direction: 'max',
+          amount: 15,
+          unit: 'g',
+          period: 'per_snack',
+        },
+        {
+          nutrient: 'added_sugar',
+          direction: 'max',
+          amount: 20,
+          unit: 'g',
+          period: 'per_day',
+        },
+        {
+          nutrient: 'sodium',
+          direction: 'max',
+          amount: 1800,
+          unit: 'mg',
+          period: 'per_day',
+        },
+        {
+          nutrient: 'calories',
+          direction: 'target',
+          amount: 2100,
+          unit: 'kcal',
+          period: 'per_day',
+        },
+        {
+          nutrient: 'protein',
+          direction: 'target',
+          amount: 150,
+          unit: 'g',
+          period: 'per_day',
+        },
+        {
+          nutrient: 'carbohydrates',
+          direction: 'max',
+          amount: 140,
+          unit: 'g',
+          period: 'per_day',
+        },
+        {
+          nutrient: 'fiber',
+          direction: 'min',
+          amount: 32,
+          unit: 'g',
+          period: 'per_day',
+        },
+      ],
+      preferences: ['manual clinician note: keep dinner light', 'Mediterranean herbs'],
+    }
+
+    const memberAfterWeighIn = {
+      role: 'adult',
+      goalKind: 'lose_slow',
+      dailyCalorieTarget: 1920,
+      dailyProteinTargetG: 142,
+      dailyCarbsTargetG: 128,
+      dailyFiberTargetG: 29,
+      diabetesProfileJson: {
+        diabetesType: 'type1' as const,
+        perMealCarbTargetG: 45,
+        snackCarbTargetG: 15,
+        maxAddedSugarG: 20,
+      },
+    }
+
+    const synced = syncDailyTargetLimitsInDietaryInstructions(stored, memberAfterWeighIn)
+
+    // Manual exclusions & preferences stay completely intact
+    expect(synced.exclusions).toEqual(['peanuts', 'grapefruit'])
+    expect(synced.preferences).toEqual([
+      'manual clinician note: keep dinner light',
+      'Mediterranean herbs',
+    ])
+
+    // Per-meal/per-snack/added_sugar/sodium limits stay completely intact
+    expect(synced.limits).toContainEqual({
+      nutrient: 'carbohydrates',
+      direction: 'max',
+      amount: 45,
+      unit: 'g',
+      period: 'per_meal',
+    })
+    expect(synced.limits).toContainEqual({
+      nutrient: 'carbohydrates',
+      direction: 'max',
+      amount: 15,
+      unit: 'g',
+      period: 'per_snack',
+    })
+    expect(synced.limits).toContainEqual({
+      nutrient: 'added_sugar',
+      direction: 'max',
+      amount: 20,
+      unit: 'g',
+      period: 'per_day',
+    })
+    expect(synced.limits).toContainEqual({
+      nutrient: 'sodium',
+      direction: 'max',
+      amount: 1800,
+      unit: 'mg',
+      period: 'per_day',
+    })
+
+    // Daily macro targets are updated to the new post-weigh-in values (old values gone)
+    expect(synced.limits).toContainEqual({
+      nutrient: 'calories',
+      direction: 'target',
+      amount: 1920,
+      unit: 'kcal',
+      period: 'per_day',
+    })
+    expect(synced.limits).toContainEqual({
+      nutrient: 'protein',
+      direction: 'target',
+      amount: 142,
+      unit: 'g',
+      period: 'per_day',
+    })
+    expect(synced.limits).toContainEqual({
+      nutrient: 'carbohydrates',
+      direction: 'max',
+      amount: 128,
+      unit: 'g',
+      period: 'per_day',
+    })
+    expect(synced.limits).toContainEqual({
+      nutrient: 'fiber',
+      direction: 'min',
+      amount: 29,
+      unit: 'g',
+      period: 'per_day',
+    })
+    expect(synced.limits.some((l) => l.nutrient === 'calories' && l.amount === 2100)).toBe(false)
+    expect(synced.limits.some((l) => l.nutrient === 'protein' && l.amount === 150)).toBe(false)
+    expect(
+      synced.limits.some(
+        (l) => l.nutrient === 'carbohydrates' && l.period === 'per_day' && l.amount === 140,
+      ),
+    ).toBe(false)
+    expect(synced.limits.some((l) => l.nutrient === 'fiber' && l.amount === 32)).toBe(false)
+
+    // Meal-plan prompt now has consistent targets between targets= and dietaryInstructions=
+    const prompt = buildMealPlanGenerationPrompt({
+      days: 7,
+      weekStart: '2026-12-28',
+      members: [
+        {
+          id: 'member-bill',
+          displayName: 'Bill',
+          ...memberAfterWeighIn,
+          dietaryInstructionsJson: synced,
+        },
+      ],
+      cookbook: [],
+      deals: [],
+      seasonalProduce: ['broccoli'],
+    })
+    expect(prompt).toContain('targets=1920 kcal / 142g P / 128g C / 29g fiber')
+    expect(prompt).toContain('target 1920 kcal calories per day')
+    expect(prompt).toContain('at most 128 g carbohydrates per day')
+    expect(prompt).toContain('at most 1800 mg sodium per day')
+    expect(prompt).not.toContain('2100 kcal')
+    expect(prompt).not.toContain('140 g carbohydrates per day')
+  })
+
+  test('never keeps daily calorie-deficit limits on child profiles', () => {
+    const synced = syncDailyTargetLimitsInDietaryInstructions(
+      {
+        exclusions: ['tree nuts'],
+        limits: [
+          { nutrient: 'calories', direction: 'target', amount: 1500, unit: 'kcal', period: 'per_day' },
+          { nutrient: 'sodium', direction: 'max', amount: 1500, unit: 'mg', period: 'per_day' },
+        ],
+        preferences: ['kid friendly'],
+      },
+      {
+        role: 'child',
+        goalKind: 'child_growth',
+        dailyCalorieTarget: 1600,
+        dailyProteinTargetG: 45,
+        dailyCarbsTargetG: 190,
+        dailyFiberTargetG: 22,
+      },
+    )
+
+    expect(synced.exclusions).toEqual(['tree nuts'])
+    expect(synced.preferences).toEqual(['kid friendly'])
+    expect(synced.limits).toEqual([
+      { nutrient: 'sodium', direction: 'max', amount: 1500, unit: 'mg', period: 'per_day' },
+    ])
   })
 })
 

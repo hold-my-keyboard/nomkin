@@ -10,6 +10,7 @@ import {
   sanitizeDietaryInstructions,
   type DiabetesProfile,
   type DietaryInstructions,
+  type DietaryLimit,
   type MemberProfileForDietaryInstructions,
 } from '@meal-plan/domain'
 import { callAgentsJson } from './agents-proxy'
@@ -173,6 +174,42 @@ export function haveDietaryInputsChanged(
   }
 
   return false
+}
+
+const DAILY_TARGET_LIMIT_KEYS = new Set([
+  'calories|kcal|per_day',
+  'protein|g|per_day',
+  'carbohydrates|g|per_day',
+  'fiber|g|per_day',
+])
+
+function isDailyTargetLimit(limit: DietaryLimit): boolean {
+  const key = `${limit.nutrient.toLowerCase().trim()}|${limit.unit.toLowerCase().trim()}|${limit.period}`
+  return DAILY_TARGET_LIMIT_KEYS.has(key)
+}
+
+/**
+ * Synchronizes only the four daily macro target limits (`calories`, `protein`,
+ * `carbohydrates`, `fiber` `per_day`) inside stored `DietaryInstructions` after
+ * a formula target recalculation (such as a weigh-in), while preserving all
+ * exclusions, preferences, and non-daily-target limits (per-meal/per-snack carb
+ * caps, added sugar, sodium, etc.) with zero LLM calls.
+ */
+export function syncDailyTargetLimitsInDietaryInstructions(
+  stored: DietaryInstructions,
+  member: MemberProfileForDietaryInstructions,
+): DietaryInstructions {
+  const sanitizedStored = sanitizeDietaryInstructions(stored)
+  const freshDailyLimits = compileStructuredDietaryInstructions(member).limits.filter(
+    isDailyTargetLimit,
+  )
+  const preservedLimits = sanitizedStored.limits.filter((limit) => !isDailyTargetLimit(limit))
+
+  return sanitizeDietaryInstructions({
+    exclusions: sanitizedStored.exclusions,
+    limits: [...preservedLimits, ...freshDailyLimits],
+    preferences: sanitizedStored.preferences,
+  })
 }
 
 /**
