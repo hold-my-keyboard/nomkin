@@ -278,7 +278,11 @@
       }
     }
 
-    if (!hasAutoCentered && ((boundaryMode === 'polygon' && polygon.length >= 3) || Boolean(home))) {
+    if (
+      !hasAutoCentered &&
+      drawTool !== 'polygon' &&
+      ((boundaryMode === 'polygon' && polygon.length >= 3) || Boolean(home))
+    ) {
       if (fitActiveZone(false)) {
         hasAutoCentered = true
       }
@@ -598,7 +602,7 @@
 
   <!-- Fit Zone + Map / Satellite Toggle -->
   <div class="absolute top-3 right-3 z-[450] flex items-center gap-1.5">
-    {#if home || polygon.length >= 3}
+    {#if (boundaryMode === 'polygon' && polygon.length >= 3) || Boolean(home)}
       <button
         type="button"
         onclick={() => fitActiveZone(true)}
