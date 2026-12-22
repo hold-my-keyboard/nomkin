@@ -64,6 +64,7 @@ describe('Type 1 Diabetes API auth guards, RAG knowledge base, and agent roster'
     const mealPlanner = AGENT_ROSTER.find((a) => a.id === 'meal-planner')
     expect(mealPlanner?.defaultTools).toContain('get_diabetes_profile')
     expect(mealPlanner?.defaultTools).toContain('get_glucose_summary')
+    expect(mealPlanner?.defaultTools).not.toContain('import_recipe_url')
 
     const fitnessCoach = AGENT_ROSTER.find((a) => a.id === 'fitness-coach')
     expect(fitnessCoach?.defaultTools).toContain('get_diabetes_profile')

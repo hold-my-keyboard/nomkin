@@ -487,27 +487,43 @@ describe('Type 1 Diabetes Tools, Mixed-Household Context & Differentiated Meal P
     expect(billOv!.diabetesProfileJson?.diabetesType).toBe('type1')
     expect(billOv!.diabetesProfileJson?.perMealCarbTargetG).toBe(45)
 
-    // When Mom is active, template values STILL include Mom's carbs target AND Bill's T1D profile, allergies & medical notes
-    const tplMom = await app.runner.buildHouseholdTemplateValues({
+    // When Mom is active on meal-planner, template values include Mom's carbs target AND Bill's T1D profile, allergies & medical notes
+    const tplPlannerMom = await app.runner.buildHouseholdTemplateValues({
       householdId: HH_ID,
       memberId: MOM_ID,
       userId: MOM_USER_ID,
       timeZone: 'America/New_York',
+      agentId: 'meal-planner',
     })
-    expect(String(tplMom.dietaryContext)).toContain('190g carbs')
-    expect(String(tplMom.dietaryContext)).toContain('Household medical/dietary needs:')
-    expect(String(tplMom.dietaryContext)).toContain('Bill')
-    expect(String(tplMom.dietaryContext)).toContain('Diabetes: Type 1')
-    expect(String(tplMom.dietaryContext)).toContain('per-meal carbs <=45g')
-    expect(String(tplMom.dietaryContext)).toContain('tree nuts')
-    expect(String(tplMom.familyMembers)).toContain('Bill')
-    expect(String(tplMom.familyMembers)).toContain('Diabetes: Type 1')
+    expect(String(tplPlannerMom.dietaryContext)).toContain('190g carbs')
+    expect(String(tplPlannerMom.dietaryContext)).toContain('Household medical/dietary needs:')
+    expect(String(tplPlannerMom.dietaryContext)).toContain('Bill')
+    expect(String(tplPlannerMom.dietaryContext)).toContain('Diabetes: Type 1')
+    expect(String(tplPlannerMom.dietaryContext)).toContain('per-meal carbs <=45g')
+    expect(String(tplPlannerMom.dietaryContext)).toContain('tree nuts')
+    expect(String(tplPlannerMom.familyMembers)).toContain('Bill')
+    expect(String(tplPlannerMom.familyMembers)).toContain('Diabetes: Type 1')
+
+    // Web-enabled / non-meal-planner profiles (e.g. kitchen-chat) receive ONLY the active member's data, never other members' medical details
+    const tplChatMom = await app.runner.buildHouseholdTemplateValues({
+      householdId: HH_ID,
+      memberId: MOM_ID,
+      userId: MOM_USER_ID,
+      timeZone: 'America/New_York',
+      agentId: 'kitchen-chat',
+    })
+    expect(String(tplChatMom.dietaryContext)).toContain('190g carbs')
+    expect(String(tplChatMom.dietaryContext)).not.toContain('Household medical/dietary needs:')
+    expect(String(tplChatMom.dietaryContext)).not.toContain('Diabetes: Type 1')
+    expect(String(tplChatMom.dietaryContext)).not.toContain('tree nuts')
+    expect(String(tplChatMom.familyMembers)).toBe('Mom (owner), Bill (adult)')
 
     // When Bill is active, his own dietaryContext includes his carbs target AND diabetes summary
     const tplBill = await app.runner.buildHouseholdTemplateValues({
       householdId: HH_ID,
       memberId: BILL_ID,
       timeZone: 'America/New_York',
+      agentId: 'kitchen-chat',
     })
     expect(String(tplBill.dietaryContext)).toContain('150g carbs')
     expect(String(tplBill.dietaryContext)).toContain('Diabetes: Type 1 (target 70-180 mg/dL, per-meal carbs <=45g, snack carbs <=15g, added sugar <=25g)')

@@ -718,7 +718,7 @@
         />
       </label>
       <label class="space-y-1">
-        <span class="text-muted">Weekly Grocery Budget</span>
+        <span class="text-muted">Weekly Grocery Budget (USD)</span>
         <input
           type="number"
           bind:value={hhBudgetDollars}

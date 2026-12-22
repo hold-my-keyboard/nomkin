@@ -109,7 +109,7 @@
     return hasDiabetesManagement(member as MobileMemberWithDiabetes)
   }
 
-  // Default to first diabetic member (or active member) once shell members load
+  // Selects the active member if diabetic, else the first diabetic member, else the active member, else the first member.
   $effect(() => {
     const members = shell.members
     if (members.length === 0) return

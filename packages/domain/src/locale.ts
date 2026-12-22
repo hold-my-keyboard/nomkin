@@ -97,8 +97,8 @@ const TIMEZONE_TO_COUNTRY: Record<string, string> = {
 }
 
 /**
- * Normalizes a country code to uppercase ISO-3166-1 alpha-2 (e.g. `"mx"` -> `"MX"`, `"USA"` -> `"US"`).
- * Returns `null` when empty or invalid.
+ * Returns any two-letter input in uppercase, or the alpha-2 code of an alpha-3 code in `COUNTRY_OPTIONS`.
+ * Returns `null` for any other input.
  */
 export function normalizeCountryCode(raw: string | null | undefined): string | null {
   if (typeof raw !== 'string') return null

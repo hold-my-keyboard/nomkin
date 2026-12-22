@@ -511,16 +511,9 @@ function formatMemberBriefNeeds(m: HouseholdMemberContextLike): string | null {
   return notes.join('; ')
 }
 
-const AGENTS_WITHOUT_OTHER_MEMBER_MEDICAL = new Set([
-  'product-researcher',
-  'recipe-hunter',
-  'deal-scout',
-  'fitness-coach',
-])
-
 function formatHouseholdMembersSummary(
   allMembers: readonly HouseholdMemberContextLike[],
-  includeMedicalDetails = true,
+  includeMedicalDetails = false,
 ): string {
   const roster = allMembers.map((m) => `${m.displayName} (${m.role})`).join(', ')
   if (!includeMedicalDetails) return roster
@@ -536,7 +529,7 @@ function formatHouseholdMembersSummary(
 function buildDietaryContextForHousehold(
   activeMember: HouseholdMemberContextLike | undefined,
   allMembers: readonly HouseholdMemberContextLike[],
-  includeOtherMembersMedical = true,
+  includeOtherMembersMedical = false,
 ): string | null {
   const parts: string[] = []
   if (activeMember) {
@@ -603,8 +596,7 @@ export function createAgentRunner(params: {
     voiceMode?: boolean
     agentId?: string
   }): Promise<Record<string, TemplateValue>> {
-    const includeOtherMembersMedical =
-      !opts.agentId || !AGENTS_WITHOUT_OTHER_MEMBER_MEDICAL.has(opts.agentId)
+    const includeOtherMembersMedical = opts.agentId === 'meal-planner'
     const now = new Date()
     const effectiveTz = resolveEffectiveTimeZone(opts.timeZone)
     const todayDate = formatDateInTimeZone(now, effectiveTz)

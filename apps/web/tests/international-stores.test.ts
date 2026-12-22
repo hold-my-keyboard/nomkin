@@ -130,4 +130,96 @@ describe('International Geocoding & Mexican Grocery Store Discovery', () => {
     expect(getNonFoodRejectionReason('Bodega Aurrera', {}, { arcgisType: 'Department Store' })).toBeNull()
     expect(getNonFoodRejectionReason('OXXO', {}, { arcgisType: 'Convenience Store' })).toBeNull()
   })
+
+  test('uses whole-word matching for Alsuper and Super Che without misclassifying unrelated stores', () => {
+    expect(inferChainAndRole('Alsuper')).toEqual({
+      chainSlug: 'alsuper',
+      storeRole: 'primary',
+      supportsPickup: true,
+      supportsDelivery: true,
+    })
+    expect(inferChainAndRole('Al Super')).toEqual({
+      chainSlug: 'al-super',
+      storeRole: 'primary',
+      supportsPickup: true,
+      supportsDelivery: true,
+    })
+    expect(inferChainAndRole('Super Che')).toEqual({
+      chainSlug: 'chedraui',
+      storeRole: 'primary',
+      supportsPickup: true,
+      supportsDelivery: true,
+    })
+    expect(inferChainAndRole('SuperChe')).toEqual({
+      chainSlug: 'chedraui',
+      storeRole: 'primary',
+      supportsPickup: true,
+      supportsDelivery: true,
+    })
+
+    expect(inferChainAndRole('Local Supermarket')).toEqual({
+      chainSlug: 'local-supermarket',
+      storeRole: 'primary',
+      supportsPickup: false,
+      supportsDelivery: false,
+    })
+    expect(inferChainAndRole('Central Supermarket')).toEqual({
+      chainSlug: 'central-supermarket',
+      storeRole: 'primary',
+      supportsPickup: false,
+      supportsDelivery: false,
+    })
+    expect(inferChainAndRole('Natural Superfoods')).toEqual({
+      chainSlug: 'natural-superfoods',
+      storeRole: 'primary',
+      supportsPickup: false,
+      supportsDelivery: false,
+    })
+    expect(inferChainAndRole('Super Cheap Groceries')).toEqual({
+      chainSlug: 'super-cheap-groceries',
+      storeRole: 'primary',
+      supportsPickup: false,
+      supportsDelivery: false,
+    })
+  })
+
+  test('classifies specialty farm/butcher/deli stores as specialty while Mexican public markets stay farmers_market', () => {
+    expect(inferChainAndRole('Smith Farm Meats')).toEqual({
+      chainSlug: 'smith-farm-meats',
+      storeRole: 'specialty',
+      supportsPickup: false,
+      supportsDelivery: false,
+    })
+    expect(inferChainAndRole('Homestead Butcher')).toEqual({
+      chainSlug: 'homestead-butcher',
+      storeRole: 'specialty',
+      supportsPickup: false,
+      supportsDelivery: false,
+    })
+    expect(inferChainAndRole('Orchard Deli')).toEqual({
+      chainSlug: 'orchard-deli',
+      storeRole: 'specialty',
+      supportsPickup: false,
+      supportsDelivery: false,
+    })
+
+    expect(inferChainAndRole('Mercado de Abastos Guadalajara')).toEqual({
+      chainSlug: 'farmers-market',
+      storeRole: 'farmers_market',
+      supportsPickup: false,
+      supportsDelivery: false,
+    })
+    expect(inferChainAndRole('Tianguis del Sol')).toEqual({
+      chainSlug: 'farmers-market',
+      storeRole: 'farmers_market',
+      supportsPickup: false,
+      supportsDelivery: false,
+    })
+    expect(inferChainAndRole('Mercado Municipal')).toEqual({
+      chainSlug: 'farmers-market',
+      storeRole: 'farmers_market',
+      supportsPickup: false,
+      supportsDelivery: false,
+    })
+  })
 })

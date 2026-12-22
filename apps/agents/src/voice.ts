@@ -455,6 +455,7 @@ export function createVoiceService(params: {
       memberId: req.memberId,
       timeZone: resolveEffectiveTimeZone(req.timeZone),
       voiceMode: true,
+      agentId: req.agentId,
     })
     const instructions = docsManager.renderAgentSystemPrompt({
       agentId: agentCfg.agentId,

@@ -17,6 +17,7 @@
  *    - Backfill existing `recipes` -> `recipe_ingredients`, `cookbook_recipes`, `recipe_revisions` #1,
  *      fingerprints & household bindings
  *    - Backfill `food_logs.entry_kind`
+ *    - Backfill `households.country_code = 'US'` for pre-existing households
  *    - Non-destructively quarantine legacy `HOMEMADE / ASSEMBLED` products (`status = 'quarantined'`)
  * 3. Bounded Meilisearch sync (`< 8s` hard cap, well inside Docker's 30s healthcheck):
  *    - `ensureMeiliIndexes()` -> prune quarantined products -> bulk index active recipes & dish_families.
@@ -542,6 +543,24 @@ async function backfillFoodLogEntryKindStep(sql: postgres.Sql): Promise<void> {
   console.log('[post-migrate] Backfilled food_logs.entry_kind.')
 }
 
+async function backfillHouseholdCountryCodeStep(sql: postgres.Sql): Promise<void> {
+  const id = '2026-12-21-backfill-household-country-us'
+  if (await hasMigration(sql, id)) return
+
+  await sql.begin(async (tx) => {
+    await tx.unsafe(`
+      UPDATE households
+      SET country_code = 'US'
+      WHERE country_code IS NULL
+    `)
+    await tx.unsafe(
+      `INSERT INTO schema_data_migrations (id) VALUES ($1) ON CONFLICT (id) DO NOTHING`,
+      [id],
+    )
+  })
+  console.log('[post-migrate] Backfilled households.country_code = US for existing households.')
+}
+
 async function quarantineLegacyAssembledProductsStep(sql: postgres.Sql): Promise<string[]> {
   const id = '2026_12_quarantine_legacy_assembled_products_v1'
   if (await hasMigration(sql, id)) {
@@ -859,6 +878,7 @@ export async function runPostMigrate(databaseUrl?: string): Promise<void> {
     await seedDefaultCookbooksStep(sql)
     await backfillRecipesStep(sql)
     await backfillFoodLogEntryKindStep(sql)
+    await backfillHouseholdCountryCodeStep(sql)
     const quarantinedIds = [
       ...(await quarantineLegacyAssembledProductsStep(sql)),
       ...(await quarantineBrokenUsdaProductsStep(sql)),
