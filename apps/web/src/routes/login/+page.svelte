@@ -93,11 +93,11 @@
         </p>
       </div>
 
-      <!-- Pre-Added Spouse Auto-Join Callout -->
+      <!-- Pre-Added Household Member Auto-Join Callout -->
       <div class="rounded-xl border border-primary/30 bg-sidebar-accent/70 p-3.5 flex items-start gap-2.5 text-xs">
         <Users class="h-4 w-4 text-primary shrink-0 mt-0.5" />
         <p class="text-sidebar-accent-fg leading-relaxed">
-          <strong class="font-semibold">Pre-added by your spouse or partner?</strong> Sign in or register using the exact email they pre-added — you’ll automatically join your family household with zero extra steps.
+          <strong class="font-semibold">Already added to a household?</strong> Sign in or register using the exact email a family admin added for you — you’ll automatically join your household with zero extra steps.
         </p>
       </div>
 

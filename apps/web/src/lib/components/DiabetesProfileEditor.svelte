@@ -136,8 +136,8 @@
 </script>
 
 <div class="space-y-3 text-xs">
-  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-    <div class="space-y-1">
+  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
+    <div class="flex flex-col gap-1">
       <span class="text-muted font-medium block">Diabetes / Glycemic Profile</span>
       <Select
         ariaLabel="Diabetes type"
@@ -149,7 +149,7 @@
     </div>
 
     {#if isActive}
-      <div class="space-y-1">
+      <div class="flex flex-col gap-1">
         <span class="text-muted font-medium block">Preferred Glucose Display Unit</span>
         <Select
           ariaLabel="Glucose unit"
@@ -174,8 +174,8 @@
         {/if}
       </div>
 
-      <div class={`grid grid-cols-2 ${compact ? 'sm:grid-cols-3' : 'sm:grid-cols-5'} gap-2`}>
-        <label class="space-y-1">
+      <div class={`grid grid-cols-2 ${compact ? 'sm:grid-cols-3' : 'sm:grid-cols-5'} gap-2 items-end`}>
+        <label class="flex flex-col gap-1">
           <span class="text-[11px] text-muted flex items-center justify-between gap-1">
             <span>Target Low{draft.glucoseUnit === 'mmol/L' ? ' (mg/dL)' : ''}</span>
             {#if draft.glucoseUnit === 'mmol/L'}
@@ -193,7 +193,7 @@
           />
         </label>
 
-        <label class="space-y-1">
+        <label class="flex flex-col gap-1">
           <span class="text-[11px] text-muted flex items-center justify-between gap-1">
             <span>Target High{draft.glucoseUnit === 'mmol/L' ? ' (mg/dL)' : ''}</span>
             {#if draft.glucoseUnit === 'mmol/L'}
@@ -211,7 +211,7 @@
           />
         </label>
 
-        <label class="space-y-1">
+        <label class="flex flex-col gap-1">
           <span class="text-[11px] text-muted flex items-center justify-between gap-1">
             <span>Pre-Meal High{draft.glucoseUnit === 'mmol/L' ? ' (mg/dL)' : ''}</span>
             {#if draft.glucoseUnit === 'mmol/L'}
@@ -229,7 +229,7 @@
           />
         </label>
 
-        <label class="space-y-1">
+        <label class="flex flex-col gap-1">
           <span class="text-[11px] text-muted flex items-center justify-between gap-1">
             <span>Urgent Low{draft.glucoseUnit === 'mmol/L' ? ' (mg/dL)' : ''}</span>
             {#if draft.glucoseUnit === 'mmol/L'}
@@ -247,7 +247,7 @@
           />
         </label>
 
-        <label class="space-y-1">
+        <label class="flex flex-col gap-1">
           <span class="text-[11px] text-muted flex items-center justify-between gap-1">
             <span>Very High{draft.glucoseUnit === 'mmol/L' ? ' (mg/dL)' : ''}</span>
             {#if draft.glucoseUnit === 'mmol/L'}
@@ -270,8 +270,8 @@
     <!-- Carb Counting Budgets & Net Carbs -->
     <div class="rounded-lg border border-border bg-surface p-2.5 space-y-2.5">
       <span class="font-semibold text-fg block">Carb Counting &amp; Meal Budgets</span>
-      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
-        <label class="space-y-1">
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 items-end">
+        <label class="flex flex-col gap-1">
           <span class="text-[11px] text-muted">Per-Meal Carb Budget (g)</span>
           <input
             type="number"
@@ -285,7 +285,7 @@
           />
         </label>
 
-        <label class="space-y-1">
+        <label class="flex flex-col gap-1">
           <span class="text-[11px] text-muted">Snack Carb Budget (g)</span>
           <input
             type="number"
@@ -299,7 +299,7 @@
           />
         </label>
 
-        <label class="space-y-1">
+        <label class="flex flex-col gap-1">
           <span class="text-[11px] text-muted">Max Added Sugar (g/day)</span>
           <input
             type="number"
@@ -313,7 +313,7 @@
           />
         </label>
 
-        <label class="space-y-1">
+        <label class="flex flex-col gap-1">
           <span class="text-[11px] text-muted">Carb Choice Size (g)</span>
           <input
             type="number"
@@ -342,8 +342,8 @@
     <!-- Insulin Delivery & Tracking Names -->
     <div class="rounded-lg border border-border bg-surface p-2.5 space-y-2">
       <span class="font-semibold text-fg block">Insulin Delivery &amp; Names (Tracking Only)</span>
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-        <div class="space-y-1">
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end">
+        <div class="flex flex-col gap-1">
           <span class="text-[11px] text-muted block">Delivery Method</span>
           <Select
             ariaLabel="Insulin delivery method"
@@ -354,7 +354,7 @@
           />
         </div>
 
-        <label class="space-y-1">
+        <label class="flex flex-col gap-1">
           <span class="text-[11px] text-muted">Rapid-Acting Insulin</span>
           <input
             type="text"
@@ -366,7 +366,7 @@
           />
         </label>
 
-        <label class="space-y-1">
+        <label class="flex flex-col gap-1">
           <span class="text-[11px] text-muted">Basal / Long-Acting Insulin</span>
           <input
             type="text"

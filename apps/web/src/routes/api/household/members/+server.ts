@@ -11,7 +11,7 @@ import { z } from 'zod'
 import { requireHousehold, requireHouseholdAdmin } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
 import { generateMemberDietaryInstructions } from '$lib/server/dietary-instructions'
-import { computeMemberTargets } from '$lib/server/family'
+import { OptionalMemberEmailSchema, computeMemberTargets } from '$lib/server/family'
 import { apiOk, handleApiError, parseJsonBody } from '$lib/server/http'
 import { householdScope } from '$lib/server/providers'
 
@@ -25,7 +25,7 @@ const CustomTargetOverridesSchema = z.object({
 
 const CreateMemberSchema = z.object({
   displayName: z.string().trim().min(1, 'Display name is required').max(100),
-  pendingEmail: z.string().trim().email().nullable().optional(),
+  pendingEmail: OptionalMemberEmailSchema,
   role: z.enum(['owner', 'adult', 'child']).default('adult'),
   isManagedProfile: z.boolean().optional(),
   birthYear: z.number().int().min(1900).max(new Date().getFullYear()).nullable().optional(),

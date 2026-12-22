@@ -33,7 +33,6 @@
     Home,
     Link2,
     Loader2,
-    MailPlus,
     Plus,
     RotateCcw,
     Ruler,
@@ -187,28 +186,23 @@
   let hhEquipment = $state<string[]>([])
   let hhDinnerware = $state<DinnerwareProfile[]>([])
 
-  // Pre-Add Spouse Email form
-  let spouseName = $state('')
-  let spouseEmail = $state('')
-  let spouseDiabetesOpen = $state(false)
-  let spouseDiabetes = $state<DiabetesProfileDraft>(createDiabetesDraft())
-  let spouseCustomMacros = $state(false)
-  let spouseCustomCalories = $state('2000')
-  let spouseCustomProteinG = $state('140')
-  let spouseCustomCarbsG = $state('180')
-  let spouseCustomFatG = $state('65')
-  let spouseCustomFiberG = $state('30')
-  let addingSpouse = $state(false)
-
-  // Add Managed Kid Profile form
-  let kidName = $state('')
-  let kidBirthYear = $state(new Date().getFullYear() - 7)
-  let kidWeightLbs = $state(52)
-  let kidHeightIn = $state(48)
-  let kidActivity = $state<NonNullable<HouseholdMemberDTO['activityLevel']>>('active')
-  let kidDiabetesOpen = $state(false)
-  let kidDiabetes = $state<DiabetesProfileDraft>(createDiabetesDraft())
-  let addingKid = $state(false)
+  // Add Family Member form (Adult or Child; email optional)
+  let newMemberRole = $state<'adult' | 'child'>('adult')
+  let newMemberName = $state('')
+  let newMemberEmail = $state('')
+  let newMemberBirthYear = $state(new Date().getFullYear() - 7)
+  let newMemberWeightLbs = $state(52)
+  let newMemberHeightIn = $state(48)
+  let newMemberActivity = $state<NonNullable<HouseholdMemberDTO['activityLevel']>>('active')
+  let newMemberDiabetesOpen = $state(false)
+  let newMemberDiabetes = $state<DiabetesProfileDraft>(createDiabetesDraft())
+  let newMemberCustomMacros = $state(false)
+  let newMemberCustomCalories = $state('2000')
+  let newMemberCustomProteinG = $state('140')
+  let newMemberCustomCarbsG = $state('180')
+  let newMemberCustomFatG = $state('65')
+  let newMemberCustomFiberG = $state('30')
+  let addingMember = $state(false)
 
   // Invite Link Generator
   let inviteEmail = $state('')
@@ -219,6 +213,7 @@
   let editingMemberId = $state<string | null>(null)
   let memberDraft = $state<{
     displayName: string
+    pendingEmail: string
     birthYear: number
     sex: 'male' | 'female' | 'unspecified'
     heightCm: number
@@ -242,6 +237,7 @@
     dietary: DietaryInstructionsDraft
   }>({
     displayName: '',
+    pendingEmail: '',
     birthYear: 1990,
     sex: 'unspecified',
     heightCm: 175,
@@ -425,77 +421,70 @@
     return Math.max(min, Math.min(max, n))
   }
 
-  async function handlePreAddSpouse(e: SubmitEvent) {
+  async function handleAddMember(e: SubmitEvent) {
     e.preventDefault()
-    if (!canEdit || !spouseName.trim() || !spouseEmail.trim()) return
-    addingSpouse = true
+    if (!canEdit || !newMemberName.trim()) return
+    addingMember = true
     try {
-      const customTargetOverrides = spouseCustomMacros
-        ? {
-            dailyCalorieTarget: parseOverrideInt(spouseCustomCalories, 1200, 10000),
-            dailyProteinTargetG: parseOverrideInt(spouseCustomProteinG, 20, 600),
-            dailyCarbsTargetG: parseOverrideInt(spouseCustomCarbsG, 20, 1200),
-            dailyFatTargetG: parseOverrideInt(spouseCustomFatG, 20, 400),
-            dailyFiberTargetG: parseOverrideInt(spouseCustomFiberG, 10, 150),
-          }
-        : undefined
+      if (newMemberRole === 'child') {
+        const weightKg = Math.round(newMemberWeightLbs * 0.453592 * 10) / 10
+        const heightCm = Math.round(newMemberHeightIn * 2.54 * 10) / 10
+        await api.addMember({
+          displayName: newMemberName.trim(),
+          role: 'child',
+          isManagedProfile: true,
+          birthYear: newMemberBirthYear,
+          weightKg,
+          heightCm,
+          activityLevel: newMemberActivity,
+          goalKind: 'child_growth',
+          ...(newMemberDiabetes.diabetesType !== 'none'
+            ? { diabetesProfileJson: buildDiabetesProfilePayload(newMemberDiabetes) }
+            : {}),
+        })
+        appState.pushToast('Added child profile with growth-positive guardrails!', 'success')
+      } else {
+        const trimmedEmail = newMemberEmail.trim().toLowerCase()
+        const customTargetOverrides = newMemberCustomMacros
+          ? {
+              dailyCalorieTarget: parseOverrideInt(newMemberCustomCalories, 1200, 10000),
+              dailyProteinTargetG: parseOverrideInt(newMemberCustomProteinG, 20, 600),
+              dailyCarbsTargetG: parseOverrideInt(newMemberCustomCarbsG, 20, 1200),
+              dailyFatTargetG: parseOverrideInt(newMemberCustomFatG, 20, 400),
+              dailyFiberTargetG: parseOverrideInt(newMemberCustomFiberG, 10, 150),
+            }
+          : undefined
 
-      await api.addMember({
-        displayName: spouseName.trim(),
-        pendingEmail: spouseEmail.trim().toLowerCase(),
-        role: 'adult',
-        isManagedProfile: false,
-        goalKind: 'maintain',
-        ...(customTargetOverrides ? { customTargetOverrides } : {}),
-        ...(spouseDiabetes.diabetesType !== 'none'
-          ? { diabetesProfileJson: buildDiabetesProfilePayload(spouseDiabetes) }
-          : {}),
-      })
-      spouseName = ''
-      spouseEmail = ''
-      spouseDiabetes = createDiabetesDraft()
-      spouseDiabetesOpen = false
-      spouseCustomMacros = false
-      appState.pushToast('Pre-added spouse email — they will auto-join on sign-in!', 'success')
+        await api.addMember({
+          displayName: newMemberName.trim(),
+          pendingEmail: trimmedEmail || null,
+          role: 'adult',
+          isManagedProfile: false,
+          goalKind: 'maintain',
+          ...(customTargetOverrides ? { customTargetOverrides } : {}),
+          ...(newMemberDiabetes.diabetesType !== 'none'
+            ? { diabetesProfileJson: buildDiabetesProfilePayload(newMemberDiabetes) }
+            : {}),
+        })
+        appState.pushToast(
+          trimmedEmail
+            ? 'Added family member — they will auto-join when they sign in with that email!'
+            : 'Added adult family profile (no login required).',
+          'success',
+        )
+      }
+
+      newMemberName = ''
+      newMemberEmail = ''
+      newMemberDiabetes = createDiabetesDraft()
+      newMemberDiabetesOpen = false
+      newMemberCustomMacros = false
       await loadFamily()
       await appState.refreshSession()
     } catch (err) {
-      appState.pushToast(err instanceof Error ? err.message : 'Failed to add member', 'danger')
+      appState.pushToast(err instanceof Error ? err.message : 'Failed to add family member', 'danger')
     } finally {
-      addingSpouse = false
-    }
-  }
-
-  async function handleAddKid(e: SubmitEvent) {
-    e.preventDefault()
-    if (!canEdit || !kidName.trim()) return
-    addingKid = true
-    try {
-      const weightKg = Math.round(kidWeightLbs * 0.453592 * 10) / 10
-      const heightCm = Math.round(kidHeightIn * 2.54 * 10) / 10
-      await api.addMember({
-        displayName: kidName.trim(),
-        role: 'child',
-        isManagedProfile: true,
-        birthYear: kidBirthYear,
-        weightKg,
-        heightCm,
-        activityLevel: kidActivity,
-        goalKind: 'child_growth',
-        ...(kidDiabetes.diabetesType !== 'none'
-          ? { diabetesProfileJson: buildDiabetesProfilePayload(kidDiabetes) }
-          : {}),
-      })
-      kidName = ''
-      kidDiabetes = createDiabetesDraft()
-      kidDiabetesOpen = false
-      appState.pushToast('Added managed kid profile with growth-positive guardrails!', 'success')
-      await loadFamily()
-      await appState.refreshSession()
-    } catch (err) {
-      appState.pushToast(err instanceof Error ? err.message : 'Failed to add child profile', 'danger')
-    } finally {
-      addingKid = false
+      addingMember = false
     }
   }
 
@@ -561,6 +550,7 @@
 
     memberDraft = {
       displayName: m.displayName,
+      pendingEmail: m.pendingEmail ?? '',
       birthYear,
       sex,
       heightCm,
@@ -656,6 +646,9 @@
 
       await api.updateMember(id, {
         displayName: memberDraft.displayName.trim(),
+        ...(!kid && !targetMember?.userId
+          ? { pendingEmail: memberDraft.pendingEmail.trim().toLowerCase() || null }
+          : {}),
         birthYear: memberDraft.birthYear,
         sex: memberDraft.sex,
         heightCm: memberDraft.heightCm,
@@ -755,8 +748,8 @@
       </Button>
     {/snippet}
 
-    <div class="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
-      <label class="sm:col-span-2 space-y-1">
+    <div class="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs items-end">
+      <label class="sm:col-span-2 flex flex-col gap-1">
         <span class="text-muted flex items-center gap-1"><Home class="h-3.5 w-3.5" /> Household Name</span>
         <input
           type="text"
@@ -766,7 +759,7 @@
           class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg disabled:opacity-60"
         />
       </label>
-      <label class="space-y-1">
+      <label class="flex flex-col gap-1">
         <span class="text-muted">Postal / ZIP Code</span>
         <input
           type="text"
@@ -776,7 +769,7 @@
           class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg disabled:opacity-60"
         />
       </label>
-      <label class="space-y-1">
+      <label class="flex flex-col gap-1">
         <span class="text-muted">Weekly Grocery Budget (USD)</span>
         <input
           type="number"
@@ -786,7 +779,7 @@
           class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg disabled:opacity-60"
         />
       </label>
-      <div class="sm:col-span-2 space-y-1">
+      <div class="sm:col-span-2 flex flex-col gap-1">
         <span class="text-muted block">Country / Region (for postal codes &amp; local stores)</span>
         <Select
           ariaLabel="Household country or region"
@@ -796,7 +789,7 @@
           onchange={(v) => (hhCountry = v)}
         />
       </div>
-      <div class="sm:col-span-2 space-y-1">
+      <div class="sm:col-span-2 flex flex-col gap-1">
         <span class="text-muted block">Household Timezone (dates &amp; streaks)</span>
         <Select
           ariaLabel="Household IANA timezone"
@@ -815,171 +808,187 @@
     </div>
   </Card>
 
-  <!-- Family Onboarding Row: Pre-Add Spouse + Managed Kid + Copyable Invite Link -->
-  <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-    <!-- Pre-Add Spouse Email -->
+  <!-- Family Onboarding Row: Add Family Member + Copyable Invite Link -->
+  <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
+    <!-- Add Family Member (Adult or Child; email optional) -->
     <Card
-      title="Pre-Add Spouse Email (Auto-Join)"
-      subtitle="Add your partner’s email now — the moment they sign in or register with that email, they’re automatically linked!"
+      class="lg:col-span-2"
+      title="Add Family Member"
+      subtitle="Add an adult or child profile for meal planning and tracking. Email is optional — only needed if they’ll sign in."
     >
-      <form onsubmit={handlePreAddSpouse} class="space-y-2.5 text-xs">
-        <input
-          required
-          type="text"
-          bind:value={spouseName}
-          disabled={!canEdit}
-          placeholder="Display name (e.g. Sarah)"
-          class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg disabled:opacity-60"
-        />
-        <input
-          required
-          type="email"
-          bind:value={spouseEmail}
-          disabled={!canEdit}
-          placeholder="spouse@example.com"
-          class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg disabled:opacity-60"
-        />
-
-        <!-- Collapsible Custom Daily Macro Overrides (Adult) -->
-        <div class="rounded-lg border border-border bg-surface-raised/60 p-2 space-y-2">
-          <Switch
-            checked={spouseCustomMacros}
+      <form onsubmit={handleAddMember} class="space-y-3 text-xs">
+        <div class="inline-flex rounded-lg border border-border bg-surface-raised p-0.5" role="group" aria-label="Member type">
+          <button
+            type="button"
             disabled={!canEdit}
-            label="Custom Daily Macro Overrides"
-            onchange={(checked) => (spouseCustomMacros = checked)}
-          />
-          {#if spouseCustomMacros}
-            <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5 pt-1 border-t border-border">
-              <label class="space-y-0.5">
-                <span class="text-[10px] text-muted">Calories</span>
-                <input type="number" min="1200" max="10000" bind:value={spouseCustomCalories} disabled={!canEdit} class="h-8 w-full rounded border border-input bg-surface px-2 text-fg tabular-nums" />
-              </label>
-              <label class="space-y-0.5">
-                <span class="text-[10px] text-muted">Protein (g)</span>
-                <input type="number" min="20" max="600" bind:value={spouseCustomProteinG} disabled={!canEdit} class="h-8 w-full rounded border border-input bg-surface px-2 text-fg tabular-nums" />
-              </label>
-              <label class="space-y-0.5">
-                <span class="text-[10px] text-muted">Carbs (g)</span>
-                <input type="number" min="20" max="1200" bind:value={spouseCustomCarbsG} disabled={!canEdit} class="h-8 w-full rounded border border-input bg-surface px-2 text-fg tabular-nums" />
-              </label>
-              <label class="space-y-0.5">
-                <span class="text-[10px] text-muted">Fat (g)</span>
-                <input type="number" min="20" max="400" bind:value={spouseCustomFatG} disabled={!canEdit} class="h-8 w-full rounded border border-input bg-surface px-2 text-fg tabular-nums" />
-              </label>
-              <label class="space-y-0.5">
-                <span class="text-[10px] text-muted">Fiber (g)</span>
-                <input type="number" min="10" max="150" bind:value={spouseCustomFiberG} disabled={!canEdit} class="h-8 w-full rounded border border-input bg-surface px-2 text-fg tabular-nums" />
-              </label>
-            </div>
-          {/if}
+            aria-pressed={newMemberRole === 'adult'}
+            onclick={() => (newMemberRole = 'adult')}
+            class={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-semibold transition cursor-pointer disabled:opacity-60 ${
+              newMemberRole === 'adult'
+                ? 'bg-primary text-primary-fg shadow-2xs'
+                : 'text-muted hover:text-fg'
+            }`}
+          >
+            <UserPlus class="h-3.5 w-3.5" /> Adult
+          </button>
+          <button
+            type="button"
+            disabled={!canEdit}
+            aria-pressed={newMemberRole === 'child'}
+            onclick={() => (newMemberRole = 'child')}
+            class={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-semibold transition cursor-pointer disabled:opacity-60 ${
+              newMemberRole === 'child'
+                ? 'bg-success text-white shadow-2xs'
+                : 'text-muted hover:text-fg'
+            }`}
+          >
+            <Sprout class="h-3.5 w-3.5" /> Child
+          </button>
         </div>
+
+        {#if newMemberRole === 'adult'}
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
+            <label class="flex flex-col gap-1">
+              <span class="text-muted">Display Name</span>
+              <input
+                required
+                type="text"
+                bind:value={newMemberName}
+                disabled={!canEdit}
+                placeholder="e.g. Mom, Bill, Sarah"
+                class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg disabled:opacity-60"
+              />
+            </label>
+            <label class="flex flex-col gap-1">
+              <span class="text-muted">Email (optional — only if they’ll sign in)</span>
+              <input
+                type="email"
+                bind:value={newMemberEmail}
+                disabled={!canEdit}
+                placeholder="Leave blank for profile-only"
+                class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg disabled:opacity-60"
+              />
+            </label>
+          </div>
+
+          <!-- Collapsible Custom Daily Macro Overrides (Adult) -->
+          <div class="rounded-lg border border-border bg-surface-raised/60 p-2.5 space-y-2">
+            <Switch
+              checked={newMemberCustomMacros}
+              disabled={!canEdit}
+              label="Custom Daily Macro Overrides"
+              onchange={(checked) => (newMemberCustomMacros = checked)}
+            />
+            {#if newMemberCustomMacros}
+              <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1.5 border-t border-border items-end">
+                <label class="flex flex-col gap-1">
+                  <span class="text-[10px] text-muted">Calories</span>
+                  <input type="number" min="1200" max="10000" bind:value={newMemberCustomCalories} disabled={!canEdit} class="h-8 w-full rounded border border-input bg-surface px-2 text-fg tabular-nums" />
+                </label>
+                <label class="flex flex-col gap-1">
+                  <span class="text-[10px] text-muted">Protein (g)</span>
+                  <input type="number" min="20" max="600" bind:value={newMemberCustomProteinG} disabled={!canEdit} class="h-8 w-full rounded border border-input bg-surface px-2 text-fg tabular-nums" />
+                </label>
+                <label class="flex flex-col gap-1">
+                  <span class="text-[10px] text-muted">Carbs (g)</span>
+                  <input type="number" min="20" max="1200" bind:value={newMemberCustomCarbsG} disabled={!canEdit} class="h-8 w-full rounded border border-input bg-surface px-2 text-fg tabular-nums" />
+                </label>
+                <label class="flex flex-col gap-1">
+                  <span class="text-[10px] text-muted">Fat (g)</span>
+                  <input type="number" min="20" max="400" bind:value={newMemberCustomFatG} disabled={!canEdit} class="h-8 w-full rounded border border-input bg-surface px-2 text-fg tabular-nums" />
+                </label>
+                <label class="flex flex-col gap-1">
+                  <span class="text-[10px] text-muted">Fiber (g)</span>
+                  <input type="number" min="10" max="150" bind:value={newMemberCustomFiberG} disabled={!canEdit} class="h-8 w-full rounded border border-input bg-surface px-2 text-fg tabular-nums" />
+                </label>
+              </div>
+            {/if}
+          </div>
+        {:else}
+          <div class="grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end">
+            <label class="sm:col-span-1 flex flex-col gap-1">
+              <span class="text-muted">Child’s Name</span>
+              <input
+                required
+                type="text"
+                bind:value={newMemberName}
+                disabled={!canEdit}
+                placeholder="e.g. Leo"
+                class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg disabled:opacity-60"
+              />
+            </label>
+            <label class="flex flex-col gap-1 min-w-0">
+              <span class="text-muted">Birth Year</span>
+              <input
+                type="number"
+                bind:value={newMemberBirthYear}
+                disabled={!canEdit}
+                class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2 text-fg disabled:opacity-60"
+              />
+            </label>
+            <label class="flex flex-col gap-1 min-w-0">
+              <span class="text-muted">Weight (lbs)</span>
+              <input
+                type="number"
+                bind:value={newMemberWeightLbs}
+                disabled={!canEdit}
+                class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2 text-fg disabled:opacity-60"
+              />
+            </label>
+            <label class="flex flex-col gap-1 min-w-0">
+              <span class="text-muted">Height (in)</span>
+              <input
+                type="number"
+                bind:value={newMemberHeightIn}
+                disabled={!canEdit}
+                class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2 text-fg disabled:opacity-60"
+              />
+            </label>
+          </div>
+          <p class="text-[11px] text-muted">
+            Uses pediatric growth-positive baselines — no login required, and calorie-deficit goals stay disabled.
+          </p>
+        {/if}
 
         <!-- Collapsible Diabetes & Blood Sugar Profile -->
         <div class="rounded-lg border border-border bg-surface-raised/60 overflow-hidden">
           <button
             type="button"
-            onclick={() => (spouseDiabetesOpen = !spouseDiabetesOpen)}
+            onclick={() => (newMemberDiabetesOpen = !newMemberDiabetesOpen)}
             class="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left font-semibold text-fg hover:bg-hover cursor-pointer"
           >
             <span class="flex items-center gap-1.5">
               <Droplets class="h-3.5 w-3.5 text-primary" />
               Diabetes &amp; Blood Sugar Profile
-              {#if spouseDiabetes.diabetesType !== 'none'}
-                <Badge tone="primary">{DIABETES_TYPE_LABELS[spouseDiabetes.diabetesType]}</Badge>
+              {#if newMemberDiabetes.diabetesType !== 'none'}
+                <Badge tone="primary">{DIABETES_TYPE_LABELS[newMemberDiabetes.diabetesType]}</Badge>
               {/if}
             </span>
-            {#if spouseDiabetesOpen}
+            {#if newMemberDiabetesOpen}
               <ChevronDown class="h-3.5 w-3.5 text-muted" />
             {:else}
               <ChevronRight class="h-3.5 w-3.5 text-muted" />
             {/if}
           </button>
-          {#if spouseDiabetesOpen}
+          {#if newMemberDiabetesOpen}
             <div class="border-t border-border p-2.5">
-              <DiabetesProfileEditor bind:draft={spouseDiabetes} disabled={!canEdit} compact={true} />
+              <DiabetesProfileEditor bind:draft={newMemberDiabetes} disabled={!canEdit} compact={true} />
             </div>
           {/if}
         </div>
 
-        <Button type="submit" size="sm" variant="primary" class="w-full" disabled={addingSpouse || !canEdit}>
-          <MailPlus class="h-3.5 w-3.5" /> Pre-Add Auto-Join Member
-        </Button>
-      </form>
-    </Card>
-
-    <!-- Add Managed Kid Profile -->
-    <Card
-      title="Add Managed Kid Profile"
-      subtitle="Growth-positive pediatric baseline — calorie-deficit UI is automatically disabled."
-    >
-      <form onsubmit={handleAddKid} class="space-y-2.5 text-xs">
-        <input
-          required
-          type="text"
-          bind:value={kidName}
-          disabled={!canEdit}
-          placeholder="Child’s name (e.g. Leo)"
-          class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg disabled:opacity-60"
-        />
-        <div class="grid grid-cols-3 gap-2">
-          <label class="space-y-0.5 min-w-0">
-            <span class="text-[10px] text-muted">Birth Year</span>
-            <input
-              type="number"
-              bind:value={kidBirthYear}
-              disabled={!canEdit}
-              class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2 text-fg disabled:opacity-60"
-            />
-          </label>
-          <label class="space-y-0.5 min-w-0">
-            <span class="text-[10px] text-muted">Weight (lbs)</span>
-            <input
-              type="number"
-              bind:value={kidWeightLbs}
-              disabled={!canEdit}
-              class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2 text-fg disabled:opacity-60"
-            />
-          </label>
-          <label class="space-y-0.5 min-w-0">
-            <span class="text-[10px] text-muted">Height (in)</span>
-            <input
-              type="number"
-              bind:value={kidHeightIn}
-              disabled={!canEdit}
-              class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2 text-fg disabled:opacity-60"
-            />
-          </label>
-        </div>
-
-        <!-- Collapsible Diabetes & Blood Sugar Profile for Kid -->
-        <div class="rounded-lg border border-border bg-surface-raised/60 overflow-hidden">
-          <button
-            type="button"
-            onclick={() => (kidDiabetesOpen = !kidDiabetesOpen)}
-            class="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left font-semibold text-fg hover:bg-hover cursor-pointer"
-          >
-            <span class="flex items-center gap-1.5">
-              <Droplets class="h-3.5 w-3.5 text-primary" />
-              Diabetes &amp; Blood Sugar Profile
-              {#if kidDiabetes.diabetesType !== 'none'}
-                <Badge tone="primary">{DIABETES_TYPE_LABELS[kidDiabetes.diabetesType]}</Badge>
-              {/if}
-            </span>
-            {#if kidDiabetesOpen}
-              <ChevronDown class="h-3.5 w-3.5 text-muted" />
-            {:else}
-              <ChevronRight class="h-3.5 w-3.5 text-muted" />
-            {/if}
-          </button>
-          {#if kidDiabetesOpen}
-            <div class="border-t border-border p-2.5">
-              <DiabetesProfileEditor bind:draft={kidDiabetes} disabled={!canEdit} compact={true} />
-            </div>
+        <Button
+          type="submit"
+          size="sm"
+          variant={newMemberRole === 'child' ? 'secondary' : 'primary'}
+          class="w-full sm:w-auto"
+          disabled={addingMember || !canEdit}
+        >
+          {#if newMemberRole === 'child'}
+            <Sprout class="h-3.5 w-3.5 text-success" /> Add Child Profile
+          {:else}
+            <UserPlus class="h-3.5 w-3.5" /> Add Adult Profile
           {/if}
-        </div>
-
-        <Button type="submit" size="sm" variant="secondary" class="w-full" disabled={addingKid || !canEdit}>
-          <Sprout class="h-3.5 w-3.5 text-success" /> Add Growth-Positive Kid Profile
         </Button>
       </form>
     </Card>
@@ -987,16 +996,19 @@
     <!-- Copyable Invite Link Generator -->
     <Card
       title="Copyable Invite Link"
-      subtitle="Generate a signed expiring URL to text or email to any adult family member."
+      subtitle="Generate a signed expiring URL to text or email to any adult who will sign in."
     >
       <form onsubmit={handleCreateInvite} class="space-y-2.5 text-xs">
-        <input
-          type="email"
-          bind:value={inviteEmail}
-          disabled={!canEdit}
-          placeholder="Optional target email..."
-          class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg disabled:opacity-60"
-        />
+        <label class="flex flex-col gap-1">
+          <span class="text-muted">Target Email (optional)</span>
+          <input
+            type="email"
+            bind:value={inviteEmail}
+            disabled={!canEdit}
+            placeholder="Optional target email..."
+            class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg disabled:opacity-60"
+          />
+        </label>
         <Button type="submit" size="sm" variant="secondary" class="w-full" disabled={generatingInvite || !canEdit}>
           <Link2 class="h-3.5 w-3.5 text-primary" /> Generate Invite Link
         </Button>
@@ -1032,7 +1044,7 @@
                 <div class="flex flex-wrap items-center gap-1.5">
                   <h4 class="text-sm font-bold text-fg">{member.displayName}</h4>
                   <Badge tone={kid ? 'success' : 'primary'} class="capitalize">
-                    {kid ? 'Managed Kid · Growth Mode' : member.role}
+                    {kid ? 'Child · Growth Mode' : member.role}
                   </Badge>
                   {#if diabetesActive}
                     <Badge tone="warning">
@@ -1041,6 +1053,8 @@
                   {/if}
                   {#if member.pendingEmail && !member.userId}
                     <Badge tone="warning">Pending Auto-Join: {member.pendingEmail}</Badge>
+                  {:else if !member.userId && !kid}
+                    <Badge tone="neutral">Profile Only · No Login</Badge>
                   {/if}
                 </div>
                 <p class="text-xs text-muted tabular-nums">
@@ -1095,8 +1109,8 @@
 
           {#if editingMemberId === member.id && canEdit}
             <div class="border-t border-border pt-3 space-y-3 text-xs">
-              <div class="grid grid-cols-1 sm:grid-cols-6 gap-2.5">
-                <label class="sm:col-span-2 space-y-1">
+              <div class="grid grid-cols-1 sm:grid-cols-6 gap-2.5 items-end">
+                <label class="sm:col-span-2 flex flex-col gap-1">
                   <span class="text-muted">Display Name</span>
                   <input
                     type="text"
@@ -1104,7 +1118,7 @@
                     class="h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-fg"
                   />
                 </label>
-                <label class="space-y-1">
+                <label class="flex flex-col gap-1">
                   <span class="text-muted">Birth Year</span>
                   <input
                     type="number"
@@ -1112,7 +1126,7 @@
                     class="h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-fg"
                   />
                 </label>
-                <div class="space-y-1">
+                <div class="flex flex-col gap-1">
                   <span class="text-muted block">Sex</span>
                   <Select
                     ariaLabel="Sex"
@@ -1121,7 +1135,7 @@
                     onchange={(v) => (memberDraft.sex = v as typeof memberDraft.sex)}
                   />
                 </div>
-                <label class="space-y-1">
+                <label class="flex flex-col gap-1">
                   <span class="text-muted">Height (cm)</span>
                   <input
                     type="number"
@@ -1129,7 +1143,7 @@
                     class="h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-fg"
                   />
                 </label>
-                <label class="space-y-1">
+                <label class="flex flex-col gap-1">
                   <span class="text-muted">Weight (kg)</span>
                   <input
                     type="number"
@@ -1138,7 +1152,18 @@
                     class="h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-fg"
                   />
                 </label>
-                <div class="sm:col-span-3 space-y-1">
+                {#if !kid && !member.userId}
+                  <label class="sm:col-span-6 flex flex-col gap-1">
+                    <span class="text-muted">Auto-Join Email (optional — leave blank if this person won’t sign in)</span>
+                    <input
+                      type="email"
+                      bind:value={memberDraft.pendingEmail}
+                      placeholder="Leave blank for profile-only"
+                      class="h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-fg"
+                    />
+                  </label>
+                {/if}
+                <div class="sm:col-span-3 flex flex-col gap-1">
                   <span class="text-muted block">Activity Level</span>
                   <Select
                     ariaLabel="Activity level"
@@ -1147,7 +1172,7 @@
                     onchange={(v) => (memberDraft.activityLevel = v as typeof memberDraft.activityLevel)}
                   />
                 </div>
-                <div class="sm:col-span-3 space-y-1">
+                <div class="sm:col-span-3 flex flex-col gap-1">
                   <span class="text-muted block">Goal</span>
                   {#if kid}
                     <div class="flex h-9 items-center rounded-lg border border-success/35 bg-success/10 px-2.5 font-semibold text-success">
@@ -1162,34 +1187,16 @@
                     />
                   {/if}
                 </div>
-                <div class="sm:col-span-3 space-y-1">
-                  <label class="block space-y-1">
-                    <span class="text-muted">Allergies (comma-separated)</span>
-                    <input
-                      type="text"
-                      bind:value={memberDraft.allergiesText}
-                      placeholder="peanuts, shellfish"
-                      class="h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-fg"
-                    />
-                  </label>
-                  {#if allergyConditionHints.length > 0}
-                    <p
-                      role="note"
-                      class="flex items-start gap-1.5 rounded-lg border border-warning/35 bg-warning/10 px-2.5 py-1.5 text-[11px] leading-snug text-warning"
-                    >
-                      <AlertTriangle class="h-3.5 w-3.5 shrink-0 mt-0.5" />
-                      <span>
-                        Tip: {allergyConditionHints.join(', ')}
-                        {allergyConditionHints.length === 1
-                          ? ' looks like a medical condition'
-                          : ' look like medical conditions'} — consider putting conditions in
-                        <strong class="font-semibold">Medical / Clinical Notes</strong> instead. We&apos;ll still
-                        translate {allergyConditionHints.length === 1 ? 'it' : 'them'} into safe dietary restrictions if you save here.
-                      </span>
-                    </p>
-                  {/if}
-                </div>
-                <label class="sm:col-span-3 space-y-1">
+                <label class="sm:col-span-3 flex flex-col gap-1">
+                  <span class="text-muted">Allergies (comma-separated)</span>
+                  <input
+                    type="text"
+                    bind:value={memberDraft.allergiesText}
+                    placeholder="peanuts, shellfish"
+                    class="h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-fg"
+                  />
+                </label>
+                <label class="sm:col-span-3 flex flex-col gap-1">
                   <span class="text-muted">Dislikes (comma-separated)</span>
                   <input
                     type="text"
@@ -1198,7 +1205,23 @@
                     class="h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-fg"
                   />
                 </label>
-                <label class="sm:col-span-3 space-y-1">
+                {#if allergyConditionHints.length > 0}
+                  <p
+                    role="note"
+                    class="sm:col-span-6 flex items-start gap-1.5 rounded-lg border border-warning/35 bg-warning/10 px-2.5 py-1.5 text-[11px] leading-snug text-warning"
+                  >
+                    <AlertTriangle class="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                    <span>
+                      Tip: {allergyConditionHints.join(', ')}
+                      {allergyConditionHints.length === 1
+                        ? ' looks like a medical condition'
+                        : ' look like medical conditions'} — consider putting conditions in
+                      <strong class="font-semibold">Medical / Clinical Notes</strong> instead. We&apos;ll still
+                      translate {allergyConditionHints.length === 1 ? 'it' : 'them'} into safe dietary restrictions if you save here.
+                    </span>
+                  </p>
+                {/if}
+                <label class="sm:col-span-3 flex flex-col gap-1">
                   <span class="text-muted">Medical / Clinical Notes</span>
                   <input
                     type="text"
@@ -1207,7 +1230,7 @@
                     class="h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-fg"
                   />
                 </label>
-                <label class="sm:col-span-3 space-y-1">
+                <label class="sm:col-span-3 flex flex-col gap-1">
                   <span class="text-muted">Dietary Preferences</span>
                   <input
                     type="text"
@@ -1303,8 +1326,8 @@
                   </div>
 
                   {#if memberDraft.useCustomOverride}
-                    <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-2 border-t border-border">
-                      <label class="space-y-1">
+                    <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-2 border-t border-border items-end">
+                      <label class="flex flex-col gap-1">
                         <span class="text-[11px] text-muted">Daily Calories (kcal)</span>
                         <input
                           type="number"
@@ -1315,7 +1338,7 @@
                           class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg tabular-nums"
                         />
                       </label>
-                      <label class="space-y-1">
+                      <label class="flex flex-col gap-1">
                         <span class="text-[11px] text-muted">Protein (g)</span>
                         <input
                           type="number"
@@ -1325,7 +1348,7 @@
                           class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg tabular-nums"
                         />
                       </label>
-                      <label class="space-y-1">
+                      <label class="flex flex-col gap-1">
                         <span class="text-[11px] text-muted">Carbs (g)</span>
                         <input
                           type="number"
@@ -1335,7 +1358,7 @@
                           class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg tabular-nums"
                         />
                       </label>
-                      <label class="space-y-1">
+                      <label class="flex flex-col gap-1">
                         <span class="text-[11px] text-muted">Fat (g)</span>
                         <input
                           type="number"
@@ -1345,7 +1368,7 @@
                           class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg tabular-nums"
                         />
                       </label>
-                      <label class="space-y-1">
+                      <label class="flex flex-col gap-1">
                         <span class="text-[11px] text-muted">Fiber (g)</span>
                         <input
                           type="number"
@@ -1468,7 +1491,7 @@
           <p class="font-semibold text-fg flex items-center gap-1.5">
             <Ruler class="h-3.5 w-3.5 text-primary" /> Add Plate, Bowl or Container
           </p>
-          <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
+          <div class="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
             <input
               required
               type="text"

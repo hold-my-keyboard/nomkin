@@ -854,8 +854,8 @@
         </form>
 
         <!-- Biometrics Inputs Grid -->
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-xs">
-          <label class="lg:col-span-2 space-y-1">
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-xs items-end">
+          <label class="lg:col-span-2 flex flex-col gap-1">
             <span class="font-medium text-muted">Display Name</span>
             <input
               type="text"
@@ -866,7 +866,7 @@
             />
           </label>
 
-          <label class="space-y-1">
+          <label class="flex flex-col gap-1">
             <span class="font-medium text-muted flex items-center justify-between">
               <span>Birth Year</span>
               <span class="text-[10px] text-primary tabular-nums">{ageYears} yrs</span>
@@ -881,7 +881,7 @@
             />
           </label>
 
-          <label class="space-y-1">
+          <label class="flex flex-col gap-1">
             <span class="font-medium text-muted block">Exact Birth Date (opt.)</span>
             <input
               type="date"
@@ -891,7 +891,7 @@
             />
           </label>
 
-          <div class="space-y-1">
+          <div class="flex flex-col gap-1">
             <span class="font-medium text-muted block">Biological Sex</span>
             <Select
               ariaLabel="Biological sex for BMR equation"
@@ -904,7 +904,7 @@
 
           <!-- Height (Imperial ft/in OR Metric cm) -->
           {#if unitSystem === 'imperial'}
-            <div class="space-y-1">
+            <div class="flex flex-col gap-1">
               <span class="font-medium text-muted flex items-center justify-between">
                 <span>Height</span>
                 <span class="text-[10px] text-muted tabular-nums">{Math.round(heightCm)} cm</span>
@@ -940,7 +940,7 @@
               </div>
             </div>
           {:else}
-            <label class="space-y-1">
+            <label class="flex flex-col gap-1">
               <span class="font-medium text-muted flex items-center justify-between">
                 <span>Height (cm)</span>
                 <span class="text-[10px] text-muted tabular-nums">
@@ -962,7 +962,7 @@
 
           <!-- Weight (Imperial lbs OR Metric kg) -->
           {#if unitSystem === 'imperial'}
-            <label class="space-y-1">
+            <label class="flex flex-col gap-1">
               <span class="font-medium text-muted flex items-center justify-between">
                 <span>Weight (lbs)</span>
                 <span class="text-[10px] text-muted tabular-nums">{weightKg.toFixed(1)} kg</span>
@@ -979,7 +979,7 @@
               />
             </label>
           {:else}
-            <label class="space-y-1">
+            <label class="flex flex-col gap-1">
               <span class="font-medium text-muted flex items-center justify-between">
                 <span>Weight (kg)</span>
                 <span class="text-[10px] text-muted tabular-nums">{kgToLbs(weightKg)} lbs</span>
@@ -1384,8 +1384,8 @@
             </div>
 
             {#if useCustomOverride}
-              <div class="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-2 border-t border-border">
-                <label class="space-y-1">
+              <div class="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-2 border-t border-border items-end">
+                <label class="flex flex-col gap-1">
                   <span class="text-[11px] text-muted">Daily Calories (kcal)</span>
                   <input
                     type="number"
@@ -1397,7 +1397,7 @@
                     class="h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-fg tabular-nums"
                   />
                 </label>
-                <label class="space-y-1">
+                <label class="flex flex-col gap-1">
                   <span class="text-[11px] text-muted">Protein (g)</span>
                   <input
                     type="number"
@@ -1408,7 +1408,7 @@
                     class="h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-fg tabular-nums"
                   />
                 </label>
-                <label class="space-y-1">
+                <label class="flex flex-col gap-1">
                   <span class="text-[11px] text-muted">Carbs (g)</span>
                   <input
                     type="number"
@@ -1419,7 +1419,7 @@
                     class="h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-fg tabular-nums"
                   />
                 </label>
-                <label class="space-y-1">
+                <label class="flex flex-col gap-1">
                   <span class="text-[11px] text-muted">Fat (g)</span>
                   <input
                     type="number"
@@ -1430,7 +1430,7 @@
                     class="h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-fg tabular-nums"
                   />
                 </label>
-                <label class="space-y-1">
+                <label class="flex flex-col gap-1">
                   <span class="text-[11px] text-muted">Fiber (g)</span>
                   <input
                     type="number"

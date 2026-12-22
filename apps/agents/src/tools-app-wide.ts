@@ -147,7 +147,7 @@ export function isPediatricMember(member: {
   birthYear?: number | null
 } | null | undefined): boolean {
   if (!member) return false
-  if (member.role === 'child' || member.isManagedProfile || member.goalKind === 'child_growth') {
+  if (member.role === 'child' || member.goalKind === 'child_growth') {
     return true
   }
   if (typeof member.birthYear === 'number' && member.birthYear > 1900) {
