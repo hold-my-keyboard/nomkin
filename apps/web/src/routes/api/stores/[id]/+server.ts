@@ -2,6 +2,7 @@ import type { RequestHandler } from './$types'
 import { localStores } from '@meal-plan/db'
 import { and, eq } from 'drizzle-orm'
 import { z } from 'zod'
+import { normalizeSafeHttpUrl } from '$lib/client/store-links'
 import { requireHousehold } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
 import { ApiError, apiOk, handleApiError, isUuid, parseJsonBody } from '$lib/server/http'
@@ -18,7 +19,7 @@ const UpdateStoreSchema = z.object({
   latitude: z.number().min(-90).max(90).nullable().optional(),
   longitude: z.number().min(-180).max(180).nullable().optional(),
   distanceMiles: z.number().min(0).max(500).nullable().optional(),
-  websiteUrl: z.string().url().nullable().optional(),
+  websiteUrl: z.string().trim().max(500).nullable().optional(),
   supportsPickup: z.boolean().optional(),
   supportsDelivery: z.boolean().optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
@@ -42,7 +43,17 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
     if (body.latitude !== undefined) updates.latitude = body.latitude
     if (body.longitude !== undefined) updates.longitude = body.longitude
     if (body.distanceMiles !== undefined) updates.distanceMiles = body.distanceMiles
-    if (body.websiteUrl !== undefined) updates.websiteUrl = body.websiteUrl
+    if (body.websiteUrl !== undefined) {
+      if (body.websiteUrl && body.websiteUrl.trim()) {
+        const safeUrl = normalizeSafeHttpUrl(body.websiteUrl)
+        if (!safeUrl) {
+          throw new ApiError(400, 'Website URL must be a valid http(s) link')
+        }
+        updates.websiteUrl = safeUrl
+      } else {
+        updates.websiteUrl = null
+      }
+    }
     if (body.supportsPickup !== undefined) updates.supportsPickup = body.supportsPickup
     if (body.supportsDelivery !== undefined) updates.supportsDelivery = body.supportsDelivery
     if (body.metadata !== undefined) updates.metadata = body.metadata

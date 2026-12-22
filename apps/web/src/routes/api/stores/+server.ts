@@ -104,10 +104,12 @@ export const POST: RequestHandler = async ({ locals, request }) => {
         )[0]
       : undefined
 
-    // Best-effort geocode for manual/custom stores that include an address or postal code without lat/lng
+    // Geocode the store location when the request has an address and no latitude or longitude.
+    // If the geocode fails, the store saves with no coordinates.
     if (latitude === null || longitude === null) {
-      const geoQuery = [body.address?.trim(), body.zipCode?.trim()].filter(Boolean).join(', ')
-      if (geoQuery) {
+      const cleanAddress = body.address?.trim() ?? ''
+      if (cleanAddress) {
+        const geoQuery = [cleanAddress, body.zipCode?.trim()].filter(Boolean).join(', ')
         const effectiveCountry =
           normalizeCountryCode(hh?.countryCode) ?? inferCountryFromTimeZone(hh?.timezone)
         const geo = await geocodePostalCode(geoQuery, { countryCode: effectiveCountry }).catch(() => null)
