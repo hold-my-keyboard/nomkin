@@ -116,8 +116,9 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
             throw new ApiError(409, 'This invite has already been accepted', { code: 'INVITE_USED' })
           }
 
+          let boundMember = false
           if (validInvite.memberId) {
-            await tx
+            const [updated] = await tx
               .update(householdMembers)
               .set({ userId: createdUser.id, pendingEmail: null, updatedAt: new Date() })
               .where(
@@ -127,7 +128,33 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
                   isNull(householdMembers.userId),
                 ),
               )
-          } else {
+              .returning({ id: householdMembers.id })
+            boundMember = Boolean(updated)
+          }
+
+          if (!boundMember) {
+            const [pending] = await tx
+              .select({ id: householdMembers.id })
+              .from(householdMembers)
+              .where(
+                and(
+                  eq(householdMembers.householdId, validInvite.householdId),
+                  isNull(householdMembers.userId),
+                  sql`lower(${householdMembers.pendingEmail}) = ${normalizedEmail}`,
+                ),
+              )
+              .limit(1)
+            if (pending) {
+              const [updated] = await tx
+                .update(householdMembers)
+                .set({ userId: createdUser.id, pendingEmail: null, updatedAt: new Date() })
+                .where(and(eq(householdMembers.id, pending.id), isNull(householdMembers.userId)))
+                .returning({ id: householdMembers.id })
+              boundMember = Boolean(updated)
+            }
+          }
+
+          if (!boundMember) {
             const defaults = computeMemberTargets({ role: 'adult', goalKind: 'maintain' })
             await tx.insert(householdMembers).values({
               householdId: validInvite.householdId,

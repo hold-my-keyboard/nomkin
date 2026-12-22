@@ -1,5 +1,5 @@
 import type { RequestHandler } from './$types'
-import { householdInvites, households } from '@meal-plan/db'
+import { householdInvites, householdMembers, households } from '@meal-plan/db'
 import { eq } from 'drizzle-orm'
 import { verifySignedInviteToken } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
@@ -17,9 +17,11 @@ export const GET: RequestHandler = async ({ params }) => {
       .select({
         invite: householdInvites,
         householdName: households.name,
+        memberDisplayName: householdMembers.displayName,
       })
       .from(householdInvites)
       .innerJoin(households, eq(householdInvites.householdId, households.id))
+      .leftJoin(householdMembers, eq(householdInvites.memberId, householdMembers.id))
       .where(eq(householdInvites.token, token))
       .limit(1)
 
@@ -37,6 +39,7 @@ export const GET: RequestHandler = async ({ params }) => {
         householdId: hit.invite.householdId,
         householdName: hit.householdName,
         email: hit.invite.email,
+        memberDisplayName: hit.memberDisplayName ?? null,
         expiresAt: hit.invite.expiresAt,
         expired,
         accepted,
