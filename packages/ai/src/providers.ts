@@ -691,7 +691,6 @@ export const AGENT_ROSTER: readonly AgentRoleDefinition[] = [
       'list_cookbooks',
       'search_dish_families',
       'hunt_recipes',
-      'import_recipe_url',
       'match_recipe_to_stores',
       'get_store_deals',
       'get_meal_plan',

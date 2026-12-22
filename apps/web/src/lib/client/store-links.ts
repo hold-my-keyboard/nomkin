@@ -1,7 +1,4 @@
-/**
- * Safe external link builders for discovered and saved store locations
- * (Google Maps place lookup + validated http/https website URLs).
- */
+/** Builds a Google Maps search URL and a validated http(s) website URL for a store. */
 
 export interface StoreLinkTarget {
   name?: string | null
@@ -34,11 +31,9 @@ export function normalizeSafeHttpUrl(rawUrl: string | null | undefined): string 
 }
 
 /**
- * Builds a Google Maps search URL for a store so users can inspect Street View,
- * photos, hours, and reviews in a new tab.
- *
- * Uses `name + address` when an address is present (best match for Google Maps business cards),
- * otherwise combines `name` with `lat,lng`, or falls back to coordinates/name alone.
+ * Returns a Google Maps search URL from the first query that the store data gives:
+ * `name, address`, `name lat,lng`, `lat,lng`, the address, then the name.
+ * Returns `null` when the store has none of these.
  */
 export function buildGoogleMapsUrl(target: StoreLinkTarget): string | null {
   const name = target.name?.trim() || ''

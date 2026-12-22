@@ -67,9 +67,8 @@ function formatIanaTimeZoneLabel(tz: string): string {
 }
 
 /**
- * Returns selectable IANA timezone options: curated regional zones (including Mexico/Guadalajara)
- * first, plus any extra/browser timezones and all runtime-supported `Intl.supportedValuesOf('timeZone')`
- * zones so every valid IANA timezone in the world can be chosen.
+ * Returns the valid `extraTimeZones` first, then `CURATED_TIMEZONE_OPTIONS`, then each other zone
+ * from `Intl.supportedValuesOf('timeZone')`, with no duplicates.
  */
 export function listTimeZoneOptions(
   extraTimeZones: ReadonlyArray<string | null | undefined> = [],

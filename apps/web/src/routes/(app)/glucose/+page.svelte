@@ -181,7 +181,7 @@
   let savingA1c = $state(false)
   let a1cInputEl = $state<HTMLInputElement | null>(null)
 
-  // Auto-select first diabetic member when session loads
+  // Selects the active member if diabetic, else the first diabetic member, else the active member, else the first member.
   $effect(() => {
     const members = appState.members
     if (members.length === 0) return
@@ -288,7 +288,7 @@
     return Number.isFinite(k) && k >= 0.6 ? classifyKetones(k) : null
   })
 
-  // Auto-open extra details when entering an urgent/low or >=250 reading so rescue carbs or ketones are right there
+  // Opens the details drawer when the value is below the member's target low or at or above their very high threshold.
   $effect(() => {
     if (isEnteredLow || isEnteredVeryHigh) {
       drawerOpen = true

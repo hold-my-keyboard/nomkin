@@ -3,6 +3,7 @@
     COUNTRY_OPTIONS,
     DIABETES_TYPE_LABELS,
     calculateDailyTargets,
+    extractConditionTermsFromAllergies,
     formatGlucoseValue,
     getCountryOption,
     hasDiabetesManagement,
@@ -10,6 +11,7 @@
     inferCountryFromTimeZone,
     listTimeZoneOptions,
     normalizeDiabetesProfile,
+    resolveEffectiveDietaryInstructions,
     type DinnerwareProfile,
   } from '@meal-plan/domain'
   import {
@@ -22,6 +24,7 @@
   } from '@meal-plan/ui'
   import {
     Activity,
+    AlertTriangle,
     Check,
     ChevronDown,
     ChevronRight,
@@ -35,6 +38,7 @@
     RotateCcw,
     Ruler,
     Save,
+    ShieldCheck,
     Sprout,
     Trash2,
     UserPlus,
@@ -48,6 +52,11 @@
     createDiabetesDraft,
     type DiabetesProfileDraft,
   } from '$lib/components/DiabetesProfileEditor.svelte'
+  import DietaryInstructionsEditor, {
+    buildDietaryInstructionsPayload,
+    createDietaryInstructionsDraft,
+    type DietaryInstructionsDraft,
+  } from '$lib/components/DietaryInstructionsEditor.svelte'
 
   const EQUIPMENT_LIST = [
     { id: 'oven', label: 'Oven' },
@@ -228,6 +237,9 @@
     customFiberG: number
     diabetesOpen: boolean
     diabetes: DiabetesProfileDraft
+    dietaryOpen: boolean
+    dietaryDirty: boolean
+    dietary: DietaryInstructionsDraft
   }>({
     displayName: '',
     birthYear: 1990,
@@ -248,8 +260,12 @@
     customFiberG: 30,
     diabetesOpen: false,
     diabetes: createDiabetesDraft(),
+    dietaryOpen: false,
+    dietaryDirty: false,
+    dietary: createDietaryInstructionsDraft(),
   })
   let savingMember = $state(false)
+  let regeneratingMemberDietary = $state(false)
 
   // New Dinnerware Profile form
   let plateName = $state('')
@@ -259,6 +275,22 @@
   let plateDepth = $state<string>('')
 
   const canEdit = $derived(appState.isHouseholdAdmin)
+  const memberDietaryRuleCount = $derived(
+    memberDraft.dietary.exclusions.length +
+      memberDraft.dietary.limits.length +
+      memberDraft.dietary.preferences.length,
+  )
+
+  function splitCsv(s: string): string[] {
+    return s
+      .split(',')
+      .map((x) => x.trim())
+      .filter(Boolean)
+  }
+
+  const allergyConditionHints = $derived(
+    extractConditionTermsFromAllergies(splitCsv(memberDraft.allergiesText)),
+  )
 
   const previewTargets = $derived.by(() => {
     const ageYears = Math.max(2, new Date().getFullYear() - (memberDraft.birthYear || 1990))
@@ -547,6 +579,35 @@
       customFiberG: savedFib,
       diabetesOpen: hasDiabetesManagement(m),
       diabetes: createDiabetesDraft(m.diabetesProfileJson),
+      dietaryOpen: false,
+      dietaryDirty: false,
+      dietary: createDietaryInstructionsDraft(resolveEffectiveDietaryInstructions(m)),
+    }
+  }
+
+  async function regenerateMemberDietary(id: string) {
+    if (!canEdit || regeneratingMemberDietary) return
+    regeneratingMemberDietary = true
+    try {
+      const res = await api.updateMember(id, {
+        regenerateDietaryInstructions: true,
+      })
+      if (res.member) {
+        memberDraft.dietary = createDietaryInstructionsDraft(
+          resolveEffectiveDietaryInstructions(res.member),
+        )
+        memberDraft.dietaryDirty = false
+        members = members.map((m) => (m.id === id ? res.member : m))
+      }
+      await appState.refreshSession()
+      appState.pushToast('Regenerated AI-safe dietary instructions from profile', 'success')
+    } catch (err) {
+      appState.pushToast(
+        err instanceof Error ? err.message : 'Failed to regenerate dietary instructions',
+        'danger',
+      )
+    } finally {
+      regeneratingMemberDietary = false
     }
   }
 
@@ -575,11 +636,6 @@
     const targetMember = members.find((m) => m.id === id)
     const kid = targetMember ? isMemberChild(targetMember) : false
     savingMember = true
-    const splitCsv = (s: string) =>
-      s
-        .split(',')
-        .map((x) => x.trim())
-        .filter(Boolean)
     try {
       const targetPatch =
         !kid && memberDraft.useCustomOverride
@@ -612,6 +668,9 @@
         medicalNotes: splitCsv(memberDraft.medicalNotesText),
         dietaryPreferences: splitCsv(memberDraft.dietaryPrefsText),
         diabetesProfileJson: buildDiabetesProfilePayload(memberDraft.diabetes),
+        ...(memberDraft.dietaryDirty
+          ? { dietaryInstructionsJson: buildDietaryInstructionsPayload(memberDraft.dietary) }
+          : {}),
       })
       editingMemberId = null
       appState.pushToast('Updated family profile, targets & diabetes settings', 'success')
@@ -718,7 +777,7 @@
         />
       </label>
       <label class="space-y-1">
-        <span class="text-muted">Weekly Grocery Budget</span>
+        <span class="text-muted">Weekly Grocery Budget (USD)</span>
         <input
           type="number"
           bind:value={hhBudgetDollars}
@@ -1103,15 +1162,33 @@
                     />
                   {/if}
                 </div>
-                <label class="sm:col-span-3 space-y-1">
-                  <span class="text-muted">Allergies (comma-separated)</span>
-                  <input
-                    type="text"
-                    bind:value={memberDraft.allergiesText}
-                    placeholder="peanuts, shellfish"
-                    class="h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-fg"
-                  />
-                </label>
+                <div class="sm:col-span-3 space-y-1">
+                  <label class="block space-y-1">
+                    <span class="text-muted">Allergies (comma-separated)</span>
+                    <input
+                      type="text"
+                      bind:value={memberDraft.allergiesText}
+                      placeholder="peanuts, shellfish"
+                      class="h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-fg"
+                    />
+                  </label>
+                  {#if allergyConditionHints.length > 0}
+                    <p
+                      role="note"
+                      class="flex items-start gap-1.5 rounded-lg border border-warning/35 bg-warning/10 px-2.5 py-1.5 text-[11px] leading-snug text-warning"
+                    >
+                      <AlertTriangle class="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                      <span>
+                        Tip: {allergyConditionHints.join(', ')}
+                        {allergyConditionHints.length === 1
+                          ? ' looks like a medical condition'
+                          : ' look like medical conditions'} — consider putting conditions in
+                        <strong class="font-semibold">Medical / Clinical Notes</strong> instead. We&apos;ll still
+                        translate {allergyConditionHints.length === 1 ? 'it' : 'them'} into safe dietary restrictions if you save here.
+                      </span>
+                    </p>
+                  {/if}
+                </div>
                 <label class="sm:col-span-3 space-y-1">
                   <span class="text-muted">Dislikes (comma-separated)</span>
                   <input
@@ -1166,6 +1243,44 @@
                 {#if memberDraft.diabetesOpen}
                   <div class="border-t border-border bg-surface-raised/40 p-3">
                     <DiabetesProfileEditor bind:draft={memberDraft.diabetes} />
+                  </div>
+                {/if}
+              </div>
+
+              <!-- Collapsible Dietary Instructions (AI-Safe Summary) -->
+              <div class="rounded-xl border border-border bg-surface overflow-hidden">
+                <button
+                  type="button"
+                  onclick={() => (memberDraft.dietaryOpen = !memberDraft.dietaryOpen)}
+                  class="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left font-semibold text-fg hover:bg-hover transition cursor-pointer"
+                >
+                  <span class="flex flex-wrap items-center gap-2">
+                    <ShieldCheck class="h-3.5 w-3.5 text-success" />
+                    Dietary Instructions (AI-Safe Summary)
+                    <Badge tone={memberDietaryRuleCount > 0 ? 'success' : 'neutral'}>
+                      {memberDietaryRuleCount > 0
+                        ? `${memberDietaryRuleCount} rule${memberDietaryRuleCount === 1 ? '' : 's'}`
+                        : 'Auto'}
+                    </Badge>
+                    {#if memberDraft.dietaryDirty}
+                      <Badge tone="warning">Edited</Badge>
+                    {/if}
+                  </span>
+                  {#if memberDraft.dietaryOpen}
+                    <ChevronDown class="h-4 w-4 text-muted" />
+                  {:else}
+                    <ChevronRight class="h-4 w-4 text-muted" />
+                  {/if}
+                </button>
+                {#if memberDraft.dietaryOpen}
+                  <div class="border-t border-border bg-surface-raised/40 p-3">
+                    <DietaryInstructionsEditor
+                      bind:draft={memberDraft.dietary}
+                      compact={true}
+                      regenerating={regeneratingMemberDietary}
+                      onchange={() => (memberDraft.dietaryDirty = true)}
+                      onRegenerate={() => regenerateMemberDietary(member.id)}
+                    />
                   </div>
                 {/if}
               </div>

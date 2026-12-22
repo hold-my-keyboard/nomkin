@@ -1236,8 +1236,8 @@
                         <input
                           type="number"
                           step="any"
-                          min="0.1"
-                          max="6"
+                          min="0"
+                          max="20"
                           bind:value={draft.portion}
                           aria-label={`${m.displayName} portion multiplier`}
                           class="h-8 w-16 rounded-lg border border-input bg-surface-raised px-2 text-center text-xs font-semibold tabular-nums text-fg"

@@ -8,6 +8,7 @@ import {
   validatePublicHttpUrl,
 } from '@meal-plan/crawler'
 import type { RegisteredTool } from './types'
+import { isUrlAllowedInTurn, recordAllowedUrls, wrapUntrustedWebText } from './web-safety'
 
 export const CHALLENGE_RE =
   /(verify you are human|just a moment\.\.\.|attention required! \| cloudflare|robot or human\?|press & hold|recaptcha|hcaptcha|turnstile)/i
@@ -142,13 +143,29 @@ export const searchWebTool: RegisteredTool = {
       ctx.providers.resolveKagiApiKey(),
       ctx.providers.resolveSearxngUrl(),
     ])
-    return await crawlerSearchWeb({
+    const res = await crawlerSearchWeb({
       query: args.query,
       limit: args.limit,
       kagiApiKey,
       searxngUrl,
       includeEnrich: args.includeEnrich,
     })
+    const hits = Array.isArray(res.hits) ? res.hits : []
+    const results = Array.isArray(
+      (res as { results?: Array<{ url?: string; imageUrl?: string; thumbnail?: string; thumbnailUrl?: string }> }).results,
+    )
+      ? (res as { results?: Array<{ url?: string; imageUrl?: string; thumbnail?: string; thumbnailUrl?: string }> }).results!
+      : []
+    recordAllowedUrls(ctx, [
+      ...hits.flatMap((h) => [
+        h?.url,
+        h?.thumbnailUrl,
+        (h as { imageUrl?: string; thumbnail?: string })?.imageUrl,
+        (h as { thumbnail?: string })?.thumbnail,
+      ]),
+      ...results.flatMap((r) => [r?.url, r?.imageUrl, r?.thumbnail, r?.thumbnailUrl]),
+    ])
+    return res
   },
 }
 
@@ -161,8 +178,17 @@ export const extractPageTool: RegisteredTool = {
     },
     required: ['url'],
   },
-  async execute(rawArgs) {
+  async execute(rawArgs, ctx) {
     const args = z.object({ url: z.string().url() }).parse(rawArgs)
+    if (!isUrlAllowedInTurn(args.url, ctx)) {
+      return {
+        ok: false,
+        url: args.url,
+        blocked: true,
+        error:
+          'Blocked URL: extract_page can only fetch URLs explicitly present in the user message or returned by a search tool in this turn.',
+      }
+    }
     try {
       const res = await safePublicFetch(args.url, {
         method: 'GET',
@@ -208,6 +234,8 @@ export const extractPageTool: RegisteredTool = {
         normalizeImageCandidate(product?.imageUrl, res.finalUrl) ??
         extractPageImageUrl(html, res.finalUrl)
 
+      recordAllowedUrls(ctx, [res.finalUrl, imageUrl, product?.imageUrl, recipe?.imageUrl])
+
       return {
         ok: true,
         url: res.finalUrl,
@@ -216,7 +244,8 @@ export const extractPageTool: RegisteredTool = {
         imageUrl,
         product: product ? { ...product, imageUrl: imageUrl ?? product.imageUrl } : product,
         recipe,
-        textExcerpt: text.slice(0, 6000),
+        textExcerpt: wrapUntrustedWebText(text.slice(0, 6000), res.finalUrl),
+        untrustedWebData: true,
         totalLength: text.length,
       }
     } catch (error) {
@@ -253,6 +282,15 @@ export const browserSessionTool: RegisteredTool = {
     try {
       if (args.action === 'open') {
         if (!args.url) return { ok: false, error: 'url is required for browser_session open' }
+        if (!isUrlAllowedInTurn(args.url, ctx)) {
+          return {
+            ok: false,
+            url: args.url,
+            blocked: true,
+            error:
+              'Blocked URL: browser_session can only open URLs explicitly present in the user message or returned by a search tool in this turn.',
+          }
+        }
         const check = validatePublicHttpUrl(args.url)
         if (!check.ok) return { ok: false, blocked: true, error: check.reason }
         return await ctx.browserClient.open(sessionId, check.url.toString())

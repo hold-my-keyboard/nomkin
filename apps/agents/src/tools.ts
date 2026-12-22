@@ -104,6 +104,7 @@ import {
   normalizeImageCandidate,
   searchWebTool,
 } from './tools/web'
+import { isUrlAllowedInTurn, recordAllowedUrls, wrapUntrustedWebText } from './tools/web-safety'
 
 export type {
   LoggedItemSummary,
@@ -540,6 +541,27 @@ async function resolveSearxngForImages(ctx: ToolExecutionContext): Promise<strin
  * TOOL DEFINITIONS
  * ============================================================================ */
 
+function collectProductUrls(items: readonly unknown[]): Array<string | null | undefined> {
+  const urls: Array<string | null | undefined> = []
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as {
+      imageUrl?: string | null
+      sourceUrl?: string | null
+      url?: string | null
+      productUrl?: string | null
+      listings?: Array<{ productUrl?: string | null }>
+    }
+    urls.push(rec.imageUrl, rec.sourceUrl, rec.url, rec.productUrl)
+    if (Array.isArray(rec.listings)) {
+      for (const l of rec.listings) {
+        urls.push(l?.productUrl)
+      }
+    }
+  }
+  return urls
+}
+
 const searchCatalogTool: RegisteredTool = {
   name: 'search_catalog',
   parameters: {
@@ -588,6 +610,7 @@ const searchCatalogTool: RegisteredTool = {
           new Promise<never>((_, rej) => setTimeout(() => rej(new Error('MEILI_TIMEOUT')), 1500)),
         ])
         if (meiliRes.hits.length > 0) {
+          recordAllowedUrls(ctx, collectProductUrls(meiliRes.hits))
           return {
             ok: true,
             source: 'meilisearch',
@@ -658,6 +681,7 @@ const searchCatalogTool: RegisteredTool = {
     )
 
     if (dbHits.length > 0) {
+      recordAllowedUrls(ctx, collectProductUrls(dbHits))
       return {
         ok: true,
         source: ctx.dbRuntime.getDb() ? 'postgres' : 'memory',
@@ -672,6 +696,7 @@ const searchCatalogTool: RegisteredTool = {
         try {
           const off = await lookupOpenFoodFactsByBarcode(cleanUpc)
           if (off) {
+            recordAllowedUrls(ctx, collectProductUrls([off]))
             return {
               ok: true,
               source: 'openfoodfacts',
@@ -692,6 +717,7 @@ const searchCatalogTool: RegisteredTool = {
               (args.minProteinG === undefined || u.proteinG >= args.minProteinG),
           )
           if (filtered.length > 0) {
+            recordAllowedUrls(ctx, collectProductUrls(filtered))
             return {
               ok: true,
               source: 'usda',
@@ -863,8 +889,35 @@ const saveProductCardTool: RegisteredTool = {
       args.externalId?.trim() ||
       (cleanUpc ? `upc:${cleanUpc}` : `ai:${slugify(`${cleanBrand ?? ''}-${cleanName}`)}`)
 
+    // Defense 3: enforce turn-scoped URL allowlist on imageUrl, sourceUrl, and storeListing.productUrl
+    // BEFORE any outbound fetch (verifyImageUrl / findProductImage / sourcePageImage) or persistence.
+    const blockedUrls: string[] = []
+
+    let safeImageUrlInput: string | null = args.imageUrl?.trim() || null
+    if (safeImageUrlInput) {
+      const normalizedCandidate = normalizeImageCandidate(safeImageUrlInput)
+      const allowedRaw = isUrlAllowedInTurn(safeImageUrlInput, ctx)
+      const allowedNorm = normalizedCandidate ? isUrlAllowedInTurn(normalizedCandidate, ctx) : false
+      if (!allowedRaw && !allowedNorm) {
+        blockedUrls.push(safeImageUrlInput)
+        safeImageUrlInput = null
+      }
+    }
+
+    let safeSourceUrl: string | null = args.sourceUrl?.trim() || null
+    if (safeSourceUrl && !isUrlAllowedInTurn(safeSourceUrl, ctx)) {
+      blockedUrls.push(safeSourceUrl)
+      safeSourceUrl = null
+    }
+
+    let safeStoreProductUrl: string | null = args.storeListing?.productUrl?.trim() || null
+    if (safeStoreProductUrl && !isUrlAllowedInTurn(safeStoreProductUrl, ctx)) {
+      blockedUrls.push(safeStoreProductUrl)
+      safeStoreProductUrl = null
+    }
+
     // Resolve a real product photo: provided URL (verified live) → existing card photo → auto-discovery cascade
-    let resolvedImageUrl: string | null = normalizeImageCandidate(args.imageUrl ?? null)
+    let resolvedImageUrl: string | null = normalizeImageCandidate(safeImageUrlInput)
     let imageSource: ProductImageSource | 'provided' | 'existing' | null = resolvedImageUrl ? 'provided' : null
     if (resolvedImageUrl && productImageAutofindEnabled()) {
       const hostOk = !WATERMARKED_IMAGE_HOST_RE.test(resolvedImageUrl)
@@ -906,7 +959,7 @@ const saveProductCardTool: RegisteredTool = {
         name: cleanName,
         brand: cleanBrand,
         upc: cleanUpc,
-        sourceUrl: args.sourceUrl ?? args.storeListing?.productUrl ?? null,
+        sourceUrl: safeSourceUrl ?? safeStoreProductUrl ?? null,
         searxngUrl: await resolveSearxngForImages(ctx),
         timeoutMs: 18_000,
       })
@@ -923,7 +976,7 @@ const saveProductCardTool: RegisteredTool = {
           storeId: listingStoreId,
           chainSlug: normChainSlug,
           storeProductId: args.storeListing.storeProductId ?? null,
-          productUrl: args.storeListing.productUrl ?? null,
+          productUrl: safeStoreProductUrl,
           priceCents: args.storeListing.priceCents ?? null,
           salePriceCents: args.storeListing.salePriceCents ?? null,
           aisleHint: args.storeListing.aisleHint ?? null,
@@ -1216,6 +1269,7 @@ const saveProductCardTool: RegisteredTool = {
       imageSource,
       matchedIngredientTerms: analysis.matchedTerms,
       unitPricing,
+      ...(blockedUrls.length > 0 ? { blockedUrls } : {}),
     }
   },
 }
@@ -1333,6 +1387,23 @@ const researchProductTool: RegisteredTool = {
             timeoutMs: 15_000,
           })
     }
+
+    const webHits =
+      web && typeof web === 'object' && Array.isArray((web as { hits?: unknown[] }).hits)
+        ? (web as { hits: Array<{ url?: string | null; thumbnailUrl?: string | null; imageUrl?: string | null }> }).hits
+        : []
+    const webResults =
+      web && typeof web === 'object' && Array.isArray((web as { results?: unknown[] }).results)
+        ? (web as { results: Array<{ url?: string | null; thumbnailUrl?: string | null; imageUrl?: string | null }> }).results
+        : []
+
+    recordAllowedUrls(ctx, [
+      suggestedImage?.imageUrl,
+      ...offCandidates.map((c) => c.imageUrl),
+      ...collectProductUrls(catalog.products),
+      ...webHits.flatMap((h) => [h?.url, h?.thumbnailUrl, h?.imageUrl]),
+      ...webResults.flatMap((r) => [r?.url, r?.thumbnailUrl, r?.imageUrl]),
+    ])
 
     return {
       ok: true,
@@ -1857,6 +1928,15 @@ const importRecipeUrlTool: RegisteredTool = {
   },
   async execute(rawArgs, ctx) {
     const args = z.object({ url: z.string().url() }).parse(rawArgs)
+    if (!isUrlAllowedInTurn(args.url, ctx)) {
+      return {
+        ok: false,
+        url: args.url,
+        blocked: true,
+        error:
+          'Blocked URL: import_recipe_url can only fetch URLs explicitly present in the user message or returned by a search tool in this turn.',
+      }
+    }
     const extracted = (await extractPageTool.execute({ url: args.url }, ctx)) as {
       ok: boolean
       blocked?: boolean
@@ -1933,7 +2013,15 @@ const importRecipeUrlTool: RegisteredTool = {
       },
     )
 
-    return { ok: true, recipe: saved }
+    return {
+      ok: true,
+      recipe: saved,
+      untrustedWebData: true,
+      untrustedSummary: wrapUntrustedWebText(
+        [r.title, ...r.ingredients, ...r.instructions].filter(Boolean).join('\n'),
+        args.url,
+      ),
+    }
   },
 }
 

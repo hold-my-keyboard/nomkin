@@ -107,6 +107,10 @@ export interface ToolExecutionContext {
   rejectedStores?: ScoutRejectedStore[]
   onStoreFound?: (store: ScoutDiscoveredStore) => void
   onStoresRejected?: (entries: ScoutRejectedStore[]) => void
+  /** Tools enabled in the active turn (Defense 2: redact raw medical data when web tools are present). */
+  enabledToolNames?: ReadonlySet<string>
+  /** Turn-scoped normalized URL allowlist (Defense 3: user message URLs + search tool result URLs). */
+  allowedFetchUrls?: Set<string>
   trace: AgentTraceEntry[]
 }
 

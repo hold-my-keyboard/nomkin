@@ -23,7 +23,10 @@ import {
   hasDiabetesManagement,
   mmolToMgdl,
   normalizeDiabetesProfile,
+  resolveEffectiveDietaryInstructions,
   type DiabetesProfile,
+  type DietaryInstructions,
+  type GlucoseRangeLevel,
   type GlucoseReadingContext,
   type GlucoseReadingPoint,
   type GlucoseSource,
@@ -38,9 +41,47 @@ import {
 } from '../timezone'
 import { getAppWideMemoryStore, isPediatricMember } from '../tools-app-wide'
 import type { RegisteredTool, ToolExecutionContext } from './types'
+import { hasWebToolInTurn } from './web-safety'
 
 export const CLINICAL_SAFETY_NOTE =
   'Tracking & pattern visibility only — never calculate, prescribe, or modify insulin doses.'
+
+/**
+ * Builds a clinical safety alert for web-tool turns using the member's
+ * classification level and standard clinical cutoffs while omitting profile-
+ * specific values (target range, custom thresholds, preferred unit, and
+ * diagnosis labels) from the returned text.
+ */
+function buildWebSafeGlucoseAlert(
+  level: GlucoseRangeLevel,
+  valueMgDl: number,
+  ketonesMmol: number | null,
+): string | null {
+  let glucoseAlert: string | null = null
+  if (level === 'urgent_low' || valueMgDl < 54) {
+    glucoseAlert =
+      'Urgent low blood glucose alert. Follow your care team’s emergency low protocol immediately (fast-acting carbohydrates if conscious and able to swallow, recheck in 15 minutes; seek emergency medical help immediately if severe or unresponsive).'
+  } else if (level === 'low' || valueMgDl < 70) {
+    glucoseAlert =
+      'Low blood glucose alert. Standard 15-15 guidance: consider 15g fast-acting carbohydrates (glucose tabs, 4 oz juice) and recheck blood glucose in 15 minutes per your care plan.'
+  } else if (level === 'very_high' || valueMgDl >= 250) {
+    glucoseAlert =
+      'Very high blood glucose alert. Check blood or urine ketones, hydrate with water, and follow your care team’s high-glucose / sick-day action plan.'
+  }
+
+  let ketoneAlert: string | null = null
+  if (typeof ketonesMmol === 'number' && Number.isFinite(ketonesMmol)) {
+    if (ketonesMmol >= 3.0) {
+      ketoneAlert = `Urgent blood ketones (${ketonesMmol.toFixed(1)} mmol/L ≥3.0). High DKA risk — seek urgent medical evaluation immediately and follow your care team’s emergency sick-day protocol.`
+    } else if (ketonesMmol >= 1.5) {
+      ketoneAlert = `Elevated blood ketones (${ketonesMmol.toFixed(1)} mmol/L ≥1.5). Hydrate with water, contact your care team promptly, and follow your sick-day / ketone action plan.`
+    } else if (ketonesMmol >= 0.6) {
+      ketoneAlert = `Trace/moderate blood ketones (${ketonesMmol.toFixed(1)} mmol/L ≥0.6). Hydrate with water, monitor symptoms, and recheck ketones per your care plan.`
+    }
+  }
+
+  return [glucoseAlert, ketoneAlert].filter(Boolean).join(' ') || null
+}
 
 export interface MemGlucoseReading {
   id: string
@@ -123,6 +164,7 @@ interface ResolvedHouseholdMember {
   medicalNotes: string[]
   dietaryPreferences: string[]
   diabetesProfileJson: DiabetesProfile | null
+  dietaryInstructionsJson: DietaryInstructions | null
 }
 
 async function listHouseholdMembers(ctx: ToolExecutionContext): Promise<ResolvedHouseholdMember[]> {
@@ -150,6 +192,7 @@ async function listHouseholdMembers(ctx: ToolExecutionContext): Promise<Resolved
         medicalNotes: m.medicalNotes ?? [],
         dietaryPreferences: m.dietaryPreferences ?? [],
         diabetesProfileJson: m.diabetesProfileJson ?? null,
+        dietaryInstructionsJson: m.dietaryInstructionsJson ?? null,
       }))
   }
 
@@ -178,6 +221,7 @@ async function listHouseholdMembers(ctx: ToolExecutionContext): Promise<Resolved
         medicalNotes: r.medicalNotes ?? [],
         dietaryPreferences: r.dietaryPreferences ?? [],
         diabetesProfileJson: r.diabetesProfileJson ?? null,
+        dietaryInstructionsJson: r.dietaryInstructionsJson ?? null,
       }))
     },
     memFallback,
@@ -354,11 +398,66 @@ export const getDiabetesProfileTool: RegisteredTool = {
       .parse(rawArgs ?? {})
 
     const members = await listHouseholdMembers(ctx)
-    const diabeticMembers = members.filter((m) => hasDiabetesManagement(m)).map(formatMemberDiabetesView)
-
     const wantsAll =
       (!args.memberId && !args.memberName) ||
       args.memberName?.trim().toLowerCase() === 'all'
+
+    if (hasWebToolInTurn(ctx)) {
+      const webRedactionNote =
+        'Raw medical and diabetes records are withheld in web-capable turns. Use the condition-free dietaryInstructions below, or view raw clinical profiles on /glucose or in a non-web session.'
+      if (wantsAll) {
+        const activeMember = ctx.memberId ? members.find((m) => m.id === ctx.memberId) : undefined
+        return {
+          ok: true,
+          scope: args.memberName?.trim().toLowerCase() === 'all' ? 'all' : 'household',
+          redactedForWebContext: true,
+          note: webRedactionNote,
+          activeMember: activeMember
+            ? {
+                memberId: activeMember.id,
+                displayName: activeMember.displayName,
+                role: activeMember.role,
+                dietaryInstructions: resolveEffectiveDietaryInstructions(activeMember),
+              }
+            : null,
+          members: members.map((m) => ({
+            memberId: m.id,
+            displayName: m.displayName,
+            role: m.role,
+            dietaryInstructions: resolveEffectiveDietaryInstructions(m),
+          })),
+          url: '/glucose',
+        }
+      }
+
+      const resolvedWeb = resolveMemberFromList(members, {
+        memberId: args.memberId,
+        memberName: args.memberName,
+        activeMemberId: ctx.memberId,
+        preferDiabeticFallback: false,
+      })
+      if (!resolvedWeb.member) {
+        return {
+          ok: false,
+          redactedForWebContext: true,
+          error: resolvedWeb.error ?? 'Household member not found.',
+          availableMembers: members.map((m) => ({ id: m.id, displayName: m.displayName })),
+        }
+      }
+      return {
+        ok: true,
+        scope: 'member',
+        redactedForWebContext: true,
+        note: webRedactionNote,
+        memberId: resolvedWeb.member.id,
+        displayName: resolvedWeb.member.displayName,
+        role: resolvedWeb.member.role,
+        dietaryInstructions: resolveEffectiveDietaryInstructions(resolvedWeb.member),
+        url: '/glucose',
+      }
+    }
+
+    const diabeticMembers = members.filter((m) => hasDiabetesManagement(m)).map(formatMemberDiabetesView)
 
     if (wantsAll) {
       const activeMember = ctx.memberId ? members.find((m) => m.id === ctx.memberId) : undefined
@@ -446,6 +545,32 @@ export const getGlucoseSummaryTool: RegisteredTool = {
       .parse(rawArgs ?? {})
 
     const members = await listHouseholdMembers(ctx)
+    if (hasWebToolInTurn(ctx)) {
+      const resolvedWeb = resolveMemberFromList(members, {
+        memberId: args.memberId,
+        memberName: args.memberName,
+        activeMemberId: ctx.memberId,
+        preferDiabeticFallback: false,
+      })
+      if (!resolvedWeb.member) {
+        return {
+          ok: false,
+          redactedForWebContext: true,
+          error: resolvedWeb.error ?? 'No household member found.',
+          availableMembers: members.map((m) => ({ id: m.id, displayName: m.displayName })),
+        }
+      }
+      return {
+        ok: true,
+        redactedForWebContext: true,
+        note: 'Raw glucose readings, insulin logs, A1C labs, and diabetes profiles are withheld in web-capable turns. Use the condition-free dietaryInstructions below, or view raw readings on /glucose or in a non-web session.',
+        memberId: resolvedWeb.member.id,
+        memberName: resolvedWeb.member.displayName,
+        dietaryInstructions: resolveEffectiveDietaryInstructions(resolvedWeb.member),
+        url: '/glucose',
+      }
+    }
+
     const resolved = resolveMemberFromList(members, {
       memberId: args.memberId,
       memberName: args.memberName,
@@ -761,15 +886,19 @@ export const logGlucoseReadingTool: RegisteredTool = {
       }
     }
 
+    const webTurn = hasWebToolInTurn(ctx)
     const target = resolved.member
     const profile = normalizeDiabetesProfile(target.diabetesProfileJson)
-    const effectiveUnit = args.unit ?? profile.glucoseUnit ?? 'mg/dL'
+    const effectiveUnit = args.unit ?? profile.glucoseUnit
     const valueMgDl = effectiveUnit === 'mmol/L' ? mmolToMgdl(args.value) : Math.round(args.value)
 
     if (valueMgDl < 20 || valueMgDl > 750) {
       return {
         ok: false,
-        error: `Blood glucose reading ${args.value} ${effectiveUnit} (${valueMgDl} mg/dL) is outside valid physiological range (20–750 mg/dL). Please check the unit or value.`,
+        error:
+          webTurn && !args.unit
+            ? `Blood glucose reading ${args.value} is outside valid physiological range. Please check the value and specify the unit.`
+            : `Blood glucose reading ${args.value} ${effectiveUnit} (${valueMgDl} mg/dL) is outside valid physiological range (20–750 mg/dL). Please check the unit or value.`,
       }
     }
 
@@ -779,7 +908,6 @@ export const logGlucoseReadingTool: RegisteredTool = {
       timeZone: ctx.timeZone,
     })
 
-    const classification = classifyGlucoseLevel(valueMgDl, profile)
     const householdId = ctx.householdId!
 
     const saved = await ctx.dbRuntime.runSafe(
@@ -856,6 +984,36 @@ export const logGlucoseReadingTool: RegisteredTool = {
       },
     )
 
+    const classification = classifyGlucoseLevel(valueMgDl, profile)
+    const ketoneClassification = classifyKetones(saved.ketonesMmol)
+
+    if (webTurn) {
+      const webSafetyAlert = buildWebSafeGlucoseAlert(
+        classification.level,
+        valueMgDl,
+        saved.ketonesMmol,
+      )
+      return {
+        ok: true,
+        redactedForWebContext: true,
+        reading: {
+          id: saved.id,
+          memberId: target.id,
+          memberName: target.displayName,
+          readingDate: saved.readingDate,
+          readingTime: saved.readingTime,
+          valueMgDl: saved.valueMgDl,
+          context: saved.context,
+          source: saved.source,
+          carbsConsumedG: saved.carbsConsumedG,
+          rescueCarbsG: saved.rescueCarbsG,
+          ketonesMmol: saved.ketonesMmol,
+        },
+        safetyAlert: webSafetyAlert,
+        clinicalSafetyNote: CLINICAL_SAFETY_NOTE,
+      }
+    }
+
     // Adds a ketone reminder to any reading >= 250 mg/dL that has no alert from the member's thresholds,
     // and appends DKA guidance whenever elevated blood ketones are logged.
     const glucoseAlert =
@@ -863,7 +1021,7 @@ export const logGlucoseReadingTool: RegisteredTool = {
       (valueMgDl >= 250
         ? 'High glucose (≥250 mg/dL). For Type 1 diabetes, check blood or urine ketones, hydrate with water, and follow your care team’s high-glucose / sick-day action plan.'
         : null)
-    const ketoneAlert = classifyKetones(saved.ketonesMmol)?.safetyAlert ?? null
+    const ketoneAlert = ketoneClassification?.safetyAlert ?? null
     const safetyAlert = [glucoseAlert, ketoneAlert].filter(Boolean).join(' ') || null
 
     return {
@@ -962,13 +1120,15 @@ export const logInsulinDoseTool: RegisteredTool = {
       }
     }
 
+    const webTurn = hasWebToolInTurn(ctx)
     const target = resolved.member
     const profile = normalizeDiabetesProfile(target.diabetesProfileJson)
+    const explicitInsulinName = args.insulinName?.trim() || null
     const defaultInsulinName =
-      args.insulinName ??
+      explicitInsulinName ??
       (args.insulinKind === 'basal'
-        ? (profile.basalInsulinName ?? undefined)
-        : (profile.rapidInsulinName ?? undefined))
+        ? (profile.basalInsulinName ?? null)
+        : (profile.rapidInsulinName ?? null))
 
     const { recordedAt: administeredAt, dateIso: logDate, timeHHMM: logTime } = resolveTimestamp({
       dateStr: args.logDate,
@@ -1055,6 +1215,25 @@ export const logInsulinDoseTool: RegisteredTool = {
         return rec
       },
     )
+
+    if (webTurn) {
+      return {
+        ok: true,
+        redactedForWebContext: true,
+        insulinLog: {
+          id: saved.id,
+          memberId: target.id,
+          memberName: target.displayName,
+          logDate: saved.logDate,
+          logTime: saved.logTime,
+          insulinKind: saved.insulinKind,
+          insulinName: explicitInsulinName,
+          units: saved.units,
+          carbsCoveredG: saved.carbsCoveredG,
+        },
+        clinicalSafetyNote: CLINICAL_SAFETY_NOTE,
+      }
+    }
 
     return {
       ok: true,

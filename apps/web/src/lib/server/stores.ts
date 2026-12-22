@@ -68,13 +68,13 @@ export function inferChainAndRole(name: string, tags?: Record<string, string>): 
   if (lower.includes('soriana')) {
     return { chainSlug: 'soriana', storeRole: 'primary', supportsPickup: true, supportsDelivery: true }
   }
-  if (lower.includes('chedraui') || lower.includes('super che')) {
+  if (lower.includes('chedraui') || /\bsuper\s?che\b/.test(lower)) {
     return { chainSlug: 'chedraui', storeRole: 'primary', supportsPickup: true, supportsDelivery: true }
   }
   if (lower.includes('la comer') || lower.includes('lacomer') || lower.includes('fresko') || lower.includes('city market')) {
     return { chainSlug: slugifyStoreName(name), storeRole: 'primary', supportsPickup: true, supportsDelivery: true }
   }
-  if (/\bh-?e-?b\b/.test(lower) || lower.includes('casa ley') || lower.includes('calimax') || lower.includes('alsuper') || lower.includes('al super') || lower.includes('carrefour') || lower.includes('mercadona') || lower.includes('tesco')) {
+  if (/\bh-?e-?b\b/.test(lower) || lower.includes('casa ley') || lower.includes('calimax') || /\bal\s?super\b/.test(lower) || lower.includes('carrefour') || lower.includes('mercadona') || lower.includes('tesco')) {
     return { chainSlug: slugifyStoreName(name), storeRole: 'primary', supportsPickup: true, supportsDelivery: true }
   }
   if (lower.includes('bodega aurrera') || lower.includes('bodega aurrerá') || lower.includes('aurrera') || lower.includes('aurrerá') || lower.includes('tiendas 3b') || /\b3b\b/.test(lower) || lower.includes('tiendas neto') || /\bbara\b/.test(lower)) {
@@ -158,21 +158,9 @@ export function inferChainAndRole(name: string, tags?: Record<string, string>): 
     }
   }
   if (
-    amenity === 'marketplace' ||
-    shop === 'farm' ||
-    lower.includes('farmers market') ||
-    lower.includes("farmer's market") ||
-    lower.includes('farm stand') ||
-    lower.includes('farm market') ||
-    lower.includes('farm produce') ||
-    lower.includes('fruit market') ||
-    lower.includes('orchard') ||
     lower.includes('tianguis') ||
     lower.includes('mercado de abastos') ||
-    lower.includes('mercado municipal') ||
-    /\bcsa\b/.test(lower) ||
-    /\bfarm\b/.test(lower) ||
-    lower.includes('homestead')
+    lower.includes('mercado municipal')
   ) {
     return {
       chainSlug: 'farmers-market',
@@ -193,6 +181,27 @@ export function inferChainAndRole(name: string, tags?: Record<string, string>): 
     return {
       chainSlug: slugifyStoreName(name),
       storeRole: 'specialty',
+      supportsPickup: false,
+      supportsDelivery: false,
+    }
+  }
+  if (
+    amenity === 'marketplace' ||
+    shop === 'farm' ||
+    lower.includes('farmers market') ||
+    lower.includes("farmer's market") ||
+    lower.includes('farm stand') ||
+    lower.includes('farm market') ||
+    lower.includes('farm produce') ||
+    lower.includes('fruit market') ||
+    lower.includes('orchard') ||
+    /\bcsa\b/.test(lower) ||
+    /\bfarm\b/.test(lower) ||
+    lower.includes('homestead')
+  ) {
+    return {
+      chainSlug: 'farmers-market',
+      storeRole: 'farmers_market',
       supportsPickup: false,
       supportsDelivery: false,
     }

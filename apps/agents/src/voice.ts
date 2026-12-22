@@ -13,6 +13,12 @@ import type { AgentRunner } from './runner'
 import { resolveEffectiveTimeZone } from './timezone'
 import { buildPiTools, dispatchTool, type ToolExecutionContext } from './tools'
 import {
+  WEB_CAPABLE_TOOL_NAMES,
+  extractUrlsFromText,
+  normalizeUrlForAllowlist,
+  wrapUntrustedWebText,
+} from './tools/web-safety'
+import {
   buildFoodLogTools,
   executeLogMealCapture,
   getSolidifyEnqueuer,
@@ -42,6 +48,10 @@ export interface VoiceSessionRequest {
 export interface VoiceToolCallRequest {
   name: string
   args: Record<string, unknown>
+  agentId?: string
+  userMessage?: string
+  enabledToolNames?: string[]
+  allowedFetchUrls?: string[]
   householdId?: string
   memberId?: string
   timeZone?: string
@@ -236,6 +246,23 @@ export function createVoiceService(params: {
       }
     }
 
+    const agentIdForTools = req.agentId?.trim() || 'kitchen-chat'
+    const agentCfgForTools =
+      req.enabledToolNames === undefined
+        ? await providers.getAgentConfig(agentIdForTools).catch(() => null)
+        : null
+    const enabledToolSet = new Set<string>(
+      req.enabledToolNames ??
+        Object.entries(agentCfgForTools?.enabledTools ?? {})
+          .filter(([, on]) => Boolean(on))
+          .map(([name]) => name),
+    )
+    const allowedFetchUrls = new Set<string>(extractUrlsFromText(req.userMessage ?? ''))
+    for (const rawUrl of req.allowedFetchUrls ?? []) {
+      const normalized = normalizeUrlForAllowlist(rawUrl)
+      if (normalized) allowedFetchUrls.add(normalized)
+    }
+
     const toolCtx: ToolExecutionContext = {
       dbRuntime: params.dbRuntime,
       providers,
@@ -247,6 +274,8 @@ export function createVoiceService(params: {
       sessionId: req.sessionId || `voice-${Date.now()}`,
       collectedProductCards: [],
       collectedLoggedItems: [],
+      enabledToolNames: enabledToolSet,
+      allowedFetchUrls,
       trace: [],
     }
 
@@ -329,11 +358,14 @@ export function createVoiceService(params: {
     }
 
     const res = await dispatchTool(normalizedName, rawArgs, toolCtx)
+    const safeOutput = WEB_CAPABLE_TOOL_NAMES.has(normalizedName)
+      ? wrapUntrustedWebText(res.output, normalizedName)
+      : res.output
     return {
       ok: res.ok,
       toolName: normalizedName,
       raw: res.raw,
-      output: res.output,
+      output: safeOutput,
       ...(res.ok ? {} : { error: typeof (res.raw as { error?: unknown })?.error === 'string' ? String((res.raw as { error?: string }).error) : 'Tool failed' }),
     }
   }
@@ -449,12 +481,17 @@ export function createVoiceService(params: {
       enabledTools.push('log_meal_capture')
     }
 
+    const enabledToolSet = new Set(enabledTools)
+    const hasWebTools = enabledTools.some((t) => WEB_CAPABLE_TOOL_NAMES.has(t))
     const registry = await docsManager.getEffectiveRegistry()
     const templateValues = await runner.buildHouseholdTemplateValues({
       householdId: req.householdId,
       memberId: req.memberId,
       timeZone: resolveEffectiveTimeZone(req.timeZone),
       voiceMode: true,
+      agentId: agentCfg.agentId,
+      enabledToolNames: enabledToolSet,
+      hasWebTools,
     })
     const instructions = docsManager.renderAgentSystemPrompt({
       agentId: agentCfg.agentId,

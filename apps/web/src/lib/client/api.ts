@@ -15,6 +15,7 @@ import type {
   AggregatedMealPlanNeed,
   ComputedRollupMacros,
   DiabetesProfile,
+  DietaryInstructions,
   DinnerwareProfile,
   GroceryAisle,
   MealPlanMemberTweak,
@@ -122,6 +123,7 @@ export interface HouseholdMemberDTO {
   medicalNotes: string[]
   dietaryPreferences: string[]
   diabetesProfileJson?: DiabetesProfile | null
+  dietaryInstructionsJson?: DietaryInstructions | null
 }
 
 export interface SessionMeResponse {
@@ -1127,6 +1129,7 @@ export const api = {
         dailyFiberTargetG?: number | null
       } | null
       recalculateTargets?: boolean
+      regenerateDietaryInstructions?: boolean
     },
   ) {
     return request<{ ok: boolean; member: HouseholdMemberDTO }>(`/api/household/members/${encodeURIComponent(id)}`, {
