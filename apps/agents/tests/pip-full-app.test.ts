@@ -9,6 +9,7 @@ import {
 import { AGENT_ROSTER } from '@meal-plan/ai'
 import { BrowserServiceClient } from '@meal-plan/crawler'
 import { createAgentsApp } from '../src/app'
+import { isPediatricMember } from '../src/tools-app-wide'
 import { PARALLEL_READ_ONLY_TOOLS, type AgentStreamEvent } from '../src/runner'
 import { dispatchTool, TOOL_REGISTRY, type ToolExecutionContext } from '../src/tools'
 import { formatDateInTimeZone, formatIsoInTimeZone } from '../src/timezone'
@@ -894,5 +895,13 @@ describe('Pip Full-App Tools, Family Messaging & Bulletproof Runner', () => {
     expect(body.response).not.toContain('5:15 PM')
 
     await app.close()
+  })
+
+  test('8. isPediatricMember does not treat managed adults as children', () => {
+    expect(isPediatricMember({ role: 'adult', isManagedProfile: true, birthYear: 1985, goalKind: 'maintain' })).toBe(false)
+    expect(isPediatricMember({ role: 'adult', isManagedProfile: false, birthYear: 1962, goalKind: 'maintain' })).toBe(false)
+    expect(isPediatricMember({ role: 'child', isManagedProfile: true, birthYear: 2019, goalKind: 'child_growth' })).toBe(true)
+    expect(isPediatricMember({ role: 'adult', isManagedProfile: false, birthYear: new Date().getFullYear() - 10 })).toBe(true)
+    expect(isPediatricMember({ role: 'adult', goalKind: 'child_growth' })).toBe(true)
   })
 })

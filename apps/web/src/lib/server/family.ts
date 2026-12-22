@@ -5,6 +5,16 @@ import {
   type GoalKind,
   type TargetCalculation,
 } from '@meal-plan/domain'
+import { z } from 'zod'
+
+/**
+ * Optional email field for household member profiles: accepts omitted, null,
+ * empty/whitespace string (normalized to null), or a valid email address.
+ */
+export const OptionalMemberEmailSchema = z.preprocess(
+  (v) => (typeof v === 'string' && v.trim() === '' ? null : v),
+  z.string().trim().email().nullable().optional(),
+)
 
 export interface MemberBiometricDraft {
   role: 'owner' | 'adult' | 'child'

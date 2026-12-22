@@ -13,7 +13,7 @@ import {
   verifySignedInviteToken,
   verifySignedSessionCookie,
 } from '../src/lib/server/auth'
-import { computeMemberTargets } from '../src/lib/server/family'
+import { OptionalMemberEmailSchema, computeMemberTargets } from '../src/lib/server/family'
 import {
   ApiError,
   buildExtensionCorsHeaders,
@@ -169,6 +169,33 @@ describe('Family Profiles & Pediatric Safety Guardrails', () => {
     expect(adult.targetCalculation.mode).toBe('adult')
     expect(adult.dailyCalorieTarget).toBeGreaterThanOrEqual(1500)
     expect(adult.dailyProteinTargetG).toBeGreaterThanOrEqual(150)
+  })
+
+  test('OptionalMemberEmailSchema allows blank/null/omitted emails for profile-only family members', () => {
+    expect(OptionalMemberEmailSchema.parse(undefined)).toBeUndefined()
+    expect(OptionalMemberEmailSchema.parse(null)).toBeNull()
+    expect(OptionalMemberEmailSchema.parse('')).toBeNull()
+    expect(OptionalMemberEmailSchema.parse('   ')).toBeNull()
+    expect(OptionalMemberEmailSchema.parse(' mom@example.com ')).toBe('mom@example.com')
+    expect(OptionalMemberEmailSchema.safeParse('not-an-email').success).toBe(false)
+  })
+
+  test('non-login adult profile keeps adult targets instead of pediatric defaults', () => {
+    const adultNoLogin = computeMemberTargets({
+      role: 'adult',
+      isManagedProfile: false,
+      birthYear: 1962,
+      sex: 'female',
+      heightCm: 165,
+      weightKg: 68,
+      activityLevel: 'light',
+      goalKind: 'maintain',
+    })
+    expect(adultNoLogin.isPediatric).toBe(false)
+    expect(adultNoLogin.effectiveRole).toBe('adult')
+    expect(adultNoLogin.effectiveGoalKind).toBe('maintain')
+    expect(adultNoLogin.targetCalculation.mode).toBe('adult')
+    expect(adultNoLogin.targetCalculation.bmr).not.toBeNull()
   })
 })
 

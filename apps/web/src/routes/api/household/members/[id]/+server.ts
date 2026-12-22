@@ -15,7 +15,7 @@ import {
   haveDietaryInputsChanged,
   syncDailyTargetLimitsInDietaryInstructions,
 } from '$lib/server/dietary-instructions'
-import { computeMemberTargets } from '$lib/server/family'
+import { OptionalMemberEmailSchema, computeMemberTargets } from '$lib/server/family'
 import { ApiError, apiOk, handleApiError, isUuid, parseJsonBody } from '$lib/server/http'
 import { householdScope } from '$lib/server/providers'
 
@@ -29,7 +29,7 @@ const CustomTargetOverridesSchema = z.object({
 
 const UpdateMemberSchema = z.object({
   displayName: z.string().trim().min(1).max(100).optional(),
-  pendingEmail: z.string().trim().email().nullable().optional(),
+  pendingEmail: OptionalMemberEmailSchema,
   role: z.enum(['owner', 'adult', 'child']).optional(),
   isManagedProfile: z.boolean().optional(),
   birthYear: z.number().int().min(1900).max(new Date().getFullYear()).nullable().optional(),
