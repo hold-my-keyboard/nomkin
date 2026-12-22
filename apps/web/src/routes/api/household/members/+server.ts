@@ -1,12 +1,19 @@
 import type { RequestHandler } from './$types'
 import { householdMembers, users } from '@meal-plan/db'
-import { DiabetesProfileSchema, normalizeDiabetesProfile } from '@meal-plan/domain'
+import {
+  DiabetesProfileSchema,
+  DietaryInstructionsSchema,
+  normalizeDiabetesProfile,
+  sanitizeDietaryInstructions,
+} from '@meal-plan/domain'
 import { and, asc, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireHousehold, requireHouseholdAdmin } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
+import { generateMemberDietaryInstructions } from '$lib/server/dietary-instructions'
 import { computeMemberTargets } from '$lib/server/family'
 import { apiOk, handleApiError, parseJsonBody } from '$lib/server/http'
+import { householdScope } from '$lib/server/providers'
 
 const CustomTargetOverridesSchema = z.object({
   dailyCalorieTarget: z.number().int().min(1200).max(10000).nullable().optional(),
@@ -44,6 +51,8 @@ const CreateMemberSchema = z.object({
   medicalNotes: z.array(z.string().trim().min(1)).default([]),
   dietaryPreferences: z.array(z.string().trim().min(1)).default([]),
   diabetesProfileJson: DiabetesProfileSchema.nullable().optional(),
+  dietaryInstructionsJson: DietaryInstructionsSchema.nullable().optional(),
+  regenerateDietaryInstructions: z.boolean().optional(),
 })
 
 export const GET: RequestHandler = async ({ locals }) => {
@@ -150,6 +159,35 @@ export const POST: RequestHandler = async ({ locals, request }) => {
       }
     }
 
+    const normalizedDiabetes =
+      body.diabetesProfileJson === undefined || body.diabetesProfileJson === null
+        ? null
+        : normalizeDiabetesProfile(body.diabetesProfileJson)
+
+    const dietaryInstructionsJson =
+      body.dietaryInstructionsJson != null && !body.regenerateDietaryInstructions
+        ? sanitizeDietaryInstructions(body.dietaryInstructionsJson)
+        : await generateMemberDietaryInstructions({
+            householdId,
+            scope: householdScope(householdId),
+            member: {
+              role: computed.effectiveRole,
+              isManagedProfile,
+              goalKind: computed.effectiveGoalKind,
+              birthYear: body.birthYear ?? null,
+              dailyCalorieTarget: computed.dailyCalorieTarget,
+              dailyProteinTargetG: computed.dailyProteinTargetG,
+              dailyCarbsTargetG: computed.dailyCarbsTargetG,
+              dailyFatTargetG: computed.dailyFatTargetG,
+              dailyFiberTargetG: computed.dailyFiberTargetG,
+              allergies: body.allergies,
+              dislikes: body.dislikes,
+              medicalNotes: body.medicalNotes,
+              dietaryPreferences: body.dietaryPreferences,
+              diabetesProfileJson: normalizedDiabetes,
+            },
+          })
+
     const [created] = await db
       .insert(householdMembers)
       .values({
@@ -176,10 +214,8 @@ export const POST: RequestHandler = async ({ locals, request }) => {
         dislikes: body.dislikes,
         medicalNotes: body.medicalNotes,
         dietaryPreferences: body.dietaryPreferences,
-        diabetesProfileJson:
-          body.diabetesProfileJson === undefined || body.diabetesProfileJson === null
-            ? null
-            : normalizeDiabetesProfile(body.diabetesProfileJson),
+        diabetesProfileJson: normalizedDiabetes,
+        dietaryInstructionsJson,
       })
       .returning()
 

@@ -11,6 +11,7 @@
     kgToLbs,
     lbsToKg,
     normalizeDiabetesProfile,
+    resolveEffectiveDietaryInstructions,
     type ActivityLevel,
     type GoalKind,
   } from '@meal-plan/domain'
@@ -59,6 +60,11 @@
     createDiabetesDraft,
     type DiabetesProfileDraft,
   } from '$lib/components/DiabetesProfileEditor.svelte'
+  import DietaryInstructionsEditor, {
+    buildDietaryInstructionsPayload,
+    createDietaryInstructionsDraft,
+    type DietaryInstructionsDraft,
+  } from '$lib/components/DietaryInstructionsEditor.svelte'
 
   type UnitSystem = 'imperial' | 'metric'
 
@@ -208,7 +214,10 @@
   let showMethodology = $state(false)
   let savingProfile = $state(false)
   let savingDiabetes = $state(false)
+  let savingDietary = $state(false)
+  let regeneratingDietary = $state(false)
   let diabetesDraft = $state<DiabetesProfileDraft>(createDiabetesDraft())
+  let dietaryDraft = $state<DietaryInstructionsDraft>(createDietaryInstructionsDraft())
   let hydratedMemberId = $state<string | null>(null)
   let birthDate = $state('')
   let sfxEnabled = $state(false)
@@ -290,6 +299,7 @@
         Math.abs(savedFib - formula.fiberG) > 4)
     useCustomOverride = diverges
     diabetesDraft = createDiabetesDraft(m.diabetesProfileJson)
+    dietaryDraft = createDietaryInstructionsDraft(resolveEffectiveDietaryInstructions(m))
   }
 
   $effect(() => {
@@ -476,9 +486,15 @@
       const memberData = (await memberRes.json().catch(() => ({}))) as {
         ok?: boolean
         error?: string
+        member?: HouseholdMemberDTO
       }
       if (!memberRes.ok || memberData.ok === false) {
         throw new Error(memberData.error ?? `Could not save profile (HTTP ${memberRes.status})`)
+      }
+      if (memberData.member) {
+        dietaryDraft = createDietaryInstructionsDraft(
+          resolveEffectiveDietaryInstructions(memberData.member),
+        )
       }
 
       // 2. Sync Account Display Name + Theme + Unit System via PATCH /api/auth/me
@@ -525,15 +541,68 @@
     if (!myMember || !canEditProfile || savingDiabetes) return
     savingDiabetes = true
     try {
-      await api.updateMember(myMember.id, {
+      const res = await api.updateMember(myMember.id, {
         diabetesProfileJson: buildDiabetesProfilePayload(diabetesDraft),
       })
+      if (res.member) {
+        dietaryDraft = createDietaryInstructionsDraft(
+          resolveEffectiveDietaryInstructions(res.member),
+        )
+      }
       await appState.refreshSession()
       appState.pushToast('Saved Diabetes & Blood Sugar Profile', 'success')
     } catch (err) {
       appState.pushToast(err instanceof Error ? err.message : 'Failed to save diabetes profile', 'danger')
     } finally {
       savingDiabetes = false
+    }
+  }
+
+  async function saveDietaryInstructions() {
+    if (!myMember || !canEditProfile || savingDietary) return
+    savingDietary = true
+    try {
+      const res = await api.updateMember(myMember.id, {
+        dietaryInstructionsJson: buildDietaryInstructionsPayload(dietaryDraft),
+      })
+      if (res.member) {
+        dietaryDraft = createDietaryInstructionsDraft(
+          resolveEffectiveDietaryInstructions(res.member),
+        )
+      }
+      await appState.refreshSession()
+      appState.pushToast('Saved Dietary Instructions (AI-Safe Summary)', 'success')
+    } catch (err) {
+      appState.pushToast(
+        err instanceof Error ? err.message : 'Failed to save dietary instructions',
+        'danger',
+      )
+    } finally {
+      savingDietary = false
+    }
+  }
+
+  async function regenerateDietaryInstructions() {
+    if (!myMember || !canEditProfile || regeneratingDietary) return
+    regeneratingDietary = true
+    try {
+      const res = await api.updateMember(myMember.id, {
+        regenerateDietaryInstructions: true,
+      })
+      if (res.member) {
+        dietaryDraft = createDietaryInstructionsDraft(
+          resolveEffectiveDietaryInstructions(res.member),
+        )
+      }
+      await appState.refreshSession()
+      appState.pushToast('Regenerated Dietary Instructions from your profile', 'success')
+    } catch (err) {
+      appState.pushToast(
+        err instanceof Error ? err.message : 'Failed to regenerate dietary instructions',
+        'danger',
+      )
+    } finally {
+      regeneratingDietary = false
     }
   }
 
@@ -1522,6 +1591,29 @@
           </p>
         </div>
       {/if}
+    </Card>
+
+    <!-- ======================================================================
+         CARD 5: DIETARY INSTRUCTIONS (AI-SAFE SUMMARY)
+         ====================================================================== -->
+    <Card
+      title="Dietary Instructions (AI-Safe Summary)"
+      subtitle="Condition-free exclusions, nutrient limits, and preferences shared with Meal Planner, Recipe Search, and Kitchen Chat."
+    >
+      {#snippet actions()}
+        <Badge tone="success">
+          <ShieldCheck class="h-3 w-3" /> Privacy-Filtered
+        </Badge>
+      {/snippet}
+
+      <DietaryInstructionsEditor
+        bind:draft={dietaryDraft}
+        readonly={!canEditProfile}
+        saving={savingDietary}
+        regenerating={regeneratingDietary}
+        onSave={canEditProfile ? saveDietaryInstructions : undefined}
+        onRegenerate={canEditProfile ? regenerateDietaryInstructions : undefined}
+      />
     </Card>
   {/if}
 </div>

@@ -104,6 +104,7 @@ import {
   normalizeImageCandidate,
   searchWebTool,
 } from './tools/web'
+import { isUrlAllowedInTurn, wrapUntrustedWebText } from './tools/web-safety'
 
 export type {
   LoggedItemSummary,
@@ -1857,6 +1858,15 @@ const importRecipeUrlTool: RegisteredTool = {
   },
   async execute(rawArgs, ctx) {
     const args = z.object({ url: z.string().url() }).parse(rawArgs)
+    if (!isUrlAllowedInTurn(args.url, ctx)) {
+      return {
+        ok: false,
+        url: args.url,
+        blocked: true,
+        error:
+          'Blocked URL: import_recipe_url can only fetch URLs explicitly present in the user message or returned by a search tool in this turn.',
+      }
+    }
     const extracted = (await extractPageTool.execute({ url: args.url }, ctx)) as {
       ok: boolean
       blocked?: boolean
@@ -1933,7 +1943,15 @@ const importRecipeUrlTool: RegisteredTool = {
       },
     )
 
-    return { ok: true, recipe: saved }
+    return {
+      ok: true,
+      recipe: saved,
+      untrustedWebData: true,
+      untrustedSummary: wrapUntrustedWebText(
+        [r.title, ...r.ingredients, ...r.instructions].filter(Boolean).join('\n'),
+        args.url,
+      ),
+    }
   },
 }
 

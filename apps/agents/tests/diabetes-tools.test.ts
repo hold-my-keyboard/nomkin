@@ -463,12 +463,14 @@ describe('Type 1 Diabetes Tools, Mixed-Household Context & Differentiated Meal P
     await app.close()
   })
 
-  test('7. get_household_overview & buildHouseholdTemplateValues expose mixed-household T1D profile & carb targets', async () => {
+  test('7. get_household_overview, glucose tools & buildHouseholdTemplateValues enforce Pass 2 & Defense 2 across web vs non-web turns', async () => {
     const app = makeTestApp()
     seedMixedHousehold(app)
-    const ctx = makeCtx(app) // logged in as Mom
+    const nonWebCtx = makeCtx(app, {
+      enabledToolNames: new Set(['get_household_overview', 'get_diabetes_profile', 'get_glucose_summary']),
+    }) // logged in as Mom in a non-web session
 
-    const overviewRes = await dispatchTool('get_household_overview', {}, ctx)
+    const overviewRes = await dispatchTool('get_household_overview', {}, nonWebCtx)
     expect(overviewRes.ok).toBe(true)
     const ov = overviewRes.raw as {
       members: Array<{
@@ -477,6 +479,7 @@ describe('Type 1 Diabetes Tools, Mixed-Household Context & Differentiated Meal P
         medicalNotes: string[]
         dietaryPreferences: string[]
         diabetesProfileJson: { diabetesType?: string; perMealCarbTargetG?: number | null } | null
+        dietaryInstructions: { exclusions: string[]; limits: Array<{ nutrient: string; amount: number }> }
       }>
     }
     const billOv = ov.members.find((m) => m.displayName === 'Bill')
@@ -486,47 +489,72 @@ describe('Type 1 Diabetes Tools, Mixed-Household Context & Differentiated Meal P
     expect(billOv!.dietaryPreferences).toEqual(['low-glycemic'])
     expect(billOv!.diabetesProfileJson?.diabetesType).toBe('type1')
     expect(billOv!.diabetesProfileJson?.perMealCarbTargetG).toBe(45)
+    expect(billOv!.dietaryInstructions.exclusions).toContain('tree nuts')
 
-    // When Mom is active on meal-planner, template values include Mom's carbs target AND Bill's T1D profile, allergies & medical notes
+    // In a web-capable turn, Defense 2 redacts raw medical fields from get_household_overview & glucose tools
+    const webCtx = makeCtx(app, {
+      enabledToolNames: new Set(['search_web', 'extract_page', 'get_household_overview', 'get_diabetes_profile']),
+    })
+    const webOverviewRes = await dispatchTool('get_household_overview', {}, webCtx)
+    expect(webOverviewRes.ok).toBe(true)
+    const webOverviewJson = JSON.stringify(webOverviewRes.raw)
+    expect((webOverviewRes.raw as { medicalDataRedactedForWebContext?: boolean }).medicalDataRedactedForWebContext).toBe(true)
+    expect(webOverviewJson).not.toContain('Type 1')
+    expect(webOverviewJson).not.toContain('diabetesProfileJson')
+    expect(webOverviewJson).not.toContain('medicalNotes')
+    expect(webOverviewJson).toContain('tree nuts')
+
+    const webDiabetesRes = await dispatchTool('get_diabetes_profile', { memberName: 'Bill' }, webCtx)
+    expect(webDiabetesRes.ok).toBe(true)
+    expect((webDiabetesRes.raw as { redactedForWebContext?: boolean }).redactedForWebContext).toBe(true)
+    expect(JSON.stringify(webDiabetesRes.raw)).not.toContain('Type 1')
+    expect(JSON.stringify(webDiabetesRes.raw)).not.toContain('Humalog')
+
+    // Pass 2: meal-planner (with hunt_recipes) receives condition-free dietary instructions for Mom & Bill — NEVER raw diagnoses
     const tplPlannerMom = await app.runner.buildHouseholdTemplateValues({
       householdId: HH_ID,
       memberId: MOM_ID,
       userId: MOM_USER_ID,
       timeZone: 'America/New_York',
       agentId: 'meal-planner',
+      enabledToolNames: new Set(['hunt_recipes', 'save_meal_plan']),
     })
-    expect(String(tplPlannerMom.dietaryContext)).toContain('190g carbs')
-    expect(String(tplPlannerMom.dietaryContext)).toContain('Household medical/dietary needs:')
+    expect(String(tplPlannerMom.dietaryContext)).toContain('target 190 g carbohydrates per day')
     expect(String(tplPlannerMom.dietaryContext)).toContain('Bill')
-    expect(String(tplPlannerMom.dietaryContext)).toContain('Diabetes: Type 1')
-    expect(String(tplPlannerMom.dietaryContext)).toContain('per-meal carbs <=45g')
-    expect(String(tplPlannerMom.dietaryContext)).toContain('tree nuts')
+    expect(String(tplPlannerMom.dietaryContext)).toContain('at most 45 g carbohydrates per meal')
+    expect(String(tplPlannerMom.dietaryContext)).toContain('no tree nuts')
+    expect(String(tplPlannerMom.dietaryContext)).not.toContain('Type 1')
+    expect(String(tplPlannerMom.dietaryContext)).not.toContain('Diabetes')
     expect(String(tplPlannerMom.familyMembers)).toContain('Bill')
-    expect(String(tplPlannerMom.familyMembers)).toContain('Diabetes: Type 1')
+    expect(String(tplPlannerMom.familyMembers)).toContain('at most 45 g carbohydrates per meal')
+    expect(String(tplPlannerMom.familyMembers)).not.toContain('Type 1')
 
-    // Web-enabled / non-meal-planner profiles (e.g. kitchen-chat) receive ONLY the active member's data, never other members' medical details
-    const tplChatMom = await app.runner.buildHouseholdTemplateValues({
-      householdId: HH_ID,
-      memberId: MOM_ID,
-      userId: MOM_USER_ID,
-      timeZone: 'America/New_York',
-      agentId: 'kitchen-chat',
-    })
-    expect(String(tplChatMom.dietaryContext)).toContain('190g carbs')
-    expect(String(tplChatMom.dietaryContext)).not.toContain('Household medical/dietary needs:')
-    expect(String(tplChatMom.dietaryContext)).not.toContain('Diabetes: Type 1')
-    expect(String(tplChatMom.dietaryContext)).not.toContain('tree nuts')
-    expect(String(tplChatMom.familyMembers)).toBe('Mom (owner), Bill (adult)')
-
-    // When Bill is active, his own dietaryContext includes his carbs target AND diabetes summary
-    const tplBill = await app.runner.buildHouseholdTemplateValues({
+    // Pass 2: kitchen-chat (web-enabled) also gets condition-free dietary instructions, even when Bill is active
+    const tplChatBill = await app.runner.buildHouseholdTemplateValues({
       householdId: HH_ID,
       memberId: BILL_ID,
       timeZone: 'America/New_York',
       agentId: 'kitchen-chat',
+      enabledToolNames: new Set(['search_web', 'extract_page']),
     })
-    expect(String(tplBill.dietaryContext)).toContain('150g carbs')
-    expect(String(tplBill.dietaryContext)).toContain('Diabetes: Type 1 (target 70-180 mg/dL, per-meal carbs <=45g, snack carbs <=15g, added sugar <=25g)')
+    expect(String(tplChatBill.dietaryContext)).toContain('at most 45 g carbohydrates per meal')
+    expect(String(tplChatBill.dietaryContext)).toContain('at most 150 g carbohydrates per day')
+    expect(String(tplChatBill.dietaryContext)).not.toContain('Type 1')
+    expect(String(tplChatBill.dietaryContext)).not.toContain('Diabetes')
+    expect(String(tplChatBill.dietaryContext)).not.toContain('mg/dL')
+
+    // Non-web clinical context (no web tools, non-meal-planner/kitchen-chat) preserves active member's full clinical summary
+    const tplClinicalBill = await app.runner.buildHouseholdTemplateValues({
+      householdId: HH_ID,
+      memberId: BILL_ID,
+      timeZone: 'America/New_York',
+      agentId: 'glucose-coach',
+      enabledToolNames: new Set(['get_diabetes_profile', 'get_glucose_summary']),
+    })
+    expect(String(tplClinicalBill.dietaryContext)).toContain('150g carbs')
+    expect(String(tplClinicalBill.dietaryContext)).toContain(
+      'Diabetes: Type 1 (target 70-180 mg/dL, per-meal carbs <=45g, snack carbs <=15g, added sugar <=25g)',
+    )
 
     await app.close()
   })

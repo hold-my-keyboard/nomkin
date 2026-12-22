@@ -10,6 +10,7 @@
     inferCountryFromTimeZone,
     listTimeZoneOptions,
     normalizeDiabetesProfile,
+    resolveEffectiveDietaryInstructions,
     type DinnerwareProfile,
   } from '@meal-plan/domain'
   import {
@@ -35,6 +36,7 @@
     RotateCcw,
     Ruler,
     Save,
+    ShieldCheck,
     Sprout,
     Trash2,
     UserPlus,
@@ -48,6 +50,11 @@
     createDiabetesDraft,
     type DiabetesProfileDraft,
   } from '$lib/components/DiabetesProfileEditor.svelte'
+  import DietaryInstructionsEditor, {
+    buildDietaryInstructionsPayload,
+    createDietaryInstructionsDraft,
+    type DietaryInstructionsDraft,
+  } from '$lib/components/DietaryInstructionsEditor.svelte'
 
   const EQUIPMENT_LIST = [
     { id: 'oven', label: 'Oven' },
@@ -228,6 +235,9 @@
     customFiberG: number
     diabetesOpen: boolean
     diabetes: DiabetesProfileDraft
+    dietaryOpen: boolean
+    dietaryDirty: boolean
+    dietary: DietaryInstructionsDraft
   }>({
     displayName: '',
     birthYear: 1990,
@@ -248,8 +258,12 @@
     customFiberG: 30,
     diabetesOpen: false,
     diabetes: createDiabetesDraft(),
+    dietaryOpen: false,
+    dietaryDirty: false,
+    dietary: createDietaryInstructionsDraft(),
   })
   let savingMember = $state(false)
+  let regeneratingMemberDietary = $state(false)
 
   // New Dinnerware Profile form
   let plateName = $state('')
@@ -259,6 +273,11 @@
   let plateDepth = $state<string>('')
 
   const canEdit = $derived(appState.isHouseholdAdmin)
+  const memberDietaryRuleCount = $derived(
+    memberDraft.dietary.exclusions.length +
+      memberDraft.dietary.limits.length +
+      memberDraft.dietary.preferences.length,
+  )
 
   const previewTargets = $derived.by(() => {
     const ageYears = Math.max(2, new Date().getFullYear() - (memberDraft.birthYear || 1990))
@@ -547,6 +566,35 @@
       customFiberG: savedFib,
       diabetesOpen: hasDiabetesManagement(m),
       diabetes: createDiabetesDraft(m.diabetesProfileJson),
+      dietaryOpen: false,
+      dietaryDirty: false,
+      dietary: createDietaryInstructionsDraft(resolveEffectiveDietaryInstructions(m)),
+    }
+  }
+
+  async function regenerateMemberDietary(id: string) {
+    if (!canEdit || regeneratingMemberDietary) return
+    regeneratingMemberDietary = true
+    try {
+      const res = await api.updateMember(id, {
+        regenerateDietaryInstructions: true,
+      })
+      if (res.member) {
+        memberDraft.dietary = createDietaryInstructionsDraft(
+          resolveEffectiveDietaryInstructions(res.member),
+        )
+        memberDraft.dietaryDirty = false
+        members = members.map((m) => (m.id === id ? res.member : m))
+      }
+      await appState.refreshSession()
+      appState.pushToast('Regenerated AI-safe dietary instructions from profile', 'success')
+    } catch (err) {
+      appState.pushToast(
+        err instanceof Error ? err.message : 'Failed to regenerate dietary instructions',
+        'danger',
+      )
+    } finally {
+      regeneratingMemberDietary = false
     }
   }
 
@@ -612,6 +660,9 @@
         medicalNotes: splitCsv(memberDraft.medicalNotesText),
         dietaryPreferences: splitCsv(memberDraft.dietaryPrefsText),
         diabetesProfileJson: buildDiabetesProfilePayload(memberDraft.diabetes),
+        ...(memberDraft.dietaryDirty
+          ? { dietaryInstructionsJson: buildDietaryInstructionsPayload(memberDraft.dietary) }
+          : {}),
       })
       editingMemberId = null
       appState.pushToast('Updated family profile, targets & diabetes settings', 'success')
@@ -1166,6 +1217,44 @@
                 {#if memberDraft.diabetesOpen}
                   <div class="border-t border-border bg-surface-raised/40 p-3">
                     <DiabetesProfileEditor bind:draft={memberDraft.diabetes} />
+                  </div>
+                {/if}
+              </div>
+
+              <!-- Collapsible Dietary Instructions (AI-Safe Summary) -->
+              <div class="rounded-xl border border-border bg-surface overflow-hidden">
+                <button
+                  type="button"
+                  onclick={() => (memberDraft.dietaryOpen = !memberDraft.dietaryOpen)}
+                  class="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left font-semibold text-fg hover:bg-hover transition cursor-pointer"
+                >
+                  <span class="flex flex-wrap items-center gap-2">
+                    <ShieldCheck class="h-3.5 w-3.5 text-success" />
+                    Dietary Instructions (AI-Safe Summary)
+                    <Badge tone={memberDietaryRuleCount > 0 ? 'success' : 'neutral'}>
+                      {memberDietaryRuleCount > 0
+                        ? `${memberDietaryRuleCount} rule${memberDietaryRuleCount === 1 ? '' : 's'}`
+                        : 'Auto'}
+                    </Badge>
+                    {#if memberDraft.dietaryDirty}
+                      <Badge tone="warning">Edited</Badge>
+                    {/if}
+                  </span>
+                  {#if memberDraft.dietaryOpen}
+                    <ChevronDown class="h-4 w-4 text-muted" />
+                  {:else}
+                    <ChevronRight class="h-4 w-4 text-muted" />
+                  {/if}
+                </button>
+                {#if memberDraft.dietaryOpen}
+                  <div class="border-t border-border bg-surface-raised/40 p-3">
+                    <DietaryInstructionsEditor
+                      bind:draft={memberDraft.dietary}
+                      compact={true}
+                      regenerating={regeneratingMemberDietary}
+                      onchange={() => (memberDraft.dietaryDirty = true)}
+                      onRegenerate={() => regenerateMemberDietary(member.id)}
+                    />
                   </div>
                 {/if}
               </div>

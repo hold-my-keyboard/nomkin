@@ -24,11 +24,14 @@ import {
 import {
   aggregateMealPlanNeeds,
   classifyGroceryAisle,
+  containsMedicalConditionTerm,
   isCookingMeasurementUnit,
   normalizeCanonicalIngredientKey,
   parseTypedIngredientLine,
+  resolveEffectiveDietaryInstructions,
   type AggregatedMealPlanNeed,
   type DiabetesProfile,
+  type DietaryInstructions,
   type MealPlanNeedInput,
 } from '@meal-plan/domain'
 import {
@@ -42,6 +45,7 @@ import {
   getCurrentMondayIsoDateInTimeZone,
 } from './timezone'
 import type { RegisteredTool, ToolExecutionContext } from './tools/types'
+import { hasWebToolInTurn } from './tools/web-safety'
 
 /* ============================================================================
  * Shared Memory State for Household / Member / Shopping Tables (Offline Parity)
@@ -79,6 +83,7 @@ export interface StoredHouseholdMemberRecord {
   medicalNotes: string[]
   dietaryPreferences: string[]
   diabetesProfileJson?: DiabetesProfile | null
+  dietaryInstructionsJson?: DietaryInstructions | null
 }
 
 export interface StoredShoppingListRecord {
@@ -212,6 +217,7 @@ function mapDbMemberToRecord(row: typeof householdMembers.$inferSelect): StoredH
     medicalNotes: row.medicalNotes ?? [],
     dietaryPreferences: row.dietaryPreferences ?? [],
     diabetesProfileJson: row.diabetesProfileJson ?? null,
+    dietaryInstructionsJson: row.dietaryInstructionsJson ?? null,
   }
 }
 
@@ -337,6 +343,65 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
 
       const active = data.active
       const activeIsChild = isPediatricMember(active)
+      const webTurn = hasWebToolInTurn(ctx)
+
+      if (webTurn) {
+        return {
+          ok: true,
+          medicalDataRedactedForWebContext: true,
+          household: data.hh ?? {
+            id: effectiveHouseholdId,
+            name: 'Your Family',
+            zipCode: null,
+            maxTravelMiles: 15,
+            weeklyGroceryBudgetCents: null,
+            kitchenEquipment: ['oven', 'stovetop', 'microwave'],
+          },
+          activeMember: active
+            ? {
+                id: active.id,
+                displayName: active.displayName,
+                role: active.role,
+                isManagedProfile: active.isManagedProfile,
+                hasAccount: Boolean(active.userId),
+                birthYear: active.birthYear,
+                sex: active.sex,
+                heightCm: active.heightCm,
+                weightKg: active.weightKg,
+                activityLevel: active.activityLevel,
+                goalKind: active.goalKind,
+                isChildProfile: activeIsChild,
+                dailyTargets: activeIsChild
+                  ? null
+                  : {
+                      dailyCalorieTarget: active.dailyCalorieTarget,
+                      dailyProteinTargetG: active.dailyProteinTargetG,
+                      dailyCarbsTargetG: active.dailyCarbsTargetG,
+                      dailyFatTargetG: active.dailyFatTargetG,
+                      dailyFiberTargetG: active.dailyFiberTargetG,
+                    },
+                dislikes: active.dislikes,
+                dietaryPreferences: active.dietaryPreferences.filter((p) => !containsMedicalConditionTerm(p)),
+                dietaryInstructions: resolveEffectiveDietaryInstructions(active),
+              }
+            : null,
+          members: data.members.map((m) => ({
+            id: m.id,
+            displayName: m.displayName,
+            role: m.role,
+            isManagedProfile: m.isManagedProfile,
+            hasAccount: Boolean(m.userId),
+            dailyCarbsTargetG: m.dailyCarbsTargetG ?? null,
+            dailyFiberTargetG: m.dailyFiberTargetG ?? null,
+            dislikes: m.dislikes,
+            dietaryPreferences: m.dietaryPreferences.filter((p) => !containsMedicalConditionTerm(p)),
+            dietaryInstructions: resolveEffectiveDietaryInstructions(m),
+          })),
+          approvedStores: data.approvedStores,
+          kitchenEquipment: data.hh?.kitchenEquipment ?? ['oven', 'stovetop', 'microwave'],
+          url: '/settings/profile',
+        }
+      }
 
       return {
         ok: true,
@@ -376,6 +441,7 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
               medicalNotes: active.medicalNotes,
               dietaryPreferences: active.dietaryPreferences,
               diabetesProfileJson: active.diabetesProfileJson ?? null,
+              dietaryInstructions: resolveEffectiveDietaryInstructions(active),
             }
           : null,
         members: data.members.map((m) => ({
@@ -391,6 +457,7 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
           medicalNotes: m.medicalNotes,
           dietaryPreferences: m.dietaryPreferences,
           diabetesProfileJson: m.diabetesProfileJson ?? null,
+          dietaryInstructions: resolveEffectiveDietaryInstructions(m),
         })),
         approvedStores: data.approvedStores,
         kitchenEquipment: data.hh?.kitchenEquipment ?? ['oven', 'stovetop', 'microwave'],

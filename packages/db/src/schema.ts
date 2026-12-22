@@ -1,5 +1,6 @@
 import type {
   DiabetesProfile,
+  DietaryInstructions,
   GlucoseReadingContext,
   GlucoseSource,
   InsulinKind,
@@ -198,6 +199,7 @@ export const householdMembers = pgTable(
     medicalNotes: jsonb('medical_notes').$type<string[]>().notNull().default([]),
     dietaryPreferences: jsonb('dietary_preferences').$type<string[]>().notNull().default([]),
     diabetesProfileJson: jsonb('diabetes_profile_json').$type<DiabetesProfile | null>(),
+    dietaryInstructionsJson: jsonb('dietary_instructions_json').$type<DietaryInstructions | null>(),
     archivedAt: timestamp('archived_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),

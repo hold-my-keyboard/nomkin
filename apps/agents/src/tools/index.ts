@@ -21,6 +21,16 @@ import type {
   ToolExecutionContext,
 } from './types'
 import { WEB_TOOLS, browserSessionTool, extractPageTool, searchWebTool } from './web'
+import {
+  UNTRUSTED_WEB_START,
+  WEB_CAPABLE_TOOL_NAMES,
+  extractUrlsFromText,
+  hasWebToolInTurn,
+  isUrlAllowedInTurn,
+  normalizeUrlForAllowlist,
+  recordAllowedUrls,
+  wrapUntrustedWebText,
+} from './web-safety'
 
 export type {
   LoggedItemSummary,
@@ -35,17 +45,25 @@ export type {
 export {
   HOUSEHOLD_SCOPED_TOOL_NAMES,
   TOOL_REGISTRY,
+  UNTRUSTED_WEB_START,
+  WEB_CAPABLE_TOOL_NAMES,
   WEB_TOOLS,
   browserSessionTool,
   buildPiToolsFromRegistry,
   dispatchToolFromRegistry,
   extractPageImageUrl,
   extractPageTool,
+  extractUrlsFromText,
   findProductImage,
   findProductImageUrl,
+  hasWebToolInTurn,
+  isUrlAllowedInTurn,
+  normalizeUrlForAllowlist,
+  recordAllowedUrls,
   searchOpenFoodFactsCandidates,
   searchWebTool,
   verifyImageUrl,
+  wrapUntrustedWebText,
 }
 
 export const buildPiTools: typeof import('../tools').buildPiTools = (params) =>

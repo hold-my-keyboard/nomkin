@@ -1,12 +1,19 @@
 import type { RequestHandler } from './$types'
 import { householdMembers, users } from '@meal-plan/db'
-import { DiabetesProfileSchema, normalizeDiabetesProfile } from '@meal-plan/domain'
+import {
+  DiabetesProfileSchema,
+  DietaryInstructionsSchema,
+  normalizeDiabetesProfile,
+  sanitizeDietaryInstructions,
+} from '@meal-plan/domain'
 import { and, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireHousehold, requireHouseholdAdmin } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
+import { generateMemberDietaryInstructions } from '$lib/server/dietary-instructions'
 import { computeMemberTargets } from '$lib/server/family'
 import { ApiError, apiOk, handleApiError, isUuid, parseJsonBody } from '$lib/server/http'
+import { householdScope } from '$lib/server/providers'
 
 const CustomTargetOverridesSchema = z.object({
   dailyCalorieTarget: z.number().int().min(1200).max(10000).nullable().optional(),
@@ -42,6 +49,8 @@ const UpdateMemberSchema = z.object({
   medicalNotes: z.array(z.string().trim().min(1)).optional(),
   dietaryPreferences: z.array(z.string().trim().min(1)).optional(),
   diabetesProfileJson: DiabetesProfileSchema.nullable().optional(),
+  dietaryInstructionsJson: DietaryInstructionsSchema.nullable().optional(),
+  regenerateDietaryInstructions: z.boolean().optional(),
   recalculateTargets: z.boolean().optional(),
 })
 
@@ -208,6 +217,72 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
       updates.dailyCarbsTargetG = computed.dailyCarbsTargetG
       updates.dailyFatTargetG = computed.dailyFatTargetG
       updates.dailyFiberTargetG = computed.dailyFiberTargetG
+    }
+
+    const dietaryInputsChanged =
+      body.allergies !== undefined ||
+      body.dislikes !== undefined ||
+      body.medicalNotes !== undefined ||
+      body.dietaryPreferences !== undefined ||
+      body.diabetesProfileJson !== undefined ||
+      body.goalKind !== undefined ||
+      body.role !== undefined ||
+      body.birthYear !== undefined ||
+      body.birthDate !== undefined ||
+      body.dailyCalorieTarget !== undefined ||
+      body.dailyProteinTargetG !== undefined ||
+      body.dailyCarbsTargetG !== undefined ||
+      body.dailyFatTargetG !== undefined ||
+      body.dailyFiberTargetG !== undefined ||
+      body.customTargetOverrides !== undefined ||
+      biometricsChanged
+
+    if (body.dietaryInstructionsJson != null && !body.regenerateDietaryInstructions) {
+      updates.dietaryInstructionsJson = sanitizeDietaryInstructions(body.dietaryInstructionsJson)
+    } else if (
+      body.regenerateDietaryInstructions === true ||
+      body.dietaryInstructionsJson === null ||
+      dietaryInputsChanged
+    ) {
+      const mergedMemberForDietary = {
+        role: updates.role ?? existing.role,
+        isManagedProfile: updates.isManagedProfile ?? existing.isManagedProfile,
+        goalKind: updates.goalKind ?? existing.goalKind,
+        birthYear: updates.birthYear !== undefined ? updates.birthYear : existing.birthYear,
+        dailyCalorieTarget:
+          updates.dailyCalorieTarget !== undefined
+            ? updates.dailyCalorieTarget
+            : existing.dailyCalorieTarget,
+        dailyProteinTargetG:
+          updates.dailyProteinTargetG !== undefined
+            ? updates.dailyProteinTargetG
+            : existing.dailyProteinTargetG,
+        dailyCarbsTargetG:
+          updates.dailyCarbsTargetG !== undefined
+            ? updates.dailyCarbsTargetG
+            : existing.dailyCarbsTargetG,
+        dailyFatTargetG:
+          updates.dailyFatTargetG !== undefined
+            ? updates.dailyFatTargetG
+            : existing.dailyFatTargetG,
+        dailyFiberTargetG:
+          updates.dailyFiberTargetG !== undefined
+            ? updates.dailyFiberTargetG
+            : existing.dailyFiberTargetG,
+        allergies: updates.allergies ?? existing.allergies,
+        dislikes: updates.dislikes ?? existing.dislikes,
+        medicalNotes: updates.medicalNotes ?? existing.medicalNotes,
+        dietaryPreferences: updates.dietaryPreferences ?? existing.dietaryPreferences,
+        diabetesProfileJson:
+          updates.diabetesProfileJson !== undefined
+            ? updates.diabetesProfileJson
+            : existing.diabetesProfileJson,
+      }
+      updates.dietaryInstructionsJson = await generateMemberDietaryInstructions({
+        householdId,
+        scope: householdScope(householdId),
+        member: mergedMemberForDietary,
+      })
     }
 
     if (body.pendingEmail !== undefined && !existing.userId) {

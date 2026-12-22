@@ -93,7 +93,7 @@ export const DiabetesProfileSchema = z.object({
 export type DiabetesProfile = z.infer<typeof DiabetesProfileSchema>
 
 export const MealPlanMemberTweakSchema = z.object({
-  portionMultiplier: z.number().min(0.1).max(6).optional(),
+  portionMultiplier: z.number().min(0).max(20).optional(),
   platingNote: z.string().trim().max(400).optional(),
   carbSwap: z.string().trim().max(240).optional(),
   targetCarbsG: z.number().min(0).max(300).optional(),

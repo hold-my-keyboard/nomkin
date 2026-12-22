@@ -14,10 +14,15 @@ import {
 import type { SecretScope } from '@meal-plan/ai/secrets'
 import { BrowserServiceClient } from '@meal-plan/crawler'
 import {
+  DietaryInstructionsSchema,
   DinnerwareProfileSchema,
   ScaleReferenceKindSchema,
+  compileStructuredDietaryInstructions,
   estimateFoodMacros,
   isNaturallyZeroCalorieFood,
+  mergeDietaryInstructions,
+  type DiabetesProfile,
+  type DietaryInstructions,
 } from '@meal-plan/domain'
 import { createRecipeCanonicalizer } from './canonicalizer'
 import { createAgentDbRuntime, isUuid, type InMemoryAgentStore } from './db'
@@ -1147,6 +1152,166 @@ export function createAgentsApp(options?: CreateAgentsAppOptions) {
       return c.json({ ok: true, estimate: aiEstimate })
     }
     return c.json({ ok: true, estimate: { ...deterministic, source: 'heuristic' as const } })
+  })
+
+  const SynthesizeDietaryInstructionsBodySchema = z.object({
+    householdId: z.string().optional(),
+    scope: z.string().optional(),
+    member: z.object({
+      role: z.string().nullable().optional(),
+      goalKind: z.string().nullable().optional(),
+      birthYear: z.number().int().nullable().optional(),
+      isManagedProfile: z.boolean().nullable().optional(),
+      dailyCalorieTarget: z.number().nullable().optional(),
+      dailyProteinTargetG: z.number().nullable().optional(),
+      dailyCarbsTargetG: z.number().nullable().optional(),
+      dailyFatTargetG: z.number().nullable().optional(),
+      dailyFiberTargetG: z.number().nullable().optional(),
+      allergies: z.array(z.string()).nullable().optional(),
+      dislikes: z.array(z.string()).nullable().optional(),
+      dietaryPreferences: z.array(z.string()).nullable().optional(),
+      diabetesProfileJson: z.record(z.string(), z.unknown()).nullable().optional(),
+      medicalNotes: z.array(z.string()).nullable().optional(),
+    }),
+  })
+
+  app.post('/api/agents/synthesize-dietary-instructions', async (c) => {
+    const raw = await c.req.json().catch(() => null)
+    const parsedBody = SynthesizeDietaryInstructionsBodySchema.safeParse(raw)
+    if (!parsedBody.success) {
+      return c.json({ ok: false, error: parsedBody.error.issues[0]?.message ?? 'Invalid request' }, 400)
+    }
+
+    const scopeCheck = resolveHttpScope(parsedBody.data.scope, c.req.query('scope'))
+    if (!scopeCheck.ok) {
+      return c.json({ ok: false, error: scopeCheck.error }, 400)
+    }
+
+    const { member } = parsedBody.data
+    const structured = compileStructuredDietaryInstructions({
+      ...member,
+      diabetesProfileJson: (member.diabetesProfileJson ?? null) as Partial<DiabetesProfile> | null,
+    })
+
+    const medicalNotes = (member.medicalNotes ?? [])
+      .map((note) => note.trim())
+      .filter((note) => note.length > 0)
+
+    if (medicalNotes.length === 0) {
+      return c.json({
+        ok: true,
+        dietaryInstructions: structured,
+        synthesizedWithLlm: false,
+      })
+    }
+
+    const resolvedScope: SecretScope =
+      scopeCheck.scope ??
+      (isUuid(parsedBody.data.householdId) ? parseProviderScope(`household:${parsedBody.data.householdId}`) : 'site')
+
+    const trySynthesizeNotes = async (): Promise<DietaryInstructions | null> => {
+      const cfg =
+        (await providers.getAgentConfig('meal-planner').catch(() => null)) ??
+        (await providers.getAgentConfig('kitchen-chat').catch(() => null)) ??
+        (await providers.getAgentConfig('product-researcher').catch(() => null))
+
+      let exec =
+        cfg?.providerId && cfg?.modelId
+          ? await providers.resolveChatExecution(cfg.providerId, cfg.modelId, resolvedScope)
+          : { ok: false as const }
+
+      if (!exec.ok && cfg?.providerId && cfg?.modelId && resolvedScope !== 'site') {
+        exec = await providers.resolveChatExecution(cfg.providerId, cfg.modelId, 'site')
+      }
+      if (!exec.ok) {
+        const scopesToCheck: SecretScope[] = resolvedScope === 'site' ? ['site'] : [resolvedScope, 'site']
+        for (const candidateScope of scopesToCheck) {
+          const records = await providers.listProviderRecords('chat', candidateScope).catch(() => [])
+          for (const rec of records) {
+            if (!rec.enabled) continue
+            const m = rec.configJson?.defaultModel || rec.configJson?.modelIds?.[0]
+            if (!m) continue
+            const probe = await providers.resolveChatExecution(rec.id, m, candidateScope)
+            if (probe.ok) {
+              exec = probe
+              break
+            }
+          }
+          if (exec.ok) break
+        }
+      }
+      if (!exec.ok) return null
+
+      const prompt = [
+        'Translate the following free-text notes into strictly condition-free dietary instructions JSON.',
+        'Free-text notes:',
+        ...medicalNotes.map((note) => `- ${note}`),
+        '',
+        'Return ONLY a compact JSON object with this exact shape:',
+        '{ "exclusions": string[], "limits": [{ "nutrient": string, "direction": "max" | "min" | "target", "amount": number, "unit": "g" | "mg" | "kcal", "period": "per_meal" | "per_snack" | "per_day" }], "preferences": string[] }',
+        'Rules:',
+        '- Include ONLY food/ingredient exclusions, numeric nutrient limits, and culinary preferences.',
+        '- NEVER name any medical condition, diagnosis, biomarker, clinical term, or medication.',
+        '- No prose, no explanations, no extra keys.',
+      ].join('\n')
+
+      const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 10_000))
+      const aiMsg = await Promise.race([
+        providers.models
+          .completeSimple(
+            exec.piModel,
+            {
+              systemPrompt:
+                'You convert free-text nutrition notes into condition-free culinary exclusions, numeric nutrient limits, and style preferences. Return ONLY valid JSON with no medical condition, diagnosis, or medication names.',
+              messages: [{ role: 'user', content: prompt, timestamp: Date.now() }],
+            },
+            {
+              sessionId: `dietary-synth-${Date.now()}`,
+              reasoning: clampEffort(exec.supportedEfforts, 'low') === 'off' ? undefined : 'low',
+              temperature: 0.1,
+              maxTokens: 450,
+            },
+          )
+          .catch(() => null),
+        timeoutPromise,
+      ])
+      if (!aiMsg || aiMsg.stopReason === 'error') return null
+
+      const rawText = aiMsg.content
+        .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+        .map((b) => b.text)
+        .join('\n')
+      const fenced = rawText.match(/```json\s*([\s\S]*?)```/i) ?? rawText.match(/```([\s\S]*?)```/)
+      const startIdx = rawText.indexOf('{')
+      const endIdx = rawText.lastIndexOf('}')
+      const candidateStr =
+        fenced?.[1]?.trim() ?? (startIdx >= 0 && endIdx >= startIdx ? rawText.slice(startIdx, endIdx + 1) : '')
+      if (!candidateStr) return null
+
+      try {
+        const obj = JSON.parse(candidateStr) as unknown
+        const parsed = DietaryInstructionsSchema.safeParse(obj)
+        if (!parsed.success) return null
+        return mergeDietaryInstructions(structured, parsed.data)
+      } catch {
+        return null
+      }
+    }
+
+    const synthesized = await trySynthesizeNotes().catch(() => null)
+    if (synthesized) {
+      return c.json({
+        ok: true,
+        dietaryInstructions: synthesized,
+        synthesizedWithLlm: true,
+      })
+    }
+
+    return c.json({
+      ok: true,
+      dietaryInstructions: structured,
+      synthesizedWithLlm: false,
+    })
   })
 
   app.post('/api/ai/voice/session', async (c) => {

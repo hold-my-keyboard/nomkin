@@ -23,7 +23,9 @@ import {
   hasDiabetesManagement,
   mmolToMgdl,
   normalizeDiabetesProfile,
+  resolveEffectiveDietaryInstructions,
   type DiabetesProfile,
+  type DietaryInstructions,
   type GlucoseReadingContext,
   type GlucoseReadingPoint,
   type GlucoseSource,
@@ -38,6 +40,7 @@ import {
 } from '../timezone'
 import { getAppWideMemoryStore, isPediatricMember } from '../tools-app-wide'
 import type { RegisteredTool, ToolExecutionContext } from './types'
+import { hasWebToolInTurn } from './web-safety'
 
 export const CLINICAL_SAFETY_NOTE =
   'Tracking & pattern visibility only — never calculate, prescribe, or modify insulin doses.'
@@ -123,6 +126,7 @@ interface ResolvedHouseholdMember {
   medicalNotes: string[]
   dietaryPreferences: string[]
   diabetesProfileJson: DiabetesProfile | null
+  dietaryInstructionsJson: DietaryInstructions | null
 }
 
 async function listHouseholdMembers(ctx: ToolExecutionContext): Promise<ResolvedHouseholdMember[]> {
@@ -150,6 +154,7 @@ async function listHouseholdMembers(ctx: ToolExecutionContext): Promise<Resolved
         medicalNotes: m.medicalNotes ?? [],
         dietaryPreferences: m.dietaryPreferences ?? [],
         diabetesProfileJson: m.diabetesProfileJson ?? null,
+        dietaryInstructionsJson: m.dietaryInstructionsJson ?? null,
       }))
   }
 
@@ -178,6 +183,7 @@ async function listHouseholdMembers(ctx: ToolExecutionContext): Promise<Resolved
         medicalNotes: r.medicalNotes ?? [],
         dietaryPreferences: r.dietaryPreferences ?? [],
         diabetesProfileJson: r.diabetesProfileJson ?? null,
+        dietaryInstructionsJson: r.dietaryInstructionsJson ?? null,
       }))
     },
     memFallback,
@@ -354,11 +360,66 @@ export const getDiabetesProfileTool: RegisteredTool = {
       .parse(rawArgs ?? {})
 
     const members = await listHouseholdMembers(ctx)
-    const diabeticMembers = members.filter((m) => hasDiabetesManagement(m)).map(formatMemberDiabetesView)
-
     const wantsAll =
       (!args.memberId && !args.memberName) ||
       args.memberName?.trim().toLowerCase() === 'all'
+
+    if (hasWebToolInTurn(ctx)) {
+      const webRedactionNote =
+        'Raw medical and diabetes records are withheld in web-capable turns. Use the condition-free dietaryInstructions below, or view raw clinical profiles on /glucose or in a non-web session.'
+      if (wantsAll) {
+        const activeMember = ctx.memberId ? members.find((m) => m.id === ctx.memberId) : undefined
+        return {
+          ok: true,
+          scope: args.memberName?.trim().toLowerCase() === 'all' ? 'all' : 'household',
+          redactedForWebContext: true,
+          note: webRedactionNote,
+          activeMember: activeMember
+            ? {
+                memberId: activeMember.id,
+                displayName: activeMember.displayName,
+                role: activeMember.role,
+                dietaryInstructions: resolveEffectiveDietaryInstructions(activeMember),
+              }
+            : null,
+          members: members.map((m) => ({
+            memberId: m.id,
+            displayName: m.displayName,
+            role: m.role,
+            dietaryInstructions: resolveEffectiveDietaryInstructions(m),
+          })),
+          url: '/glucose',
+        }
+      }
+
+      const resolvedWeb = resolveMemberFromList(members, {
+        memberId: args.memberId,
+        memberName: args.memberName,
+        activeMemberId: ctx.memberId,
+        preferDiabeticFallback: false,
+      })
+      if (!resolvedWeb.member) {
+        return {
+          ok: false,
+          redactedForWebContext: true,
+          error: resolvedWeb.error ?? 'Household member not found.',
+          availableMembers: members.map((m) => ({ id: m.id, displayName: m.displayName })),
+        }
+      }
+      return {
+        ok: true,
+        scope: 'member',
+        redactedForWebContext: true,
+        note: webRedactionNote,
+        memberId: resolvedWeb.member.id,
+        displayName: resolvedWeb.member.displayName,
+        role: resolvedWeb.member.role,
+        dietaryInstructions: resolveEffectiveDietaryInstructions(resolvedWeb.member),
+        url: '/glucose',
+      }
+    }
+
+    const diabeticMembers = members.filter((m) => hasDiabetesManagement(m)).map(formatMemberDiabetesView)
 
     if (wantsAll) {
       const activeMember = ctx.memberId ? members.find((m) => m.id === ctx.memberId) : undefined
@@ -446,6 +507,32 @@ export const getGlucoseSummaryTool: RegisteredTool = {
       .parse(rawArgs ?? {})
 
     const members = await listHouseholdMembers(ctx)
+    if (hasWebToolInTurn(ctx)) {
+      const resolvedWeb = resolveMemberFromList(members, {
+        memberId: args.memberId,
+        memberName: args.memberName,
+        activeMemberId: ctx.memberId,
+        preferDiabeticFallback: false,
+      })
+      if (!resolvedWeb.member) {
+        return {
+          ok: false,
+          redactedForWebContext: true,
+          error: resolvedWeb.error ?? 'No household member found.',
+          availableMembers: members.map((m) => ({ id: m.id, displayName: m.displayName })),
+        }
+      }
+      return {
+        ok: true,
+        redactedForWebContext: true,
+        note: 'Raw glucose readings, insulin logs, A1C labs, and diabetes profiles are withheld in web-capable turns. Use the condition-free dietaryInstructions below, or view raw readings on /glucose or in a non-web session.',
+        memberId: resolvedWeb.member.id,
+        memberName: resolvedWeb.member.displayName,
+        dietaryInstructions: resolveEffectiveDietaryInstructions(resolvedWeb.member),
+        url: '/glucose',
+      }
+    }
+
     const resolved = resolveMemberFromList(members, {
       memberId: args.memberId,
       memberName: args.memberName,

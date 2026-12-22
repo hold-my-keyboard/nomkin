@@ -774,8 +774,8 @@
                     <input
                       type="number"
                       step="any"
-                      min="0.1"
-                      max="6"
+                      min="0"
+                      max="20"
                       bind:value={draft.portion}
                       aria-label={`${m.displayName} portion`}
                       class="h-8 w-14 rounded-lg border border-input bg-surface-raised px-1.5 text-center text-xs font-semibold tabular-nums text-fg"
