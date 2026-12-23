@@ -3,7 +3,7 @@
   import { page } from '$app/state'
   import { goto } from '$app/navigation'
   import { Button, Card, Tabs, TabsList, TabsTrigger } from '@meal-plan/ui'
-  import { AlertTriangle, CheckCircle2, Loader2, LogOut, Users } from '@lucide/svelte'
+  import { AlertTriangle, CheckCircle2, Globe, KeyRound, Loader2, LogOut, ShieldCheck, Users } from '@lucide/svelte'
   import { api } from '$lib/client/api'
   import { appState } from '$lib/client/state.svelte'
 
@@ -41,8 +41,19 @@
     ),
   )
 
+  type SsoProvider = {
+    id: string
+    name: string
+    kind: 'oidc'
+    preset: string
+    icon: 'shield' | 'key' | 'globe'
+  }
+
+  let ssoProviders = $state<SsoProvider[]>([])
+  const ssoError = $derived(page.url.searchParams.get('ssoError'))
+
   onMount(async () => {
-    const [, inviteRes] = await Promise.all([
+    const [, inviteRes, providersRes] = await Promise.all([
       appState.refreshSession(),
       token
         ? api.getInvite(token).catch((err) => ({
@@ -51,7 +62,12 @@
             invite: undefined,
           }))
         : Promise.resolve({ ok: false as const, error: 'Missing invite token', invite: undefined }),
+      api.getAuthProviders().catch(() => ({ ok: false as const, providers: [] as SsoProvider[] })),
     ])
+
+    if (providersRes.ok && Array.isArray(providersRes.providers)) {
+      ssoProviders = providersRes.providers
+    }
 
     if (inviteRes.ok && inviteRes.invite) {
       invite = inviteRes.invite
@@ -230,6 +246,40 @@
           {/if}
         </div>
       {:else}
+        {#if ssoError}
+          <div class="mb-3 rounded-lg border border-danger/35 bg-danger/10 px-3 py-2 text-xs text-danger">
+            {ssoError}
+          </div>
+        {/if}
+
+        {#if ssoProviders.length > 0}
+          <div class="mb-4 space-y-2">
+            {#each ssoProviders as provider (provider.id)}
+              <a
+                href={`/api/auth/oauth/${encodeURIComponent(provider.id)}/start?inviteToken=${encodeURIComponent(token)}&next=%2F`}
+                class="flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-primary/40 bg-sidebar-accent/70 px-3 text-sm font-semibold text-sidebar-accent-fg hover:bg-sidebar-accent transition"
+              >
+                {#if provider.icon === 'key'}
+                  <KeyRound class="h-4 w-4 text-primary" />
+                {:else if provider.icon === 'globe'}
+                  <Globe class="h-4 w-4 text-primary" />
+                {:else}
+                  <ShieldCheck class="h-4 w-4 text-primary" />
+                {/if}
+                <span>Continue with {provider.name} &amp; Join</span>
+              </a>
+            {/each}
+            <div class="relative py-1.5">
+              <div class="absolute inset-0 flex items-center">
+                <span class="w-full border-t border-border"></span>
+              </div>
+              <div class="relative flex justify-center text-[10px] uppercase tracking-wider">
+                <span class="bg-surface px-2 text-muted">or use email &amp; password</span>
+              </div>
+            </div>
+          </div>
+        {/if}
+
         {#if invite?.email}
           <div class="mb-4 rounded-xl border border-primary/30 bg-sidebar-accent/60 px-3.5 py-2.5 text-xs text-sidebar-accent-fg">
             Invited as <strong class="font-semibold">{invite.email}</strong>
