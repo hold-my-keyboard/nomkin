@@ -49,6 +49,7 @@
     X,
   } from '@lucide/svelte'
   import { api, type HouseholdDTO, type HouseholdMemberDTO, type LocationSuggestionDTO } from '$lib/client/api'
+  import { clearDraft, loadDraft, saveDraft } from '$lib/client/draft-storage'
   import { appState, isMemberChild } from '$lib/client/state.svelte'
   import DiabetesProfileEditor, {
     buildDiabetesProfilePayload,
@@ -181,6 +182,19 @@
         household = res.household
         if (nextZip) hhZip = nextZip
         if (nextCountry) hhCountry = nextCountry
+        // Sync baseline snapshot for zip/country without discarding other unsaved edits
+        if (hhServerSnapshotJson) {
+          try {
+            const parsed = JSON.parse(hhServerSnapshotJson) as HouseholdFormDraft
+            hhServerSnapshotJson = JSON.stringify({
+              ...parsed,
+              ...(nextZip ? { hhZip: nextZip } : {}),
+              ...(nextCountry ? { hhCountry: nextCountry } : {}),
+            })
+          } catch {
+            // ignore
+          }
+        }
       }
       homeLocationQuery = params.homeAddress ?? ''
       homeLocationDropdownOpen = false
@@ -293,6 +307,42 @@
   let hhRadius = $state(15)
   let hhEquipment = $state<string[]>([])
   let hhDinnerware = $state<DinnerwareProfile[]>([])
+  let hhServerSnapshotJson = $state('')
+  let hhRestoredFromDraft = $state(false)
+  let memberEditRestoredFromDraft = $state(false)
+
+  interface HouseholdFormDraft {
+    hhName: string
+    hhCountry: string
+    hhZip: string
+    hhTimezone: string
+    hhBudgetDollars: string
+    hhRadius: number
+    hhEquipment: string[]
+    hhDinnerware: DinnerwareProfile[]
+  }
+
+  function buildHouseholdDraft(): HouseholdFormDraft {
+    return {
+      hhName,
+      hhCountry,
+      hhZip,
+      hhTimezone,
+      hhBudgetDollars,
+      hhRadius,
+      hhEquipment: [...hhEquipment],
+      hhDinnerware: [...hhDinnerware],
+    }
+  }
+
+  const hhDraftKey = $derived(household ? `family-household:${household.id}` : null)
+  const memberEditDraftKey = $derived(household ? `family-member-edit:${household.id}` : null)
+  const newMemberDraftKey = $derived(household ? `family-new-member:${household.id}` : null)
+  const currentHhDraft = $derived<HouseholdFormDraft>(buildHouseholdDraft())
+  const currentHhDraftJson = $derived(JSON.stringify(currentHhDraft))
+  const hasUnsavedHouseholdChanges = $derived(
+    Boolean(hhDraftKey && hhServerSnapshotJson && currentHhDraftJson !== hhServerSnapshotJson),
+  )
 
   // Add Family Member form (Adult or Child; email optional)
   let newMemberRole = $state<'adult' | 'child'>('adult')
@@ -474,6 +524,80 @@
         hhRadius = res.household.maxTravelMiles ?? 15
         hhEquipment = [...(res.household.kitchenEquipment ?? [])]
         hhDinnerware = [...(res.household.dinnerwareProfiles ?? [])]
+
+        const serverSnap = JSON.stringify(buildHouseholdDraft())
+        hhServerSnapshotJson = serverSnap
+        hhRestoredFromDraft = false
+        const savedHh = loadDraft<HouseholdFormDraft>(`family-household:${res.household.id}`)
+        if (savedHh?.data) {
+          const d = savedHh.data
+          if (typeof d.hhName === 'string') hhName = d.hhName
+          if (typeof d.hhCountry === 'string') hhCountry = d.hhCountry
+          if (typeof d.hhZip === 'string') hhZip = d.hhZip
+          if (typeof d.hhTimezone === 'string') hhTimezone = d.hhTimezone
+          if (typeof d.hhBudgetDollars === 'string') hhBudgetDollars = d.hhBudgetDollars
+          if (typeof d.hhRadius === 'number' && Number.isFinite(d.hhRadius)) hhRadius = d.hhRadius
+          if (Array.isArray(d.hhEquipment)) hhEquipment = d.hhEquipment
+          if (Array.isArray(d.hhDinnerware)) hhDinnerware = d.hhDinnerware
+          if (JSON.stringify(buildHouseholdDraft()) !== serverSnap) {
+            hhRestoredFromDraft = true
+          } else {
+            clearDraft(`family-household:${res.household.id}`)
+          }
+        }
+
+        // Restore in-progress member edit across reloads
+        if (!editingMemberId) {
+          const savedEdit = loadDraft<{ memberId: string; draft: typeof memberDraft }>(
+            `family-member-edit:${res.household.id}`,
+          )
+          if (
+            savedEdit?.data?.memberId &&
+            savedEdit.data.draft &&
+            res.members.some((m) => m.id === savedEdit.data.memberId)
+          ) {
+            editingMemberId = savedEdit.data.memberId
+            memberDraft = { ...memberDraft, ...savedEdit.data.draft }
+            memberEditRestoredFromDraft = true
+          }
+        }
+
+        // Restore in-progress Add Family Member form across reloads
+        const savedNew = loadDraft<{
+          role: 'adult' | 'child'
+          name: string
+          email: string
+          birthYear: number
+          weightLbs: number
+          heightIn: number
+          activity: NonNullable<HouseholdMemberDTO['activityLevel']>
+          diabetesOpen: boolean
+          diabetes: DiabetesProfileDraft
+          customMacros: boolean
+          customCalories: string
+          customProteinG: string
+          customCarbsG: string
+          customFatG: string
+          customFiberG: string
+        }>(`family-new-member:${res.household.id}`)
+        if (savedNew?.data && savedNew.data.name) {
+          const n = savedNew.data
+          if (n.role === 'adult' || n.role === 'child') newMemberRole = n.role
+          newMemberName = n.name
+          if (typeof n.email === 'string') newMemberEmail = n.email
+          if (typeof n.birthYear === 'number') newMemberBirthYear = n.birthYear
+          if (typeof n.weightLbs === 'number') newMemberWeightLbs = n.weightLbs
+          if (typeof n.heightIn === 'number') newMemberHeightIn = n.heightIn
+          if (n.activity) newMemberActivity = n.activity
+          if (typeof n.diabetesOpen === 'boolean') newMemberDiabetesOpen = n.diabetesOpen
+          if (n.diabetes) newMemberDiabetes = n.diabetes
+          if (typeof n.customMacros === 'boolean') newMemberCustomMacros = n.customMacros
+          if (typeof n.customCalories === 'string') newMemberCustomCalories = n.customCalories
+          if (typeof n.customProteinG === 'string') newMemberCustomProteinG = n.customProteinG
+          if (typeof n.customCarbsG === 'string') newMemberCustomCarbsG = n.customCarbsG
+          if (typeof n.customFatG === 'string') newMemberCustomFatG = n.customFatG
+          if (typeof n.customFiberG === 'string') newMemberCustomFiberG = n.customFiberG
+        }
       }
       void loadAiMemories()
     } catch (err) {
@@ -498,6 +622,62 @@
     }
   })
 
+  $effect(() => {
+    const key = hhDraftKey
+    if (!key || !hhServerSnapshotJson) return
+    const draft = currentHhDraft
+    const json = currentHhDraftJson
+    if (json !== hhServerSnapshotJson) {
+      saveDraft(key, draft)
+    } else {
+      clearDraft(key)
+      if (hhRestoredFromDraft) hhRestoredFromDraft = false
+    }
+  })
+
+  $effect(() => {
+    const key = memberEditDraftKey
+    if (!key) return
+    if (editingMemberId) {
+      saveDraft(key, {
+        memberId: editingMemberId,
+        draft: JSON.parse(JSON.stringify(memberDraft)),
+      })
+    }
+  })
+
+  $effect(() => {
+    const key = newMemberDraftKey
+    if (!key) return
+    if (newMemberName.trim() || newMemberEmail.trim()) {
+      saveDraft(key, {
+        role: newMemberRole,
+        name: newMemberName,
+        email: newMemberEmail,
+        birthYear: newMemberBirthYear,
+        weightLbs: newMemberWeightLbs,
+        heightIn: newMemberHeightIn,
+        activity: newMemberActivity,
+        diabetesOpen: newMemberDiabetesOpen,
+        diabetes: newMemberDiabetes,
+        customMacros: newMemberCustomMacros,
+        customCalories: newMemberCustomCalories,
+        customProteinG: newMemberCustomProteinG,
+        customCarbsG: newMemberCustomCarbsG,
+        customFatG: newMemberCustomFatG,
+        customFiberG: newMemberCustomFiberG,
+      })
+    } else {
+      clearDraft(key)
+    }
+  })
+
+  function cancelEditMember() {
+    editingMemberId = null
+    memberEditRestoredFromDraft = false
+    if (memberEditDraftKey) clearDraft(memberEditDraftKey)
+  }
+
   async function saveHouseholdSettings() {
     if (!canEdit) return
     savingHousehold = true
@@ -512,6 +692,9 @@
         kitchenEquipment: hhEquipment,
         dinnerwareProfiles: hhDinnerware,
       })
+      hhServerSnapshotJson = JSON.stringify(buildHouseholdDraft())
+      hhRestoredFromDraft = false
+      if (hhDraftKey) clearDraft(hhDraftKey)
       await appState.refreshSession()
       appState.pushToast('Saved household, equipment & dinnerware calibration!', 'success')
     } catch (err) {
@@ -587,6 +770,7 @@
       newMemberDiabetes = createDiabetesDraft()
       newMemberDiabetesOpen = false
       newMemberCustomMacros = false
+      if (newMemberDraftKey) clearDraft(newMemberDraftKey)
       await loadFamily()
       await appState.refreshSession()
     } catch (err) {
@@ -623,6 +807,7 @@
 
   function startEditMember(m: HouseholdMemberDTO) {
     editingMemberId = m.id
+    memberEditRestoredFromDraft = false
     const kid = isMemberChild(m)
     const birthYear = m.birthYear ?? (kid ? new Date().getFullYear() - 8 : 1990)
     const sex = m.sex ?? 'unspecified'
@@ -774,6 +959,8 @@
           : {}),
       })
       editingMemberId = null
+      memberEditRestoredFromDraft = false
+      if (memberEditDraftKey) clearDraft(memberEditDraftKey)
       appState.pushToast('Updated family profile, targets & diabetes settings', 'success')
       await loadFamily()
       await appState.refreshSession()
@@ -788,6 +975,7 @@
     if (!canEdit) return
     try {
       await api.deleteMember(m.id)
+      if (editingMemberId === m.id) cancelEditMember()
       members = members.filter((x) => x.id !== m.id)
       await appState.refreshSession()
       appState.pushToast(`Removed ${m.displayName}`, 'info')
@@ -845,15 +1033,20 @@
     subtitle="Shared across all linked family accounts, meal plans, and local store hauls."
   >
     {#snippet actions()}
-      <Button
-        size="sm"
-        variant="primary"
-        disabled={savingHousehold || loading || !canEdit}
-        onclick={saveHouseholdSettings}
-      >
-        {#if savingHousehold}<Loader2 class="h-3.5 w-3.5 animate-spin" />{:else}<Save class="h-3.5 w-3.5" />{/if}
-        Save Household
-      </Button>
+      <div class="flex items-center gap-2">
+        {#if hasUnsavedHouseholdChanges}
+          <Badge tone="warning">{hhRestoredFromDraft ? 'Restored draft' : 'Unsaved changes'}</Badge>
+        {/if}
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={savingHousehold || loading || !canEdit}
+          onclick={saveHouseholdSettings}
+        >
+          {#if savingHousehold}<Loader2 class="h-3.5 w-3.5 animate-spin" />{:else}<Save class="h-3.5 w-3.5" />{/if}
+          Save Household
+        </Button>
+      </div>
     {/snippet}
 
     <div class="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs items-end">
@@ -1606,8 +1799,11 @@
                 </div>
               </div>
 
-              <div class="flex justify-end gap-2">
-                <Button size="sm" variant="ghost" onclick={() => (editingMemberId = null)}>Cancel</Button>
+              <div class="flex items-center justify-end gap-2">
+                {#if memberEditRestoredFromDraft}
+                  <Badge tone="warning">Restored unsaved edits</Badge>
+                {/if}
+                <Button size="sm" variant="ghost" onclick={cancelEditMember}>Cancel</Button>
                 <Button size="sm" variant="primary" disabled={savingMember} onclick={() => saveMemberEdit(member.id)}>
                   {#if savingMember}<Loader2 class="h-3.5 w-3.5 animate-spin" />{:else}<Check class="h-3.5 w-3.5" />{/if}
                   Save Profile &amp; Targets

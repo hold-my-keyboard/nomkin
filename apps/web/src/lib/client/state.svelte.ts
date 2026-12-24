@@ -1,4 +1,5 @@
 import { createDefaultAiCapabilities } from '@meal-plan/ai'
+import { clearAllDrafts } from './draft-storage'
 import {
   api,
   type AiCapabilitiesDTO,
@@ -135,6 +136,7 @@ class AppClientState {
     this.#meIsHouseholdAdmin = false
     this.pendingSolidifyCount = 0
     this.voiceModalOpen = false
+    clearAllDrafts()
     this.resetCapabilities()
   }
 

@@ -5,6 +5,7 @@
     DIABETES_TYPE_LABELS,
     calculateDailyTargets,
     cmToFeetInches,
+    computeAgeYearsFromBirthDate,
     feetInchesToCm,
     formatGlucoseValue,
     hasDiabetesManagement,
@@ -53,6 +54,7 @@
     Users,
   } from '@lucide/svelte'
   import { api, type HouseholdMemberDTO } from '$lib/client/api'
+  import { clearDraft, loadDraft, saveDraft } from '$lib/client/draft-storage'
   import { isSfxEnabled, playSfx, setSfxEnabled } from '$lib/client/nomkin-sfx'
   import { appState, isMemberChild } from '$lib/client/state.svelte'
   import DiabetesProfileEditor, {
@@ -221,6 +223,104 @@
   let hydratedMemberId = $state<string | null>(null)
   let birthDate = $state('')
   let sfxEnabled = $state(false)
+  let serverSnapshotJson = $state('')
+  let restoredFromDraft = $state(false)
+
+  interface ProfileFormDraft {
+    displayName: string
+    birthYear: number
+    birthDate: string
+    sex: 'male' | 'female' | 'unspecified'
+    heightCm: number
+    weightKg: number
+    bodyFatPctStr: string
+    activityLevel: ActivityLevel
+    goalKind: GoalKind
+    useCustomOverride: boolean
+    customCalories: number
+    customProteinG: number
+    customCarbsG: number
+    customFatG: number
+    customFiberG: number
+    diabetesDraft: DiabetesProfileDraft
+    dietaryDraft: DietaryInstructionsDraft
+  }
+
+  function buildProfileDraft(): ProfileFormDraft {
+    return {
+      displayName,
+      birthYear,
+      birthDate,
+      sex,
+      heightCm,
+      weightKg,
+      bodyFatPctStr,
+      activityLevel,
+      goalKind,
+      useCustomOverride,
+      customCalories,
+      customProteinG,
+      customCarbsG,
+      customFatG,
+      customFiberG,
+      diabetesDraft,
+      dietaryDraft,
+    }
+  }
+
+  function applyProfileDraft(d: Partial<ProfileFormDraft>) {
+    if (typeof d.displayName === 'string') displayName = d.displayName
+    if (typeof d.birthYear === 'number' && Number.isFinite(d.birthYear)) birthYear = d.birthYear
+    if (typeof d.birthDate === 'string') birthDate = d.birthDate
+    if (d.sex === 'male' || d.sex === 'female' || d.sex === 'unspecified') sex = d.sex
+    if (typeof d.heightCm === 'number' && Number.isFinite(d.heightCm)) heightCm = d.heightCm
+    if (typeof d.weightKg === 'number' && Number.isFinite(d.weightKg)) weightKg = d.weightKg
+    if (typeof d.bodyFatPctStr === 'string') bodyFatPctStr = d.bodyFatPctStr
+    if (
+      d.activityLevel === 'sedentary' ||
+      d.activityLevel === 'light' ||
+      d.activityLevel === 'moderate' ||
+      d.activityLevel === 'active' ||
+      d.activityLevel === 'very_active'
+    ) {
+      activityLevel = d.activityLevel
+    }
+    if (
+      d.goalKind === 'lose_slow' ||
+      d.goalKind === 'lose_moderate' ||
+      d.goalKind === 'maintain' ||
+      d.goalKind === 'lean_gain' ||
+      d.goalKind === 'child_growth'
+    ) {
+      goalKind = d.goalKind
+    }
+    if (typeof d.useCustomOverride === 'boolean') useCustomOverride = d.useCustomOverride
+    if (typeof d.customCalories === 'number' && Number.isFinite(d.customCalories)) customCalories = d.customCalories
+    if (typeof d.customProteinG === 'number' && Number.isFinite(d.customProteinG)) customProteinG = d.customProteinG
+    if (typeof d.customCarbsG === 'number' && Number.isFinite(d.customCarbsG)) customCarbsG = d.customCarbsG
+    if (typeof d.customFatG === 'number' && Number.isFinite(d.customFatG)) customFatG = d.customFatG
+    if (typeof d.customFiberG === 'number' && Number.isFinite(d.customFiberG)) customFiberG = d.customFiberG
+    if (d.diabetesDraft && typeof d.diabetesDraft === 'object') diabetesDraft = d.diabetesDraft
+    if (d.dietaryDraft && typeof d.dietaryDraft === 'object') dietaryDraft = d.dietaryDraft
+    syncDisplayFromCanonical()
+  }
+
+  function updateServerSnapshotFields(patch: Partial<ProfileFormDraft>) {
+    if (!serverSnapshotJson) return
+    try {
+      const parsed = JSON.parse(serverSnapshotJson) as ProfileFormDraft
+      serverSnapshotJson = JSON.stringify({ ...parsed, ...patch })
+    } catch {
+      serverSnapshotJson = JSON.stringify(buildProfileDraft())
+    }
+  }
+
+  const profileDraftKey = $derived(myMember ? `profile:${myMember.id}` : null)
+  const currentProfileDraft = $derived<ProfileFormDraft>(buildProfileDraft())
+  const currentProfileDraftJson = $derived(JSON.stringify(currentProfileDraft))
+  const hasUnsavedChanges = $derived(
+    Boolean(hydratedMemberId && serverSnapshotJson && currentProfileDraftJson !== serverSnapshotJson),
+  )
 
   const DELIVERY_LABELS: Record<string, string> = {
     mdi: 'MDI / Pens',
@@ -300,6 +400,36 @@
     useCustomOverride = diverges
     diabetesDraft = createDiabetesDraft(m.diabetesProfileJson)
     dietaryDraft = createDietaryInstructionsDraft(resolveEffectiveDietaryInstructions(m))
+
+    const serverSnap = JSON.stringify(buildProfileDraft())
+    serverSnapshotJson = serverSnap
+    restoredFromDraft = false
+
+    const savedDraft = loadDraft<ProfileFormDraft>(`profile:${m.id}`)
+    if (savedDraft?.data) {
+      applyProfileDraft(savedDraft.data)
+      if (JSON.stringify(buildProfileDraft()) !== serverSnap) {
+        restoredFromDraft = true
+      } else {
+        clearDraft(`profile:${m.id}`)
+      }
+    }
+  }
+
+  function discardUnsavedDraft() {
+    if (!myMember) return
+    clearDraft(`profile:${myMember.id}`)
+    restoredFromDraft = false
+    hydrateFromMember(myMember)
+  }
+
+  function handleBirthDateInput() {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(birthDate)) {
+      const yr = Number(birthDate.slice(0, 4))
+      if (Number.isFinite(yr) && yr >= 1900 && yr <= new Date().getFullYear()) {
+        birthYear = yr
+      }
+    }
   }
 
   $effect(() => {
@@ -308,6 +438,22 @@
       hydrateFromMember(myMember)
     } else if (!myMember && hydratedMemberId) {
       hydratedMemberId = null
+      serverSnapshotJson = ''
+      restoredFromDraft = false
+    }
+  })
+
+  $effect(() => {
+    const key = profileDraftKey
+    const hydrated = hydratedMemberId
+    if (!key || !hydrated || !serverSnapshotJson) return
+    const draft = currentProfileDraft
+    const draftJson = currentProfileDraftJson
+    if (draftJson !== serverSnapshotJson) {
+      saveDraft(key, draft)
+    } else {
+      clearDraft(key)
+      if (restoredFromDraft) restoredFromDraft = false
     }
   })
 
@@ -356,6 +502,8 @@
   })
 
   const ageYears = $derived.by(() => {
+    const fromDate = computeAgeYearsFromBirthDate(birthDate)
+    if (fromDate !== null) return Math.max(2, fromDate)
     const yr = Number(birthYear)
     const nowYr = new Date().getFullYear()
     if (!Number.isFinite(yr) || yr < 1900 || yr > nowYr) return 34
@@ -450,6 +598,7 @@
       // 1. Update Member Biometrics & Clinical Targets
       const derivedYear = birthDate && /^\d{4}-\d{2}-\d{2}$/.test(birthDate) ? Number(birthDate.slice(0, 4)) : Number(birthYear)
       const safeBirthYear = Math.max(1900, Math.min(new Date().getFullYear(), Math.round(derivedYear || 1990)))
+      birthYear = safeBirthYear
       const memberPatch: Record<string, unknown> = {
         displayName: trimmedName,
         birthYear: safeBirthYear,
@@ -522,6 +671,10 @@
         window.localStorage.setItem(`meal-plan:dismiss-starter-profile-banner:v1:${myMember.id}`, '1')
       }
 
+      serverSnapshotJson = JSON.stringify(buildProfileDraft())
+      clearDraft(`profile:${myMember.id}`)
+      restoredFromDraft = false
+
       await appState.refreshSession()
       appState.pushToast(
         isPediatric
@@ -549,6 +702,7 @@
           resolveEffectiveDietaryInstructions(res.member),
         )
       }
+      updateServerSnapshotFields({ diabetesDraft, dietaryDraft })
       await appState.refreshSession()
       appState.pushToast('Saved Diabetes & Blood Sugar Profile', 'success')
     } catch (err) {
@@ -570,6 +724,7 @@
           resolveEffectiveDietaryInstructions(res.member),
         )
       }
+      updateServerSnapshotFields({ dietaryDraft })
       await appState.refreshSession()
       appState.pushToast('Saved Dietary Instructions (AI-Safe Summary)', 'success')
     } catch (err) {
@@ -594,6 +749,7 @@
           resolveEffectiveDietaryInstructions(res.member),
         )
       }
+      updateServerSnapshotFields({ dietaryDraft })
       await appState.refreshSession()
       appState.pushToast('Regenerated Dietary Instructions from your profile', 'success')
     } catch (err) {
@@ -654,6 +810,7 @@
 
       weightKg = nextKg
       weightLbs = kgToLbs(nextKg)
+      updateServerSnapshotFields({ weightKg: nextKg })
       await appState.refreshSession()
 
       const displayWeight =
@@ -694,15 +851,42 @@
     </div>
 
     {#if canEditProfile}
-      <Button type="button" size="sm" variant="primary" disabled={savingProfile} onclick={saveProfileAndTargets}>
-        {#if savingProfile}
-          <Loader2 class="h-3.5 w-3.5 animate-spin" /> Saving...
-        {:else}
-          <Save class="h-3.5 w-3.5" /> Save My Profile &amp; Targets
+      <div class="flex items-center gap-2">
+        {#if hasUnsavedChanges}
+          <Badge tone="warning">Unsaved changes</Badge>
         {/if}
-      </Button>
+        <Button type="button" size="sm" variant="primary" disabled={savingProfile} onclick={saveProfileAndTargets}>
+          {#if savingProfile}
+            <Loader2 class="h-3.5 w-3.5 animate-spin" /> Saving...
+          {:else}
+            <Save class="h-3.5 w-3.5" /> Save My Profile &amp; Targets
+          {/if}
+        </Button>
+      </div>
     {/if}
   </div>
+
+  {#if canEditProfile && hasUnsavedChanges}
+    <div class="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-xs">
+      <span class="font-medium text-fg">
+        {restoredFromDraft
+          ? 'Restored your unsaved profile edits from before the reload. Click Save to persist them to your account.'
+          : 'You have unsaved profile edits (protected locally if the page reloads).'}
+      </span>
+      <div class="flex items-center gap-2 shrink-0">
+        <Button type="button" size="sm" variant="ghost" disabled={savingProfile} onclick={discardUnsavedDraft}>
+          Discard
+        </Button>
+        <Button type="button" size="sm" variant="primary" disabled={savingProfile} onclick={saveProfileAndTargets}>
+          {#if savingProfile}
+            <Loader2 class="h-3.5 w-3.5 animate-spin" /> Saving...
+          {:else}
+            <Save class="h-3.5 w-3.5" /> Save Now
+          {/if}
+        </Button>
+      </div>
+    </div>
+  {/if}
 
   <!-- ========================================================================
        CARD 1: APPEARANCE & UNITS (ACCOUNT-SYNCED ACROSS DESKTOP & ANDROID)
@@ -886,6 +1070,8 @@
             <input
               type="date"
               bind:value={birthDate}
+              oninput={handleBirthDateInput}
+              onchange={handleBirthDateInput}
               disabled={!canEditProfile}
               class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg disabled:opacity-60"
             />
@@ -917,6 +1103,7 @@
                     max="8"
                     bind:value={heightFeet}
                     oninput={handleImperialHeightChange}
+                    onchange={handleImperialHeightChange}
                     disabled={!canEditProfile}
                     aria-label="Height feet"
                     class="h-9 w-full rounded-lg border border-input bg-surface-raised pl-2.5 pr-6 text-fg tabular-nums disabled:opacity-60"
@@ -931,6 +1118,7 @@
                     step="any"
                     bind:value={heightInches}
                     oninput={handleImperialHeightChange}
+                    onchange={handleImperialHeightChange}
                     disabled={!canEditProfile}
                     aria-label="Height inches"
                     class="h-9 w-full rounded-lg border border-input bg-surface-raised pl-2.5 pr-6 text-fg tabular-nums disabled:opacity-60"
@@ -954,6 +1142,7 @@
                 step="any"
                 bind:value={heightCm}
                 oninput={handleMetricHeightChange}
+                onchange={handleMetricHeightChange}
                 disabled={!canEditProfile}
                 class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg tabular-nums disabled:opacity-60"
               />
@@ -974,6 +1163,7 @@
                 step="any"
                 bind:value={weightLbs}
                 oninput={handleImperialWeightChange}
+                onchange={handleImperialWeightChange}
                 disabled={!canEditProfile}
                 class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg tabular-nums disabled:opacity-60"
               />
@@ -991,6 +1181,7 @@
                 step="0.2"
                 bind:value={weightKg}
                 oninput={handleMetricWeightChange}
+                onchange={handleMetricWeightChange}
                 disabled={!canEditProfile}
                 class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg tabular-nums disabled:opacity-60"
               />

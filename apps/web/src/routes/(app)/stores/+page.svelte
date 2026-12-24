@@ -43,6 +43,7 @@
     type StoreSuggestionDTO,
   } from '$lib/client/api'
   import { appState, startOfWeekIso, todayIso } from '$lib/client/state.svelte'
+  import { clearDraft, loadDraft, saveDraft } from '$lib/client/draft-storage'
   import { buildGoogleMapsUrl, normalizeSafeHttpUrl } from '$lib/client/store-links'
   import StoreDiscoveryModal from '$lib/components/StoreDiscoveryModal.svelte'
   import StoreGeoMap, { type DrawTool, type GeoPoint } from '$lib/components/StoreGeoMap.svelte'
@@ -267,6 +268,19 @@
 
   let lastHydratedGeoKey = ''
   let geoMutationSeq = 0
+  let restoredGeoDraft = $state(false)
+
+  interface StoresGeoDraft {
+    zipCode: string
+    countryCode: string | null
+    homeAddress: string | null
+    home: GeoPoint | null
+    boundaryMode: 'circle' | 'polygon'
+    radiusMiles: number
+    polygon: GeoPoint[]
+  }
+
+  const geoDraftKey = $derived(appState.household ? `stores-geo:${appState.household.id}` : null)
 
   function householdGeoKey(hh: HouseholdDTO): string {
     return JSON.stringify([
@@ -304,12 +318,45 @@
         radiusMiles = hh.shoppingBoundary.radiusMiles
       }
     }
+
+    const savedDraft = loadDraft<StoresGeoDraft>(`stores-geo:${hh.id}`)
+    if (savedDraft?.data) {
+      const d = savedDraft.data
+      if (typeof d.zipCode === 'string') zipCode = d.zipCode
+      if (d.countryCode === null || typeof d.countryCode === 'string') countryCode = d.countryCode
+      if (d.homeAddress === null || typeof d.homeAddress === 'string') homeAddress = d.homeAddress
+      if (d.home && typeof d.home.lat === 'number' && typeof d.home.lng === 'number') home = d.home
+      if (d.boundaryMode === 'circle' || d.boundaryMode === 'polygon') boundaryMode = d.boundaryMode
+      if (typeof d.radiusMiles === 'number' && Number.isFinite(d.radiusMiles)) radiusMiles = d.radiusMiles
+      if (Array.isArray(d.polygon)) polygon = d.polygon
+      geoDirty = true
+      restoredGeoDraft = true
+    }
   }
 
   $effect(() => {
     const hh = appState.household
     if (!hh || geoDirty || savingGeo) return
     hydrateGeoFromHousehold(hh)
+  })
+
+  $effect(() => {
+    const key = geoDraftKey
+    if (!key) return
+    if (geoDirty) {
+      saveDraft<StoresGeoDraft>(key, {
+        zipCode,
+        countryCode,
+        homeAddress,
+        home,
+        boundaryMode,
+        radiusMiles,
+        polygon: [...polygon],
+      })
+    } else {
+      clearDraft(key)
+      if (restoredGeoDraft) restoredGeoDraft = false
+    }
   })
 
   async function loadAll() {
@@ -371,6 +418,8 @@
         ...(canPersistBoundary ? { shoppingBoundary: activeBoundary } : {}),
       })
       geoDirty = false
+      restoredGeoDraft = false
+      if (geoDraftKey) clearDraft(geoDraftKey)
       if (res.household) {
         lastHydratedGeoKey = householdGeoKey(res.household)
         appState.household = res.household
@@ -1933,6 +1982,8 @@
       home = { lat: res.home.lat, lng: res.home.lng }
       if (res.home.zipCode) zipCode = res.home.zipCode
       geoDirty = false
+      restoredGeoDraft = false
+      if (geoDraftKey) clearDraft(geoDraftKey)
     }
     if (res.agentNotes) aiScoutNotes = res.agentNotes
     await loadAll()
