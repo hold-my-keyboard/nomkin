@@ -415,6 +415,13 @@ export const POST: RequestHandler = async ({ locals, request }) => {
               }
               let rejectedInside = 0
               for (const r of res.rejected) {
+                if (
+                  typeof r.latitude === 'number' &&
+                  typeof r.longitude === 'number' &&
+                  !isWithinShoppingBoundary(home, { lat: r.latitude, lng: r.longitude }, maxTravelMiles, boundary)
+                ) {
+                  continue
+                }
                 emitFiltered(r)
                 rejectedInside += 1
               }
@@ -456,7 +463,16 @@ export const POST: RequestHandler = async ({ locals, request }) => {
                   addedNames.push(item.name)
                 }
               }
-              for (const r of res.rejected) emitFiltered(r)
+              for (const r of res.rejected) {
+                if (
+                  typeof r.latitude === 'number' &&
+                  typeof r.longitude === 'number' &&
+                  !isWithinShoppingBoundary(home, { lat: r.latitude, lng: r.longitude }, maxTravelMiles, boundary)
+                ) {
+                  continue
+                }
+                emitFiltered(r)
+              }
               if (addedHere > 0) {
                 emitActivity(
                   'scan',

@@ -385,8 +385,10 @@
 <Dialog
   bind:open
   size="xl"
-  title={useAgent ? 'Store Discovery & AI Store Scout' : 'Store Discovery'}
-  description="Stores inside your selected map region stream in live as they are verified."
+  title={useAgent ? 'AI Store Scout (Map Scan + Web Search)' : 'Map Directory Scan'}
+  description={useAgent
+    ? 'Scans map directories first, then uses AI web search to find missing local grocers, prune non-food places, and summarize top picks.'
+    : 'Fast scan of map directories (supermarkets, markets, warehouse clubs, butchers) inside your zone — no AI web search.'}
   onclose={handleClose}
 >
   <div class="space-y-3.5">
@@ -412,6 +414,8 @@
           <button
             type="button"
             onclick={() => (activeInspector = activeInspector === 'activity' ? 'none' : 'activity')}
+            title="Show or hide the step-by-step log of directory sweeps and AI web searches"
+            aria-expanded={activeInspector === 'activity'}
             class={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition cursor-pointer ${
               activeInspector === 'activity'
                 ? 'border-primary/60 bg-sidebar-accent text-primary'
@@ -419,13 +423,20 @@
             }`}
           >
             <Activity class="h-3 w-3" />
-            Live Feed ({activities.length})
+            Scan Log ({activities.length})
+            {#if activeInspector === 'activity'}
+              <ChevronDown class="h-3 w-3" />
+            {:else}
+              <ChevronRight class="h-3 w-3" />
+            {/if}
           </button>
 
           {#if filteredPlaces.length > 0}
             <button
               type="button"
               onclick={() => (activeInspector = activeInspector === 'filtered' ? 'none' : 'filtered')}
+              title="Show or hide non-grocery places inside your zone that were automatically skipped"
+              aria-expanded={activeInspector === 'filtered'}
               class={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition cursor-pointer ${
                 activeInspector === 'filtered'
                   ? 'border-warning/60 bg-warning/15 text-warning'
@@ -433,7 +444,12 @@
               }`}
             >
               <Filter class="h-3 w-3" />
-              Filtered ({filteredPlaces.length})
+              Skipped ({filteredPlaces.length})
+              {#if activeInspector === 'filtered'}
+                <ChevronDown class="h-3 w-3" />
+              {:else}
+                <ChevronRight class="h-3 w-3" />
+              {/if}
             </button>
           {/if}
 
@@ -474,7 +490,7 @@
         <div class="mt-2 rounded-lg border border-border bg-surface p-2.5 space-y-1.5">
           <div class="flex items-center justify-between text-[11px] font-semibold text-fg">
             <span class="flex items-center gap-1.5">
-              <Activity class="h-3 w-3 text-primary" /> Real-Time Discovery &amp; Search Activity
+              <Activity class="h-3 w-3 text-primary" /> Scan Log (Directory Sweeps &amp; AI Searches)
             </span>
             <button
               type="button"
@@ -565,7 +581,7 @@
         <div class="mt-2 rounded-lg border border-warning/35 bg-surface p-2.5 space-y-1.5">
           <div class="flex items-center justify-between text-[11px] font-semibold text-fg">
             <span class="flex items-center gap-1.5">
-              <Filter class="h-3 w-3 text-warning" /> Automatically Excluded Non-Grocery Places ({filteredPlaces.length})
+              <Filter class="h-3 w-3 text-warning" /> Skipped Non-Grocery Places Inside Zone ({filteredPlaces.length})
             </span>
             <button
               type="button"

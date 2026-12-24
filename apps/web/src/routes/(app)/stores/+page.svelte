@@ -979,14 +979,16 @@
               size="sm"
               variant="primary"
               class="h-10"
+              title="Fast map-directory scan for supermarkets, markets, and grocers inside your zone (no AI)"
               onclick={() => openDiscoveryModal(false)}
             >
-              <Compass class="h-4 w-4" /> Discover Stores
+              <Compass class="h-4 w-4" /> Map Scan
             </Button>
             <Button
               size="sm"
               variant="secondary"
               class="h-10"
+              title="Runs the map scan plus AI web search to find missing local grocers, prune non-food spots, and summarize top picks"
               onclick={() => openDiscoveryModal(true)}
             >
               <Sparkles class="h-4 w-4 text-primary" /> AI Store Scout
@@ -1146,7 +1148,7 @@
 
         <!-- Seasonal Produce + AI Scout Brief -->
         {#if aiScoutNotes}
-          <Card title="AI Store Scout Local Brief" subtitle="Live research from your Grok + Web Research engine">
+          <Card title="AI Store Scout Local Brief" subtitle="Live web research from AI Store Scout">
             {#snippet actions()}
               <Button size="sm" variant="ghost" onclick={() => (aiScoutNotes = null)}>Dismiss</Button>
             {/snippet}
