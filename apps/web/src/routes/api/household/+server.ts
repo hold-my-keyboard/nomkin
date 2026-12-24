@@ -7,7 +7,7 @@ import { requireHousehold, requireHouseholdAdmin } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
 import { getAppUrl } from '$lib/server/env'
 import { ApiError, apiOk, handleApiError, parseJsonBody } from '$lib/server/http'
-import { geocodeZipCode } from '$lib/server/stores'
+import { geocodePostalCode } from '$lib/server/stores'
 
 const DinnerwareItemSchema = z.object({
   id: z.string().min(1).max(64),
@@ -39,6 +39,7 @@ const UpdateHouseholdSchema = z.object({
   timezone: z.string().trim().min(1).max(100).optional(),
   countryCode: z.string().trim().max(10).nullable().optional(),
   zipCode: z.string().trim().max(20).nullable().optional(),
+  homeAddress: z.string().trim().max(240).nullable().optional(),
   latitude: z.number().min(-90).max(90).nullable().optional(),
   longitude: z.number().min(-180).max(180).nullable().optional(),
   maxTravelMiles: z.number().positive().max(100).optional(),
@@ -125,6 +126,7 @@ export const PATCH: RequestHandler = async ({ locals, request }) => {
       }
     }
     if (body.zipCode !== undefined) updates.zipCode = body.zipCode
+    if (body.homeAddress !== undefined) updates.homeAddress = body.homeAddress || null
     if (body.latitude !== undefined) updates.latitude = body.latitude
     if (body.longitude !== undefined) updates.longitude = body.longitude
     if (body.maxTravelMiles !== undefined) updates.maxTravelMiles = body.maxTravelMiles
@@ -135,26 +137,46 @@ export const PATCH: RequestHandler = async ({ locals, request }) => {
     if (body.kitchenEquipment !== undefined) updates.kitchenEquipment = body.kitchenEquipment
     if (body.dinnerwareProfiles !== undefined) updates.dinnerwareProfiles = body.dinnerwareProfiles
 
-    // Auto-geocode postal/ZIP code if user updated it without providing explicit lat/lng
+    // Auto-geocode postal/ZIP code only when no explicit lat/lng was provided AND
+    // either the household has no home pin yet or the postal code / country changed.
+    // This keeps unrelated Family Settings saves from overwriting a custom home pin.
     if (body.zipCode && body.latitude === undefined && body.longitude === undefined) {
-      let effectiveCountry = updates.countryCode !== undefined ? updates.countryCode : null
-      let effectiveTimezone = updates.timezone ?? null
-      if (!effectiveCountry) {
-        const [existingHh] = await db
-          .select({ countryCode: households.countryCode, timezone: households.timezone })
-          .from(households)
-          .where(eq(households.id, householdId))
-          .limit(1)
-        if (updates.countryCode === undefined) {
-          effectiveCountry = existingHh?.countryCode ?? null
+      const [existingHh] = await db
+        .select({
+          zipCode: households.zipCode,
+          countryCode: households.countryCode,
+          timezone: households.timezone,
+          latitude: households.latitude,
+          longitude: households.longitude,
+        })
+        .from(households)
+        .where(eq(households.id, householdId))
+        .limit(1)
+
+      const existingZip = existingHh?.zipCode?.trim() || null
+      const nextZip = body.zipCode.trim() || null
+      const existingCountry = normalizeCountryCode(existingHh?.countryCode)
+      const nextCountry =
+        updates.countryCode !== undefined ? updates.countryCode : existingCountry
+      const hasExistingPin =
+        typeof existingHh?.latitude === 'number' &&
+        Number.isFinite(existingHh.latitude) &&
+        typeof existingHh?.longitude === 'number' &&
+        Number.isFinite(existingHh.longitude)
+      const zipChanged = nextZip !== existingZip
+      const countryChanged = updates.countryCode !== undefined && nextCountry !== existingCountry
+
+      if (!hasExistingPin || zipChanged || countryChanged) {
+        const effectiveTimezone = updates.timezone ?? existingHh?.timezone ?? null
+        const geocodeCountry = nextCountry ?? inferCountryFromTimeZone(effectiveTimezone)
+        const geo = await geocodePostalCode(body.zipCode, { countryCode: geocodeCountry }).catch(() => null)
+        if (geo) {
+          updates.latitude = geo.lat
+          updates.longitude = geo.lng
+          if (body.homeAddress === undefined) {
+            updates.homeAddress = geo.displayName ?? null
+          }
         }
-        effectiveTimezone = effectiveTimezone ?? existingHh?.timezone ?? null
-      }
-      const geocodeCountry = effectiveCountry ?? inferCountryFromTimeZone(effectiveTimezone)
-      const geo = await geocodeZipCode(body.zipCode, { countryCode: geocodeCountry })
-      if (geo) {
-        updates.latitude = geo.lat
-        updates.longitude = geo.lng
       }
     }
 

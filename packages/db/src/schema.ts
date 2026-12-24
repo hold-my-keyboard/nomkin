@@ -137,6 +137,7 @@ export const households = pgTable('households', {
   timezone: text('timezone').notNull().default('America/New_York'),
   countryCode: text('country_code'),
   zipCode: text('zip_code'),
+  homeAddress: text('home_address'),
   latitude: doublePrecision('latitude'),
   longitude: doublePrecision('longitude'),
   maxTravelMiles: doublePrecision('max_travel_miles').notNull().default(15),
