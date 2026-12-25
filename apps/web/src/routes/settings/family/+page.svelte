@@ -171,10 +171,11 @@
     try {
       const nextZip = params.zipCode?.trim() || null
       const nextCountry = params.countryCode?.trim() || null
+      const nextAddress = params.homeAddress?.trim().slice(0, 240) || null
       const res = await api.updateHousehold({
         latitude: params.lat,
         longitude: params.lng,
-        homeAddress: params.homeAddress,
+        homeAddress: nextAddress,
         ...(nextZip ? { zipCode: nextZip } : {}),
         ...(nextCountry ? { countryCode: nextCountry } : {}),
       })

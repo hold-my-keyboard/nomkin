@@ -174,7 +174,7 @@ export const PATCH: RequestHandler = async ({ locals, request }) => {
           updates.latitude = geo.lat
           updates.longitude = geo.lng
           if (body.homeAddress === undefined) {
-            updates.homeAddress = geo.displayName ?? null
+            updates.homeAddress = geo.displayName?.trim().slice(0, 240) || null
           }
         }
       }
