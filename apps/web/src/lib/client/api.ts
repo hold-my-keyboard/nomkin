@@ -1063,6 +1063,19 @@ export const api = {
     }
   },
 
+  getAuthProviders() {
+    return request<{
+      ok: boolean
+      providers: Array<{
+        id: string
+        name: string
+        kind: 'oidc'
+        preset: string
+        icon: 'shield' | 'key' | 'globe'
+      }>
+    }>('/api/auth/providers')
+  },
+
   login(body: { email: string; password: string }) {
     return request<{ ok: boolean; user?: AuthUser; error?: string }>('/api/auth/login', {
       method: 'POST',
