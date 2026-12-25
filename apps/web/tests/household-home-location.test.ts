@@ -290,7 +290,7 @@ describe('PATCH /api/household home pin preservation', () => {
     }
   })
 
-  test('persists homeAddress when set with an address and clears it to null when pinned by GPS/map', async () => {
+  test('sets homeAddress from geo.displayName on zipCode change unless request provides homeAddress', async () => {
     const fake = makeFakeDb({
       id: HOUSEHOLD_ID,
       name: 'Family Kitchen',
@@ -301,37 +301,57 @@ describe('PATCH /api/household home pin preservation', () => {
       longitude: -103.25,
     })
     const dbSpy = spyOn(dbModule, 'getDb').mockReturnValue(fake.db as never)
-    const geocodeSpy = spyOn(storesModule, 'geocodePostalCode').mockResolvedValue(null)
+    const geocodeSpy = spyOn(storesModule, 'geocodePostalCode').mockResolvedValue({
+      lat: 20.6736,
+      lng: -103.3496,
+      displayName: '44100, Guadalajara, MX',
+      countryCode: 'MX',
+    })
 
     try {
-      const addrRes = await updateHousehold({
+      const derivedRes = await updateHousehold({
         locals: adminLocals,
         request: new Request('http://localhost:5173/api/household', {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            latitude: 20.299512,
-            longitude: -103.262544,
-            homeAddress: 'Carretera Ote. 56, Ajijic, Jalisco',
+            zipCode: '44100',
+            countryCode: 'MX',
           }),
         }),
       } as never)
-      expect(addrRes.status).toBe(200)
-      expect(fake.getUpdatedValues()!.homeAddress).toBe('Carretera Ote. 56, Ajijic, Jalisco')
+      expect(derivedRes.status).toBe(200)
+      expect(geocodeSpy).toHaveBeenCalledTimes(1)
+      expect(fake.getUpdatedValues()!.homeAddress).toBe('44100, Guadalajara, MX')
 
-      const gpsRes = await updateHousehold({
+      const explicitRes = await updateHousehold({
         locals: adminLocals,
         request: new Request('http://localhost:5173/api/household', {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            latitude: 20.300059,
-            longitude: -103.254568,
+            zipCode: '44100',
+            countryCode: 'MX',
+            homeAddress: 'Custom Label, Guadalajara',
+          }),
+        }),
+      } as never)
+      expect(explicitRes.status).toBe(200)
+      expect(fake.getUpdatedValues()!.homeAddress).toBe('Custom Label, Guadalajara')
+
+      const clearedRes = await updateHousehold({
+        locals: adminLocals,
+        request: new Request('http://localhost:5173/api/household', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            zipCode: '44100',
+            countryCode: 'MX',
             homeAddress: null,
           }),
         }),
       } as never)
-      expect(gpsRes.status).toBe(200)
+      expect(clearedRes.status).toBe(200)
       expect(fake.getUpdatedValues()!.homeAddress).toBeNull()
     } finally {
       dbSpy.mockRestore()
