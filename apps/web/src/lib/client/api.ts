@@ -21,6 +21,7 @@ import type {
   MealPlanMemberTweak,
   NeedSourceProvenance,
   OfficialLabelNotice,
+  PantryLocationConfig,
   ProductKind,
   ProductStatus,
   ScaleReferenceKind,
@@ -95,6 +96,7 @@ export interface HouseholdDTO {
   shoppingBoundary?: ShoppingBoundaryDTO | null
   weeklyGroceryBudgetCents: number | null
   pantryEnabled: boolean
+  pantryLocations?: PantryLocationConfig[]
   kitchenEquipment: string[]
   dinnerwareProfiles: DinnerwareProfile[]
 }
@@ -479,7 +481,7 @@ export interface PantryItemDTO {
   productId: string | null
   canonicalKey?: string | null
   name: string
-  location: 'fridge' | 'freezer' | 'pantry' | 'counter'
+  location: string
   stockRole: 'anchor' | 'flavor_multiplier' | 'smart_snack' | 'staple'
   quantityText: string
   percentRemaining: number

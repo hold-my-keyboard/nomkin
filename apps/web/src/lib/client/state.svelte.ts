@@ -1,4 +1,5 @@
 import { createDefaultAiCapabilities } from '@meal-plan/ai'
+import { resolveHouseholdPantryLocations } from '@meal-plan/domain'
 import { clearAllDrafts, clearDraftsForOtherUsers } from './draft-storage'
 import {
   api,
@@ -99,6 +100,7 @@ class AppClientState {
   )
   isKidProfile = $derived.by(() => isMemberChild(this.activeMember))
   pantryEnabled = $derived(Boolean(this.household?.pantryEnabled))
+  pantryLocations = $derived(resolveHouseholdPantryLocations(this.household?.pantryLocations))
   voiceReady = $derived(Boolean(this.user) && this.capabilities.voiceReady)
   sttReady = $derived(Boolean(this.user) && this.capabilities.sttReady)
   chatReady = $derived(Boolean(this.user) && this.capabilities.chatReady)

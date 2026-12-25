@@ -149,6 +149,21 @@ export const households = pgTable('households', {
   } | null>(),
   weeklyGroceryBudgetCents: integer('weekly_grocery_budget_cents'),
   pantryEnabled: boolean('pantry_enabled').notNull().default(false),
+  pantryLocations: jsonb('pantry_locations')
+    .$type<
+      Array<{
+        id: string
+        label: string
+        kind?: 'fridge' | 'freezer' | 'pantry' | 'counter' | 'other'
+      }>
+    >()
+    .notNull()
+    .default([
+      { id: 'fridge', label: 'Fridge', kind: 'fridge' },
+      { id: 'freezer', label: 'Freezer', kind: 'freezer' },
+      { id: 'pantry', label: 'Pantry', kind: 'pantry' },
+      { id: 'counter', label: 'Counter', kind: 'counter' },
+    ]),
   kitchenEquipment: jsonb('kitchen_equipment').$type<string[]>().notNull().default(['oven', 'stovetop', 'microwave']),
   dinnerwareProfiles: jsonb('dinnerware_profiles')
     .$type<
@@ -1199,7 +1214,7 @@ export const pantryItems = pgTable(
     productId: uuid('product_id').references(() => products.id, { onDelete: 'set null' }),
     canonicalKey: text('canonical_key'),
     name: text('name').notNull(),
-    location: text('location').$type<'fridge' | 'freezer' | 'pantry' | 'counter'>().notNull().default('pantry'),
+    location: text('location').notNull().default('pantry'),
     stockRole: text('stock_role').$type<'anchor' | 'flavor_multiplier' | 'smart_snack' | 'staple'>().notNull().default('staple'),
     quantityText: text('quantity_text').notNull().default('1'),
     percentRemaining: integer('percent_remaining').notNull().default(100),

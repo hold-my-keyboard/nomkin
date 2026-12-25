@@ -6,6 +6,13 @@ import {
   resolveEffectiveNeedStatus,
 } from '../src/meal-plan-needs'
 import {
+  getPantryLocationLabel,
+  isFrozenPantryLocation,
+  resolveHouseholdPantryLocations,
+  resolveInferredPantryLocation,
+  slugifyPantryLocationId,
+} from '../src/pantry-locations'
+import {
   computeRecipeEconomics,
   resolveRecipeIngredientsForHousehold,
   type ProductNutritionSource,
@@ -181,5 +188,29 @@ describe('Digital Pantry toggle in recipe resolution and economics', () => {
     expect(inferPantryLocationFromAisle('Dairy & Eggs', 'Greek Yogurt')).toBe('fridge')
     expect(inferPantryLocationFromAisle('Produce', 'Spinach')).toBe('fridge')
     expect(inferPantryLocationFromAisle('Dry Goods & Staples', 'Brown Rice')).toBe('pantry')
+  })
+
+  test('per-kitchen pantry location helpers support custom locations like Outdoor Fridge and Garage Freezer', () => {
+    const defaults = resolveHouseholdPantryLocations(null)
+    expect(defaults.map((l) => l.id)).toEqual(['fridge', 'freezer', 'pantry', 'counter'])
+
+    const outdoorId = slugifyPantryLocationId('Outdoor Fridge', defaults.map((l) => l.id))
+    expect(outdoorId).toBe('outdoor_fridge')
+    expect(slugifyPantryLocationId('Outdoor Fridge', [...defaults.map((l) => l.id), outdoorId])).toBe('outdoor_fridge_2')
+
+    const custom = resolveHouseholdPantryLocations([
+      ...defaults,
+      { id: outdoorId, label: 'Outdoor Fridge', kind: 'fridge' },
+      { id: 'garage_freezer', label: 'Garage Freezer', kind: 'freezer' },
+    ])
+    expect(getPantryLocationLabel('outdoor_fridge', custom)).toBe('Outdoor Fridge')
+    expect(getPantryLocationLabel('removed_cellar', custom)).toBe('Removed Cellar')
+    expect(isFrozenPantryLocation('garage_freezer', custom)).toBe(true)
+    expect(isFrozenPantryLocation('outdoor_fridge', custom)).toBe(false)
+
+    // When default 'freezer' is removed, inferred freezer items fall back to another freezer location
+    const noDefaultFreezer = custom.filter((l) => l.id !== 'freezer')
+    expect(resolveInferredPantryLocation('freezer', noDefaultFreezer)).toBe('garage_freezer')
+    expect(resolveInferredPantryLocation('fridge', noDefaultFreezer)).toBe('fridge')
   })
 })

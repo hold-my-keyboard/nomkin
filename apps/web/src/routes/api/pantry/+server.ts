@@ -7,13 +7,17 @@ import { requireHousehold } from '$lib/server/auth'
 import { assertActiveProduct } from '$lib/server/auth-guards'
 import { getDb } from '$lib/server/db'
 import { ApiError, apiOk, handleApiError, parseJsonBody } from '$lib/server/http'
-import { assertPantryEnabled, isHouseholdPantryEnabled } from '$lib/server/pantry'
+import {
+  assertPantryEnabled,
+  assertValidPantryLocation,
+  getHouseholdPantryConfig,
+} from '$lib/server/pantry'
 
 const CreatePantryItemSchema = z.object({
   productId: z.string().uuid().nullable().optional(),
   canonicalKey: z.string().trim().max(120).nullable().optional(),
   name: z.string().trim().min(1, 'Item name is required').max(200),
-  location: z.enum(['fridge', 'freezer', 'pantry', 'counter']).default('pantry'),
+  location: z.string().trim().min(1).max(48).optional(),
   stockRole: z.enum(['anchor', 'flavor_multiplier', 'smart_snack', 'staple']).default('staple'),
   quantityText: z.string().trim().min(1).max(80).default('1'),
   percentRemaining: z.number().int().min(0).max(100).default(100),
@@ -33,23 +37,24 @@ export const GET: RequestHandler = async ({ locals, url }) => {
     const { householdId } = await requireHousehold(locals)
     const db = getDb()
 
-    const enabled = await isHouseholdPantryEnabled(db, householdId)
-    if (!enabled) {
+    const { pantryEnabled, pantryLocations } = await getHouseholdPantryConfig(db, householdId)
+    if (!pantryEnabled) {
       return apiOk({
         pantryEnabled: false,
+        locations: pantryLocations,
         items: [],
         expiringSoonCount: 0,
         lowStockCount: 0,
       })
     }
 
-    const location = url.searchParams.get('location')?.trim()
+    const location = url.searchParams.get('location')?.trim().toLowerCase()
     const stockRole = url.searchParams.get('stockRole')?.trim()
     const expiringDaysRaw = url.searchParams.get('expiringDays')
 
     const conditions: SQL[] = [eq(pantryItems.householdId, householdId)]
-    if (location && ['fridge', 'freezer', 'pantry', 'counter'].includes(location)) {
-      conditions.push(eq(pantryItems.location, location as typeof pantryItems.$inferSelect.location))
+    if (location && location.length <= 48) {
+      conditions.push(eq(pantryItems.location, location))
     }
     if (stockRole && ['anchor', 'flavor_multiplier', 'smart_snack', 'staple'].includes(stockRole)) {
       conditions.push(eq(pantryItems.stockRole, stockRole as typeof pantryItems.$inferSelect.stockRole))
@@ -76,6 +81,7 @@ export const GET: RequestHandler = async ({ locals, url }) => {
 
     return apiOk({
       pantryEnabled: true,
+      locations: pantryLocations,
       items,
       expiringSoonCount: expiringSoon.length,
       lowStockCount: lowStock.length,
@@ -89,9 +95,11 @@ export const POST: RequestHandler = async ({ locals, request }) => {
   try {
     const { householdId } = await requireHousehold(locals)
     const db = getDb()
-    await assertPantryEnabled(db, householdId)
+    const locations = await assertPantryEnabled(db, householdId)
 
     const body = await parseJsonBody(request, CreatePantryItemSchema)
+    const defaultLocation = locations.find((l) => l.id === 'pantry')?.id ?? locations[0]?.id ?? 'pantry'
+    const resolvedLocation = assertValidPantryLocation(body.location ?? defaultLocation, locations)
 
     if (body.productId) {
       await assertActiveProduct(db, body.productId, householdId)
@@ -120,7 +128,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
         productId: body.productId ?? null,
         canonicalKey,
         name: body.name,
-        location: body.location,
+        location: resolvedLocation,
         stockRole: body.stockRole,
         quantityText: body.quantityText,
         percentRemaining: body.percentRemaining,

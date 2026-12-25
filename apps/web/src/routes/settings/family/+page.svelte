@@ -13,7 +13,11 @@
     listTimeZoneOptions,
     normalizeDiabetesProfile,
     resolveEffectiveDietaryInstructions,
+    resolveHouseholdPantryLocations,
+    slugifyPantryLocationId,
     type DinnerwareProfile,
+    type PantryLocationConfig,
+    type PantryLocationKind,
   } from '@meal-plan/domain'
   import {
     Badge,
@@ -114,6 +118,14 @@
   const UNIT_OPTIONS: SelectOption[] = [
     { value: 'in', label: 'Inches (in)' },
     { value: 'cm', label: 'Centimeters (cm)' },
+  ]
+
+  const PANTRY_LOCATION_KIND_OPTIONS: SelectOption[] = [
+    { value: 'fridge', label: 'Fridge' },
+    { value: 'freezer', label: 'Freezer' },
+    { value: 'pantry', label: 'Pantry / Dry' },
+    { value: 'counter', label: 'Counter' },
+    { value: 'other', label: 'Other' },
   ]
 
   let household = $state<HouseholdDTO | null>(null)
@@ -312,6 +324,10 @@
   let hhRadius = $state(15)
   let hhPantryEnabled = $state(false)
   let savingPantryToggle = $state(false)
+  let hhPantryLocations = $state<PantryLocationConfig[]>(resolveHouseholdPantryLocations())
+  let newPantryLocationLabel = $state('')
+  let newPantryLocationKind = $state<PantryLocationKind>('fridge')
+  let savingPantryLocations = $state(false)
   let hhEquipment = $state<string[]>([])
   let hhDinnerware = $state<DinnerwareProfile[]>([])
   let hhServerSnapshotJson = $state('')
@@ -348,6 +364,7 @@
       : ''
     hhRadius = hh.maxTravelMiles ?? 15
     hhPantryEnabled = Boolean(hh.pantryEnabled)
+    hhPantryLocations = resolveHouseholdPantryLocations(hh.pantryLocations)
     hhEquipment = [...(hh.kitchenEquipment ?? [])]
     hhDinnerware = [...(hh.dinnerwareProfiles ?? [])]
   }
@@ -1134,6 +1151,57 @@
     } finally {
       savingPantryToggle = false
     }
+  }
+
+  async function savePantryLocations(next: PantryLocationConfig[], successMessage: string) {
+    if (!canEdit || savingPantryLocations) return
+    const prev = hhPantryLocations
+    hhPantryLocations = next
+    savingPantryLocations = true
+    try {
+      await api.updateHousehold({ pantryLocations: next })
+      await appState.refreshSession()
+      appState.pushToast(successMessage, 'success')
+    } catch (err) {
+      hhPantryLocations = prev
+      appState.pushToast(
+        err instanceof Error ? err.message : 'Could not update pantry storage locations',
+        'danger',
+      )
+    } finally {
+      savingPantryLocations = false
+    }
+  }
+
+  async function addPantryLocation(e: Event) {
+    e.preventDefault()
+    const label = newPantryLocationLabel.trim()
+    if (!label || !canEdit || savingPantryLocations) return
+    if (hhPantryLocations.length >= 20) {
+      appState.pushToast('Maximum of 20 storage locations per kitchen', 'warning')
+      return
+    }
+    const id = slugifyPantryLocationId(
+      label,
+      hhPantryLocations.map((l) => l.id),
+    )
+    const next: PantryLocationConfig[] = [
+      ...hhPantryLocations,
+      { id, label, kind: newPantryLocationKind },
+    ]
+    newPantryLocationLabel = ''
+    await savePantryLocations(next, `Added "${label}" storage location`)
+  }
+
+  async function removePantryLocation(id: string) {
+    if (!canEdit || savingPantryLocations || hhPantryLocations.length <= 1) return
+    const target = hhPantryLocations.find((l) => l.id === id)
+    const next = hhPantryLocations.filter((l) => l.id !== id)
+    await savePantryLocations(next, `Removed "${target?.label ?? id}" storage location`)
+  }
+
+  function pantryLocationKindLabel(kind?: PantryLocationKind): string {
+    return PANTRY_LOCATION_KIND_OPTIONS.find((o) => o.value === kind)?.label ?? 'Other'
   }
 
   function setEquipment(id: string, enabled: boolean) {
@@ -2002,6 +2070,77 @@
         />
       </div>
     </div>
+
+    {#if hhPantryEnabled}
+      <div class="mt-3 rounded-xl border border-border bg-surface-raised p-3.5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p class="text-xs font-semibold text-fg">Kitchen Storage Locations</p>
+            <p class="text-[11px] text-muted">
+              Customize where your household stores food (e.g. Outdoor Fridge, Garage Freezer, Spice Rack).
+            </p>
+          </div>
+          {#if savingPantryLocations}
+            <Loader2 class="h-3.5 w-3.5 animate-spin text-muted" />
+          {/if}
+        </div>
+
+        <div class="flex flex-wrap gap-2">
+          {#each hhPantryLocations as loc (loc.id)}
+            <div class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs">
+              <span class="font-medium text-fg">{loc.label}</span>
+              <span class="rounded bg-surface-raised px-1.5 py-0.5 text-[10px] text-muted">
+                {pantryLocationKindLabel(loc.kind)}
+              </span>
+              {#if canEdit && hhPantryLocations.length > 1}
+                <button
+                  type="button"
+                  onclick={() => void removePantryLocation(loc.id)}
+                  disabled={savingPantryLocations}
+                  aria-label={`Remove ${loc.label}`}
+                  class="ml-0.5 text-muted hover:text-danger disabled:opacity-40 cursor-pointer"
+                >
+                  <X class="h-3.5 w-3.5" />
+                </button>
+              {/if}
+            </div>
+          {/each}
+        </div>
+
+        {#if canEdit}
+          <form onsubmit={addPantryLocation} class="grid grid-cols-1 sm:grid-cols-[1fr_160px_auto] gap-2 items-end">
+            <label class="space-y-1">
+              <span class="text-[11px] text-muted">Add storage location</span>
+              <input
+                type="text"
+                bind:value={newPantryLocationLabel}
+                maxlength="60"
+                placeholder="e.g. Outdoor Fridge, Garage Freezer"
+                class="h-9 w-full rounded-lg border border-input bg-surface px-2.5 text-xs text-fg"
+              />
+            </label>
+            <div class="space-y-1">
+              <span class="text-[11px] text-muted block">Type</span>
+              <Select
+                ariaLabel="Storage location type"
+                items={PANTRY_LOCATION_KIND_OPTIONS}
+                value={newPantryLocationKind}
+                onchange={(v) => (newPantryLocationKind = v as PantryLocationKind)}
+              />
+            </div>
+            <Button
+              type="submit"
+              size="sm"
+              variant="secondary"
+              class="h-9"
+              disabled={!newPantryLocationLabel.trim() || savingPantryLocations}
+            >
+              <Plus class="h-3.5 w-3.5" /> Add Location
+            </Button>
+          </form>
+        {/if}
+      </div>
+    {/if}
   </Card>
 
   <!-- Kitchen Equipment & Dinnerware Calibration -->

@@ -30,17 +30,14 @@
     Sparkles,
     Trash2,
   } from '@lucide/svelte'
+  import {
+    getPantryLocationLabel,
+    isFrozenPantryLocation,
+    type PantryLocationConfig,
+  } from '@meal-plan/domain'
   import { api, type PantryItemDTO, type RecipeDTO, type ShoppingListDTO } from '$lib/client/api'
   import { appState, startOfWeekIso, todayIso } from '$lib/client/state.svelte'
   import MarkdownView from '$lib/components/MarkdownView.svelte'
-
-  const LOCATIONS: Array<{ id: PantryItemDTO['location'] | 'all'; label: string }> = [
-    { id: 'all', label: 'All Locations' },
-    { id: 'fridge', label: 'Fridge' },
-    { id: 'freezer', label: 'Freezer' },
-    { id: 'pantry', label: 'Pantry' },
-    { id: 'counter', label: 'Counter' },
-  ]
 
   const ROLES: Array<{ id: PantryItemDTO['stockRole'] | 'all'; label: string; hint: string }> = [
     { id: 'all', label: 'All Stock Roles', hint: '' },
@@ -59,11 +56,6 @@
 
   const LOW_STOCK_PCT = 25
 
-  const LOCATION_TABS: TabItem[] = LOCATIONS.map((l) => ({ value: l.id, label: l.label }))
-  const ADD_LOCATIONS: SelectOption[] = LOCATIONS.filter((l) => l.id !== 'all').map((l) => ({
-    value: l.id,
-    label: l.label,
-  }))
   const ADD_ROLES: SelectOption[] = ROLES.filter((r) => r.id !== 'all').map((r) => ({
     value: r.id,
     label: r.label,
@@ -74,12 +66,44 @@
   let items = $state<PantryItemDTO[]>([])
   let loading = $state(true)
   let enablingPantry = $state(false)
-  let locationFilter = $state<PantryItemDTO['location'] | 'all'>('all')
+  let locationFilter = $state<string>('all')
   let roleFilter = $state<PantryItemDTO['stockRole'] | 'all'>('all')
+
+  const configuredLocations = $derived<PantryLocationConfig[]>(appState.pantryLocations)
+  const displayLocations = $derived.by<PantryLocationConfig[]>(() => {
+    const out: PantryLocationConfig[] = [...configuredLocations]
+    const seen = new Set(out.map((l) => l.id))
+    for (const item of items) {
+      if (item.location && !seen.has(item.location)) {
+        seen.add(item.location)
+        out.push({
+          id: item.location,
+          label: getPantryLocationLabel(item.location, configuredLocations),
+        })
+      }
+    }
+    return out
+  })
+  const locationTabs = $derived<TabItem[]>([
+    { value: 'all', label: 'All Locations' },
+    ...displayLocations.map((l) => ({ value: l.id, label: l.label })),
+  ])
+  const addLocations = $derived<SelectOption[]>(
+    configuredLocations.map((l) => ({ value: l.id, label: l.label })),
+  )
 
   // Quick add form
   let newName = $state('')
-  let newLocation = $state<PantryItemDTO['location']>('fridge')
+  let newLocation = $state<string>('fridge')
+
+  $effect(() => {
+    if (
+      configuredLocations.length > 0 &&
+      !configuredLocations.some((l) => l.id === newLocation)
+    ) {
+      newLocation = configuredLocations[0]!.id
+    }
+  })
   let newRole = $state<PantryItemDTO['stockRole']>('anchor')
   let newQty = $state('1')
   let newExpires = $state('')
@@ -725,9 +749,9 @@
           <span class="text-[11px] text-muted block">Location</span>
           <Select
             ariaLabel="Storage location"
-            items={ADD_LOCATIONS}
+            items={addLocations}
             value={newLocation}
-            onchange={(v) => (newLocation = v as PantryItemDTO['location'])}
+            onchange={(v) => (newLocation = v)}
           />
         </div>
 
@@ -760,11 +784,20 @@
 
   <!-- Filter Bar -->
   <div class="flex flex-wrap items-center justify-between gap-3">
-    <Tabs
-      items={LOCATION_TABS}
-      value={locationFilter}
-      onchange={(v) => (locationFilter = v as typeof locationFilter)}
-    />
+    <div class="flex flex-wrap items-center gap-2">
+      <Tabs
+        items={locationTabs}
+        value={locationFilter}
+        onchange={(v) => (locationFilter = v)}
+      />
+      <a
+        href="/settings/family"
+        class="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-raised px-2.5 py-1.5 text-[11px] font-medium text-muted hover:text-fg hover:bg-hover transition-colors"
+        title="Configure kitchen storage locations"
+      >
+        <Settings class="h-3 w-3" /> Locations
+      </a>
+    </div>
 
     <div class="w-full sm:w-56">
       <Select
@@ -796,7 +829,7 @@
         {@const qty = parseQuantity(item.quantityText)}
         <Card
           title={item.name}
-          subtitle={item.location}
+          subtitle={getPantryLocationLabel(item.location, configuredLocations)}
           class={`flex flex-col justify-between ${low ? 'border-danger/40' : ''}`}
           bodyClass="flex-1 space-y-2"
         >
@@ -816,7 +849,7 @@
                   {expDays <= 0 ? 'Expired' : expDays === 1 ? 'Expires tomorrow' : `Expires in ${expDays} days`}
                 </Badge>
               {/if}
-              {#if item.location === 'freezer'}
+              {#if isFrozenPantryLocation(item.location, configuredLocations)}
                 <Badge tone="primary"><Snowflake class="h-3 w-3" /> Frozen</Badge>
               {/if}
             </div>

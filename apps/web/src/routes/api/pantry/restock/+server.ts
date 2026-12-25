@@ -1,6 +1,10 @@
 import type { RequestHandler } from './$types'
 import { pantryItems, shoppingListItems, shoppingLists } from '@meal-plan/db'
-import { inferPantryLocationFromAisle, normalizeCanonicalIngredientKey } from '@meal-plan/domain'
+import {
+  inferPantryLocationFromAisle,
+  normalizeCanonicalIngredientKey,
+  resolveInferredPantryLocation,
+} from '@meal-plan/domain'
 import { and, eq, inArray } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireHousehold } from '$lib/server/auth'
@@ -26,7 +30,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
   try {
     const { householdId } = await requireHousehold(locals)
     const db = getDb()
-    await assertPantryEnabled(db, householdId)
+    const locations = await assertPantryEnabled(db, householdId)
 
     const body = await parseJsonBody(request, RestockFromGroceryListSchema)
 
@@ -107,7 +111,10 @@ export const POST: RequestHandler = async ({ locals, request }) => {
             productId: item.productId ?? null,
             canonicalKey,
             name: item.name,
-            location: inferPantryLocationFromAisle(item.aisle, item.name),
+            location: resolveInferredPantryLocation(
+              inferPantryLocationFromAisle(item.aisle, item.name),
+              locations,
+            ),
             stockRole: 'staple',
             quantityText: formatRestockQtyText(item.quantity, item.unit),
             percentRemaining: 100,

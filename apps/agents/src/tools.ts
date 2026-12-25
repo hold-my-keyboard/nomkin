@@ -1829,7 +1829,7 @@ const pantryLookupTool: RegisteredTool = {
   parameters: {
     type: 'object',
     properties: {
-      location: { type: 'string', enum: ['fridge', 'freezer', 'pantry', 'counter'] },
+      location: { type: 'string', description: 'Optional storage location ID or name (e.g. fridge, freezer, pantry, counter, outdoor_fridge)' },
       query: { type: 'string' },
       expiringWithinDays: { type: 'number' },
     },
@@ -1837,7 +1837,7 @@ const pantryLookupTool: RegisteredTool = {
   async execute(rawArgs, ctx) {
     const args = z
       .object({
-        location: z.enum(['fridge', 'freezer', 'pantry', 'counter']).optional(),
+        location: z.string().trim().min(1).max(60).optional(),
         query: z.string().optional(),
         expiringWithinDays: z.number().positive().optional(),
       })
@@ -1896,9 +1896,15 @@ const pantryLookupTool: RegisteredTool = {
     const cutoffMs = args.expiringWithinDays ? Date.now() + args.expiringWithinDays * 86_400_000 : null
     const needle = args.query?.toLowerCase().trim()
 
+    const locationNeedle = args.location?.toLowerCase().trim()
+
     const filtered = rows
       .filter((item) => {
-        if (args.location && item.location !== args.location) return false
+        if (locationNeedle) {
+          const itemLoc = item.location.toLowerCase()
+          const normalizedNeedle = locationNeedle.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')
+          if (itemLoc !== locationNeedle && itemLoc !== normalizedNeedle) return false
+        }
         if (needle && !item.name.toLowerCase().includes(needle)) return false
         if (cutoffMs !== null && (!item.expiresAt || item.expiresAt.getTime() > cutoffMs)) return false
         return true

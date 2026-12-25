@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { households, pantryItems } from '@meal-plan/db'
 import { getTableConfig } from 'drizzle-orm/pg-core'
 import { buildMealPlanGenerationPrompt } from '../src/lib/server/dietary-instructions'
+import { assertValidPantryLocation } from '../src/lib/server/pantry'
 import * as pantryIdRoute from '../src/routes/api/pantry/[id]/+server'
 import * as pantryRestockRoute from '../src/routes/api/pantry/restock/+server'
 import * as pantryRoute from '../src/routes/api/pantry/+server'
@@ -22,6 +23,17 @@ describe('Digital Pantry schema default, API auth guards, and prompt integration
     expect(pantryCol).toBeDefined()
     expect(pantryCol?.notNull).toBe(true)
     expect(pantryCol?.default).toBe(false)
+
+    const pantryLocationsCol = hhCfg.columns.find((c) => c.name === 'pantry_locations')
+    expect(pantryLocationsCol).toBeDefined()
+    expect(pantryLocationsCol?.notNull).toBe(true)
+
+    const locations = [
+      { id: 'fridge', label: 'Fridge', kind: 'fridge' as const },
+      { id: 'outdoor_fridge', label: 'Outdoor Fridge', kind: 'fridge' as const },
+    ]
+    expect(assertValidPantryLocation('outdoor_fridge', locations)).toBe('outdoor_fridge')
+    expect(() => assertValidPantryLocation('basement', locations)).toThrow()
 
     const pantryCfg = getTableConfig(pantryItems)
     expect(pantryCfg.name).toBe('pantry_items')

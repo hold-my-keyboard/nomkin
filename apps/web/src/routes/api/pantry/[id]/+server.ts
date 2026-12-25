@@ -7,13 +7,13 @@ import { requireHousehold } from '$lib/server/auth'
 import { assertActiveProduct } from '$lib/server/auth-guards'
 import { getDb } from '$lib/server/db'
 import { ApiError, apiOk, handleApiError, isUuid, parseJsonBody } from '$lib/server/http'
-import { assertPantryEnabled } from '$lib/server/pantry'
+import { assertPantryEnabled, assertValidPantryLocation } from '$lib/server/pantry'
 
 const UpdatePantryItemSchema = z.object({
   productId: z.string().uuid().nullable().optional(),
   canonicalKey: z.string().trim().max(120).nullable().optional(),
   name: z.string().trim().min(1).max(200).optional(),
-  location: z.enum(['fridge', 'freezer', 'pantry', 'counter']).optional(),
+  location: z.string().trim().min(1).max(48).optional(),
   stockRole: z.enum(['anchor', 'flavor_multiplier', 'smart_snack', 'staple']).optional(),
   quantityText: z.string().trim().min(1).max(80).optional(),
   percentRemaining: z.number().int().min(0).max(100).optional(),
@@ -27,7 +27,7 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
     const { householdId } = await requireHousehold(locals)
     if (!isUuid(params.id)) throw new ApiError(400, 'Invalid pantry item ID')
     const db = getDb()
-    await assertPantryEnabled(db, householdId)
+    const locations = await assertPantryEnabled(db, householdId)
 
     const body = await parseJsonBody(request, UpdatePantryItemSchema)
 
@@ -58,7 +58,9 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
     if (body.canonicalKey !== undefined) {
       updates.canonicalKey = body.canonicalKey?.trim().toLowerCase() || null
     }
-    if (body.location !== undefined) updates.location = body.location
+    if (body.location !== undefined) {
+      updates.location = assertValidPantryLocation(body.location, locations)
+    }
     if (body.stockRole !== undefined) updates.stockRole = body.stockRole
     if (body.quantityText !== undefined) updates.quantityText = body.quantityText
     if (body.percentRemaining !== undefined) updates.percentRemaining = body.percentRemaining
