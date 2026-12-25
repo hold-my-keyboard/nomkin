@@ -60,6 +60,7 @@
   import DiabetesProfileEditor, {
     buildDiabetesProfilePayload,
     createDiabetesDraft,
+    rehydrateDiabetesDraft,
     type DiabetesProfileDraft,
   } from '$lib/components/DiabetesProfileEditor.svelte'
   import DietaryInstructionsEditor, {
@@ -274,6 +275,7 @@
     return JSON.stringify({
       ...draft,
       bodyFatPctStr: toDraftNumericString(draft.bodyFatPctStr) ?? '',
+      diabetesDraft: rehydrateDiabetesDraft(draft.diabetesDraft),
       dietaryDraft: normalizeDietaryDraftForCompare(draft.dietaryDraft),
     })
   }
@@ -311,7 +313,9 @@
     if (typeof d.customCarbsG === 'number' && Number.isFinite(d.customCarbsG)) customCarbsG = d.customCarbsG
     if (typeof d.customFatG === 'number' && Number.isFinite(d.customFatG)) customFatG = d.customFatG
     if (typeof d.customFiberG === 'number' && Number.isFinite(d.customFiberG)) customFiberG = d.customFiberG
-    if (d.diabetesDraft && typeof d.diabetesDraft === 'object') diabetesDraft = d.diabetesDraft
+    if (d.diabetesDraft && typeof d.diabetesDraft === 'object') {
+      diabetesDraft = rehydrateDiabetesDraft(d.diabetesDraft)
+    }
     if (d.dietaryDraft && typeof d.dietaryDraft === 'object') {
       dietaryDraft = rehydrateDietaryInstructionsDraft(d.dietaryDraft)
     }
@@ -426,14 +430,18 @@
     const uid = appState.user?.id
     if (canEditProfile && uid) {
       const key = `profile:${uid}:${m.id}`
-      const savedDraft = loadDraft<ProfileFormDraft>(key, { userId: uid })
-      if (savedDraft?.data) {
-        applyProfileDraft(savedDraft.data)
+      const savedDraft = loadDraft<{ baseSnapshotJson: string; draft: ProfileFormDraft }>(key, {
+        userId: uid,
+      })
+      if (savedDraft?.data?.draft && savedDraft.data.baseSnapshotJson === serverSnap) {
+        applyProfileDraft(savedDraft.data.draft)
         if (serializeProfileForCompare(buildProfileDraft()) !== serverSnap) {
           restoredFromDraft = true
         } else {
           clearDraft(key)
         }
+      } else if (savedDraft) {
+        clearDraft(key)
       }
     }
   }
@@ -473,7 +481,17 @@
     const draft = currentProfileDraft
     const draftJson = currentProfileDraftJson
     if (draftJson !== serverSnapshotJson) {
-      saveDraft(key, draft, { userId: uid })
+      saveDraft(
+        key,
+        {
+          baseSnapshotJson: serverSnapshotJson,
+          draft: {
+            ...draft,
+            diabetesDraft: rehydrateDiabetesDraft(draft.diabetesDraft),
+          },
+        },
+        { userId: uid },
+      )
     } else {
       clearDraft(key)
       if (restoredFromDraft) restoredFromDraft = false
@@ -517,7 +535,7 @@
   }
 
   const parsedBodyFatPct = $derived.by((): number | null => {
-    const trimmed = bodyFatPctStr.trim()
+    const trimmed = (toDraftNumericString(bodyFatPctStr) ?? '').trim()
     if (!trimmed) return null
     const n = Number(trimmed)
     if (!Number.isFinite(n) || n < 3 || n > 60) return null
@@ -849,15 +867,34 @@
 
       weightKg = nextKg
       weightLbs = kgToLbs(nextKg)
-      if (data.member) {
-        dietaryDraft = createDietaryInstructionsDraft(
-          resolveEffectiveDietaryInstructions(data.member),
+      let previousServerDietaryJson = ''
+      try {
+        const parsed = JSON.parse(serverSnapshotJson) as ProfileFormDraft
+        previousServerDietaryJson = JSON.stringify(
+          normalizeDietaryDraftForCompare(parsed.dietaryDraft),
         )
+      } catch {
+        // ignore
       }
+      const currentDietaryJson = JSON.stringify(normalizeDietaryDraftForCompare(dietaryDraft))
+      const hasUnsavedDietaryEdits =
+        Boolean(previousServerDietaryJson) && currentDietaryJson !== previousServerDietaryJson
+      const nextServerDietary = data.member
+        ? createDietaryInstructionsDraft(resolveEffectiveDietaryInstructions(data.member))
+        : null
+      if (nextServerDietary && !hasUnsavedDietaryEdits) {
+        dietaryDraft = nextServerDietary
+      }
+      const nextServerBodyFatStr =
+        data.member && !isMemberChild(data.member) && data.member.bodyFatPct != null
+          ? String(data.member.bodyFatPct)
+          : parsedBodyFatPct != null
+            ? String(parsedBodyFatPct)
+            : ''
       updateServerSnapshotFields({
         weightKg: nextKg,
-        bodyFatPctStr: toDraftNumericString(bodyFatPctStr) ?? '',
-        ...(data.member ? { dietaryDraft } : {}),
+        bodyFatPctStr: nextServerBodyFatStr,
+        ...(nextServerDietary ? { dietaryDraft: nextServerDietary } : {}),
       })
       await appState.refreshSession()
 

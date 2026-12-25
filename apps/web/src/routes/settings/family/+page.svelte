@@ -54,6 +54,7 @@
   import DiabetesProfileEditor, {
     buildDiabetesProfilePayload,
     createDiabetesDraft,
+    rehydrateDiabetesDraft,
     type DiabetesProfileDraft,
   } from '$lib/components/DiabetesProfileEditor.svelte'
   import DietaryInstructionsEditor, {
@@ -321,9 +322,13 @@
     hhZip: string
     hhTimezone: string
     hhBudgetDollars: string
-    hhRadius: number
     hhEquipment: string[]
     hhDinnerware: DinnerwareProfile[]
+  }
+
+  interface StoredHouseholdFormDraft {
+    baseSnapshotJson: string
+    draft: HouseholdFormDraft
   }
 
   function buildHouseholdDraft(): HouseholdFormDraft {
@@ -333,15 +338,16 @@
       hhZip,
       hhTimezone,
       hhBudgetDollars: toDraftNumericString(hhBudgetDollars) ?? '',
-      hhRadius,
       hhEquipment: [...hhEquipment],
       hhDinnerware: [...hhDinnerware],
     }
   }
 
   function serializeMemberDraftForCompare(draft: typeof memberDraft): string {
+    const { diabetesOpen: _diabetesOpen, dietaryOpen: _dietaryOpen, ...comparable } = draft
     return JSON.stringify({
-      ...draft,
+      ...comparable,
+      diabetes: rehydrateDiabetesDraft(draft.diabetes),
       dietary: normalizeDietaryDraftForCompare(draft.dietary),
     })
   }
@@ -548,16 +554,15 @@
         const uid = appState.user?.id
         if (canEdit && uid) {
           const hhKey = `family-household:${uid}:${res.household.id}`
-          const savedHh = loadDraft<HouseholdFormDraft>(hhKey, { userId: uid })
-          if (savedHh?.data) {
-            const d = savedHh.data
+          const savedHh = loadDraft<StoredHouseholdFormDraft>(hhKey, { userId: uid })
+          if (savedHh?.data?.draft && savedHh.data.baseSnapshotJson === serverSnap) {
+            const d = savedHh.data.draft
             if (typeof d.hhName === 'string') hhName = d.hhName
             if (typeof d.hhCountry === 'string') hhCountry = d.hhCountry
             if (typeof d.hhZip === 'string') hhZip = d.hhZip
             if (typeof d.hhTimezone === 'string') hhTimezone = d.hhTimezone
             const normBudget = toDraftNumericString(d.hhBudgetDollars)
             if (normBudget !== null) hhBudgetDollars = normBudget
-            if (typeof d.hhRadius === 'number' && Number.isFinite(d.hhRadius)) hhRadius = d.hhRadius
             if (Array.isArray(d.hhEquipment)) hhEquipment = d.hhEquipment
             if (Array.isArray(d.hhDinnerware)) hhDinnerware = d.hhDinnerware
             if (JSON.stringify(buildHouseholdDraft()) !== serverSnap) {
@@ -565,12 +570,18 @@
             } else {
               clearDraft(hhKey)
             }
+          } else if (savedHh) {
+            clearDraft(hhKey)
           }
 
           // Restore in-progress member edit across reloads
           if (!editingMemberId) {
             const editKey = `family-member-edit:${uid}:${res.household.id}`
-            const savedEdit = loadDraft<{ memberId: string; draft: typeof memberDraft }>(editKey, {
+            const savedEdit = loadDraft<{
+              memberId: string
+              baseSnapshotJson?: string
+              draft: typeof memberDraft
+            }>(editKey, {
               userId: uid,
             })
             if (savedEdit?.data?.memberId && savedEdit.data.draft) {
@@ -578,18 +589,25 @@
               if (target) {
                 const baseline = buildMemberDraftForMember(target)
                 const baselineJson = serializeMemberDraftForCompare(baseline)
-                const merged: typeof memberDraft = {
-                  ...baseline,
-                  ...savedEdit.data.draft,
-                  dietary: savedEdit.data.draft.dietary
-                    ? rehydrateDietaryInstructionsDraft(savedEdit.data.draft.dietary)
-                    : baseline.dietary,
-                }
-                if (serializeMemberDraftForCompare(merged) !== baselineJson) {
-                  editingMemberId = target.id
-                  memberDraft = merged
-                  memberEditBaselineJson = baselineJson
-                  memberEditRestoredFromDraft = true
+                if (savedEdit.data.baseSnapshotJson === baselineJson) {
+                  const merged: typeof memberDraft = {
+                    ...baseline,
+                    ...savedEdit.data.draft,
+                    diabetes: savedEdit.data.draft.diabetes
+                      ? rehydrateDiabetesDraft(savedEdit.data.draft.diabetes)
+                      : baseline.diabetes,
+                    dietary: savedEdit.data.draft.dietary
+                      ? rehydrateDietaryInstructionsDraft(savedEdit.data.draft.dietary)
+                      : baseline.dietary,
+                  }
+                  if (serializeMemberDraftForCompare(merged) !== baselineJson) {
+                    editingMemberId = target.id
+                    memberDraft = merged
+                    memberEditBaselineJson = baselineJson
+                    memberEditRestoredFromDraft = true
+                  } else {
+                    clearDraft(editKey)
+                  }
                 } else {
                   clearDraft(editKey)
                 }
@@ -628,7 +646,7 @@
             if (typeof n.heightIn === 'number') newMemberHeightIn = n.heightIn
             if (n.activity) newMemberActivity = n.activity
             if (typeof n.diabetesOpen === 'boolean') newMemberDiabetesOpen = n.diabetesOpen
-            if (n.diabetes) newMemberDiabetes = n.diabetes
+            if (n.diabetes) newMemberDiabetes = rehydrateDiabetesDraft(n.diabetes)
             if (typeof n.customMacros === 'boolean') newMemberCustomMacros = n.customMacros
             const cCal = toDraftNumericString(n.customCalories)
             if (cCal !== null) newMemberCustomCalories = cCal
@@ -673,7 +691,11 @@
     const draft = currentHhDraft
     const json = currentHhDraftJson
     if (json !== hhServerSnapshotJson) {
-      saveDraft(key, draft, { userId: uid })
+      saveDraft<StoredHouseholdFormDraft>(
+        key,
+        { baseSnapshotJson: hhServerSnapshotJson, draft },
+        { userId: uid },
+      )
     } else {
       clearDraft(key)
       if (hhRestoredFromDraft) hhRestoredFromDraft = false
@@ -690,7 +712,11 @@
         key,
         {
           memberId: editingMemberId,
-          draft: JSON.parse(JSON.stringify(memberDraft)),
+          baseSnapshotJson: memberEditBaselineJson,
+          draft: {
+            ...JSON.parse(JSON.stringify(memberDraft)),
+            diabetes: rehydrateDiabetesDraft(memberDraft.diabetes),
+          },
         },
         { userId: uid },
       )
@@ -716,7 +742,7 @@
           heightIn: newMemberHeightIn,
           activity: newMemberActivity,
           diabetesOpen: newMemberDiabetesOpen,
-          diabetes: newMemberDiabetes,
+          diabetes: rehydrateDiabetesDraft(newMemberDiabetes),
           customMacros: newMemberCustomMacros,
           customCalories: toDraftNumericString(newMemberCustomCalories) ?? '',
           customProteinG: toDraftNumericString(newMemberCustomProteinG) ?? '',
@@ -747,7 +773,6 @@
         countryCode: hhCountry || null,
         zipCode: hhZip.trim() || null,
         timezone: hhTimezone || null,
-        maxTravelMiles: hhRadius,
         weeklyGroceryBudgetCents: hhBudgetDollars ? Math.round(Number(hhBudgetDollars) * 100) : null,
         kitchenEquipment: hhEquipment,
         dinnerwareProfiles: hhDinnerware,
@@ -767,8 +792,12 @@
     }
   }
 
-  function parseOverrideInt(raw: string, min: number, max: number): number | undefined {
-    const trimmed = raw.trim()
+  function parseOverrideInt(
+    raw: string | number | null | undefined,
+    min: number,
+    max: number,
+  ): number | undefined {
+    const trimmed = (toDraftNumericString(raw) ?? '').trim()
     if (!trimmed) return undefined
     const n = Math.round(Number(trimmed))
     if (!Number.isFinite(n)) return undefined
@@ -1044,6 +1073,7 @@
       memberEditBaselineJson = ''
       memberEditRestoredFromDraft = false
       if (memberEditDraftKey) clearDraft(memberEditDraftKey)
+      if (appState.user?.id) clearDraft(`profile:${appState.user.id}:${id}`)
       appState.pushToast('Updated family profile, targets & diabetes settings', 'success')
       await loadFamily()
       await appState.refreshSession()
