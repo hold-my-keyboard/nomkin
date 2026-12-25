@@ -2,6 +2,7 @@ import { describe, expect, spyOn, test } from 'bun:test'
 import * as dbModule from '../src/lib/server/db'
 import * as storesModule from '../src/lib/server/stores'
 import { PATCH as updateHousehold } from '../src/routes/api/household/+server'
+import { POST as discoverStores } from '../src/routes/api/stores/discover/+server'
 
 const HOUSEHOLD_ID = '11111111-1111-4111-8111-111111111111'
 
@@ -356,6 +357,122 @@ describe('PATCH /api/household home pin preservation', () => {
     } finally {
       dbSpy.mockRestore()
       geocodeSpy.mockRestore()
+    }
+  })
+
+  test('clamps auto-geocoded displayName longer than 240 characters to 240 chars', async () => {
+    const fake = makeFakeDb({
+      id: HOUSEHOLD_ID,
+      name: 'Family Kitchen',
+      zipCode: '45920',
+      countryCode: 'MX',
+      timezone: 'America/Mexico_City',
+      latitude: 20.305,
+      longitude: -103.25,
+    })
+    const longDisplayName = 'A'.repeat(300)
+    const dbSpy = spyOn(dbModule, 'getDb').mockReturnValue(fake.db as never)
+    const geocodeSpy = spyOn(storesModule, 'geocodePostalCode').mockResolvedValue({
+      lat: 20.6736,
+      lng: -103.3496,
+      displayName: longDisplayName,
+      countryCode: 'MX',
+    })
+
+    try {
+      const res = await updateHousehold({
+        locals: adminLocals,
+        request: new Request('http://localhost:5173/api/household', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            zipCode: '44100',
+            countryCode: 'MX',
+          }),
+        }),
+      } as never)
+
+      expect(res.status).toBe(200)
+      const savedAddress = fake.getUpdatedValues()!.homeAddress as string
+      expect(savedAddress.length).toBe(240)
+      expect(savedAddress).toBe('A'.repeat(240))
+    } finally {
+      dbSpy.mockRestore()
+      geocodeSpy.mockRestore()
+    }
+  })
+
+  test('POST /api/stores/discover does not let non-admin members mutate shared household location', async () => {
+    let householdUpdated = false
+    const fakeDb = {
+      select() {
+        return {
+          from() {
+            return {
+              where() {
+                const rows = [
+                  {
+                    id: HOUSEHOLD_ID,
+                    name: 'Family Kitchen',
+                    zipCode: '45920',
+                    countryCode: 'MX',
+                    timezone: 'America/Mexico_City',
+                    latitude: 20.300059,
+                    longitude: -103.254568,
+                    maxTravelMiles: 9,
+                    shoppingBoundary: null,
+                  },
+                ]
+                return Object.assign(Promise.resolve([]), {
+                  limit: async () => rows,
+                })
+              },
+            }
+          },
+        }
+      },
+      update() {
+        householdUpdated = true
+        return {
+          set() {
+            return {
+              where: async () => [],
+            }
+          },
+        }
+      },
+    }
+    const childLocals: App.Locals = {
+      ...adminLocals,
+      householdRole: 'child',
+      isManagedProfile: true,
+    }
+    const dbSpy = spyOn(dbModule, 'getDb').mockReturnValue(fakeDb as never)
+    const overpassSpy = spyOn(storesModule, 'discoverStoresViaOverpass').mockResolvedValue([])
+
+    try {
+      const res = await discoverStores({
+        locals: childLocals,
+        request: new Request('http://localhost:5173/api/stores/discover', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            latitude: 40.0,
+            longitude: -74.0,
+            boundary: { mode: 'circle', radiusMiles: 50 },
+            saveDiscovered: false,
+          }),
+        }),
+      } as never)
+
+      expect(res.status).toBe(200)
+      expect(householdUpdated).toBe(false)
+      const json = (await res.json()) as { home: { lat: number; lng: number } }
+      expect(json.home.lat).toBe(20.300059)
+      expect(json.home.lng).toBe(-103.254568)
+    } finally {
+      dbSpy.mockRestore()
+      overpassSpy.mockRestore()
     }
   })
 })
