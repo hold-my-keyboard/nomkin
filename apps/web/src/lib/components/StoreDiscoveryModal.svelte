@@ -414,7 +414,9 @@
           <button
             type="button"
             onclick={() => (activeInspector = activeInspector === 'activity' ? 'none' : 'activity')}
-            title="Show or hide the step-by-step log of directory sweeps and AI web searches"
+            title={useAgent
+              ? 'Show or hide the step-by-step log of directory sweeps and AI web searches'
+              : 'Show or hide the step-by-step log of directory sweeps'}
             aria-expanded={activeInspector === 'activity'}
             class={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition cursor-pointer ${
               activeInspector === 'activity'
@@ -490,7 +492,9 @@
         <div class="mt-2 rounded-lg border border-border bg-surface p-2.5 space-y-1.5">
           <div class="flex items-center justify-between text-[11px] font-semibold text-fg">
             <span class="flex items-center gap-1.5">
-              <Activity class="h-3 w-3 text-primary" /> Scan Log (Directory Sweeps &amp; AI Searches)
+              <Activity class="h-3 w-3 text-primary" /> {useAgent
+                ? 'Scan Log (Directory Sweeps & AI Searches)'
+                : 'Scan Log (Directory Sweeps)'}
             </span>
             <button
               type="button"
