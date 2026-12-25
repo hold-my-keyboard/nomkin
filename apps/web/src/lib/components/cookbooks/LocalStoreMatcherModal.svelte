@@ -25,6 +25,7 @@
 
   type BindingSource =
     | 'user_selected'
+    | 'pantry_auto'
     | 'prior_binding'
     | 'catalog_auto'
     | 'ai_researched'
@@ -61,6 +62,7 @@
     priceCents: number | null
     confidence: number | null
     lockedByUser: boolean
+    inPantry?: boolean
   }
 
   interface RecipeEconomics {
@@ -227,6 +229,8 @@
       return { label: 'Locked Selection', tone: 'primary' }
     }
     switch (item.bindingSource) {
+      case 'pantry_auto':
+        return { label: 'In Pantry', tone: 'success' }
       case 'prior_binding':
       case 'user_selected':
         return { label: 'Household Staple', tone: 'primary' }

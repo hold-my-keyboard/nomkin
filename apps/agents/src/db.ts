@@ -375,6 +375,21 @@ export interface InMemoryAgentStore {
   conversations: Map<string, { id: string; agentId: string; title: string; sessionOverrides: Record<string, unknown> }>
   messages: Map<string, StoredConversationMessage[]>
   familyMessages: Map<string, StoredFamilyMessageRecord>
+  /** Household feature toggle map for in-memory test runs (default false when absent). */
+  householdPantryEnabled: Map<string, boolean>
+  pantryItems: Array<{
+    id: string
+    householdId: string
+    productId?: string | null
+    canonicalKey?: string | null
+    name: string
+    location: 'fridge' | 'freezer' | 'pantry' | 'counter'
+    stockRole: 'anchor' | 'flavor_multiplier' | 'smart_snack' | 'staple'
+    quantityText: string
+    percentRemaining: number
+    expiresAt: Date | null
+    autoRestock: boolean
+  }>
   recipes: Array<{
     id: string
     householdId: string | null
@@ -464,6 +479,8 @@ export function createInMemoryAgentStore(): InMemoryAgentStore {
     conversations: new Map(),
     messages: new Map(),
     familyMessages: new Map(),
+    householdPantryEnabled: new Map(),
+    pantryItems: [],
     recipes: [],
     mealPlanEntries: [],
     mealPlanItems: [],

@@ -24,6 +24,7 @@
     Flame,
     Loader2,
     MessageCircle,
+    Package,
     PackageSearch,
     Plus,
     RefreshCw,
@@ -43,6 +44,7 @@
     type LogsDayResponse,
     type MealPlanEntryDTO,
     type MealPlanNeedsSummaryDTO,
+    type PantryItemDTO,
     type RollingDaySummary,
   } from '$lib/client/api'
   import {
@@ -73,6 +75,7 @@
   let mealPlan = $state<MealPlanEntryDTO[]>([])
   let weekNeedsSummary = $state<MealPlanNeedsSummaryDTO | null>(null)
   let stores = $state<LocalStoreDTO[]>([])
+  let pantryItems = $state<PantryItemDTO[]>([])
   let pollTimer: ReturnType<typeof setInterval> | null = null
   let starterBannerDismissed = $state(false)
 
@@ -299,6 +302,7 @@
         metricsRes,
         habitRes,
         glucoseRes,
+        pantryRes,
       ] = await Promise.allSettled([
         api.getLogs(today, mid),
         api.getMealPlan(weekStart),
@@ -313,6 +317,7 @@
         diabeticMid
           ? fetchGlucoseDashboard({ memberId: diabeticMid, days: 14 })
           : Promise.resolve(null),
+        appState.pantryEnabled ? api.listPantry() : Promise.resolve([] as PantryItemDTO[]),
       ])
       if (logsRes.status === 'fulfilled') {
         dayData = logsRes.value as DayResponse
@@ -329,6 +334,9 @@
       if (habitRes.status === 'fulfilled' && habitRes.value?.ok) todayHabits = habitRes.value.habits ?? []
       if (glucoseRes.status === 'fulfilled') {
         glucoseSnapshot = glucoseRes.value
+      }
+      if (pantryRes.status === 'fulfilled') {
+        pantryItems = pantryRes.value
       }
     } finally {
       if (!silent) loading = false
@@ -429,6 +437,7 @@
   $effect(() => {
     void appState.activeMemberId
     void diabeticMember?.id
+    void appState.pantryEnabled
     void loadDashboard()
   })
 
@@ -657,6 +666,33 @@
         <span class="block text-[11px] text-muted truncate">Verified product cards &amp; nutrition</span>
       </span>
     </a>
+
+    {#if appState.pantryEnabled}
+      {@const pantryExpiringSoon = pantryItems.filter((p) => p.expiresAt && new Date(p.expiresAt).getTime() <= Date.now() + 5 * 24 * 60 * 60 * 1000).length}
+      {@const pantryLow = pantryItems.filter((p) => p.percentRemaining <= 25).length}
+      <a
+        href="/pantry"
+        class="group flex items-center gap-2.5 rounded-xl border border-border bg-surface px-3 py-2.5 transition hover:border-primary/45 hover:bg-surface-raised nk-card"
+      >
+        <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-sidebar-accent text-primary">
+          <Package class="h-4 w-4" />
+        </span>
+        <span class="min-w-0">
+          <span class="block text-xs font-bold text-fg group-hover:text-primary transition">Digital Pantry</span>
+          <span class="block text-[11px] text-muted truncate tabular-nums">
+            {#if pantryExpiringSoon > 0}
+              {pantryExpiringSoon} expiring soon · {pantryItems.length} stocked
+            {:else if pantryLow > 0}
+              {pantryLow} running low · {pantryItems.length} stocked
+            {:else if pantryItems.length > 0}
+              {pantryItems.length} stocked items
+            {:else}
+              Track fridge, freezer &amp; pantry
+            {/if}
+          </span>
+        </span>
+      </a>
+    {/if}
   </div>
 
   <!-- Blood Sugar Snapshot (Shown only when a household member has diabetes management enabled) -->

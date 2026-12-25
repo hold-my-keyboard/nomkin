@@ -98,6 +98,7 @@ export class MobileShellStore {
   selectableChatProviderIds = $derived(this.user ? this.capabilities.selectableChatProviderIds : [])
 
   isPediatric = $derived(isPediatricMember(this.activeMember))
+  pantryEnabled = $derived(Boolean(this.household?.pantryEnabled))
   totalPendingCount = $derived(this.offlineQueue.length + this.serverPendingCount)
 
   initClient(): () => void {

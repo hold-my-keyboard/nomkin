@@ -2,7 +2,9 @@
   import {
     ArrowLeftRight,
     Check,
+    CheckCircle2,
     Loader2,
+    PackageCheck,
     Search,
     ShoppingCart,
     Sparkles,
@@ -15,6 +17,7 @@
   import {
     api,
     type LocalStoreDTO,
+    type PantryItemDTO,
     type ProductDTO,
     type ShoppingListDTO,
   } from '$lib/client/api'
@@ -51,6 +54,7 @@
   let swapQuery = $state('')
   let searchingProducts = $state(false)
   let productResults = $state<ProductDTO[]>([])
+  let pantryItems = $state<PantryItemDTO[]>([])
   let stores = $state<LocalStoreDTO[]>([])
   let selectedStoreId = $state<string>('')
   let rememberAsDefault = $state(true)
@@ -90,11 +94,25 @@
     ),
   )
 
+  const missingNonPantryItems = $derived(
+    appState.pantryEnabled
+      ? coreItems.filter((i) => !i.resolved.inPantry)
+      : coreItems,
+  )
+
   const actionableCount = $derived(
     includeStaples
       ? (recipe.ingredients ?? []).filter((i) => !i.resolved.isOptional).length
-      : coreItems.length,
+      : missingNonPantryItems.length,
   )
+
+  const matchedPantryForSwap = $derived.by(() => {
+    if (!appState.pantryEnabled || !swapIng) return [] as PantryItemDTO[]
+    const q = (swapQuery.trim() || swapIng.canonicalName).toLowerCase()
+    return pantryItems
+      .filter((p) => p.percentRemaining > 0 && p.productId && p.name.toLowerCase().includes(q.split(' ')[0] ?? ''))
+      .slice(0, 6)
+  })
 
   const estimatedShopCents = $derived.by(() => {
     if (includeStaples) {
@@ -116,6 +134,8 @@
     switch (tier) {
       case 'explicit_binding':
         return { text: 'Bound SKU', tone: 'primary' }
+      case 'pantry_auto':
+        return { text: 'Pantry Match', tone: 'success' }
       case 'household_staple_default':
         return { text: 'Staple Default', tone: 'primary' }
       case 'household_default_product':
@@ -132,14 +152,20 @@
     selectedStoreId = bindingsByIngId.get(ing.id)?.preferredStoreId ?? ''
     productResults = []
 
-    // Load stores + initial catalog search in parallel
+    // Load stores + optional pantry + initial catalog search in parallel
     searchingProducts = true
     try {
-      const [storeList, search] = await Promise.all([
+      const [storeList, pantryList, search] = await Promise.all([
         stores.length > 0 ? Promise.resolve(stores) : api.listStores().catch(() => []),
+        appState.pantryEnabled
+          ? pantryItems.length > 0
+            ? Promise.resolve(pantryItems)
+            : api.listPantry().catch(() => [])
+          : Promise.resolve([] as PantryItemDTO[]),
         api.searchProducts({ q: ing.canonicalName, limit: 20 }),
       ])
       stores = storeList
+      pantryItems = pantryList
       productResults = search.products
     } catch (err) {
       appState.pushToast(err instanceof Error ? err.message : 'Product search failed', 'danger')
@@ -243,12 +269,18 @@
       const res = await cookbooksApi.addRecipeToShoppingList(list.id, {
         recipeId: recipe.id,
         scale: scaleFactor,
+        includePantry: includeStaples,
         includeStaples,
         includeOptional: false,
       })
       const count = res.addedItems.length
       if (count === 0) {
-        appState.pushToast('No eligible ingredients to add for this recipe.', 'info')
+        appState.pushToast(
+          appState.pantryEnabled && (res.skippedInPantry?.length ?? 0) > 0
+            ? 'All ingredients are already stocked in your pantry!'
+            : 'No eligible ingredients to add for this recipe.',
+          'info',
+        )
       } else {
         const storeSummary = res.byStore
           .map((s) => `${s.storeName} (${s.itemCount})`)
@@ -290,7 +322,7 @@
         <Loader2 class="h-3.5 w-3.5 animate-spin" /> Adding...
       {:else}
         <ShoppingCart class="h-3.5 w-3.5" />
-        Add to Grocery List
+        {appState.pantryEnabled && !includeStaples ? 'Add Missing to List' : 'Add to Grocery List'}
         ({actionableCount}{#if estimatedShopCents && estimatedShopCents > 0} · {formatCents(estimatedShopCents)}{/if})
       {/if}
     </Button>
@@ -299,6 +331,12 @@
   <div class="space-y-4">
     <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
       <div class="flex flex-wrap items-center gap-1.5">
+        {#if appState.pantryEnabled && recipe.pantryCoverage}
+          <Badge tone={recipe.pantryCoverage.missingKeys.length === 0 && recipe.pantryCoverage.totalNonStapleCount > 0 ? 'success' : 'neutral'}>
+            <PackageCheck class="h-3 w-3" />
+            {recipe.pantryCoverage.inPantryCount}/{recipe.pantryCoverage.totalNonStapleCount} in pantry
+          </Badge>
+        {/if}
         <Badge tone={recipe.bindingCoverage.isComplete ? 'success' : 'neutral'}>
           {recipe.bindingCoverage.boundCount}/{recipe.bindingCoverage.totalNonStapleCount} local SKUs bound
         </Badge>
@@ -311,7 +349,9 @@
 
       <label class="inline-flex items-center gap-1.5 text-[11px] text-muted cursor-pointer">
         <input type="checkbox" bind:checked={includeStaples} class="rounded accent-primary" />
-        Include basic staples when adding to list
+        {appState.pantryEnabled
+          ? 'Include in-pantry & staple items when adding to list'
+          : 'Include basic staples when adding to list'}
       </label>
     </div>
 
@@ -345,11 +385,13 @@
                   <div class="lg:col-span-5 flex items-start gap-2.5 min-w-0">
                     <span
                       class={`mt-1 h-2 w-2 shrink-0 rounded-full ${
-                        res.isStaple
-                          ? 'bg-muted/50'
-                          : res.productId
-                            ? 'bg-primary'
-                            : 'bg-warning'
+                        appState.pantryEnabled && res.inPantry
+                          ? 'bg-success'
+                          : res.isStaple
+                            ? 'bg-muted/50'
+                            : res.productId
+                              ? 'bg-primary'
+                              : 'bg-warning'
                       }`}
                     ></span>
                     <div class="min-w-0 space-y-0.5">
@@ -372,6 +414,11 @@
                         {/if}
                         {#if ing.isStaple}
                           <Badge tone="neutral">Staple</Badge>
+                        {/if}
+                        {#if appState.pantryEnabled && res.inPantry}
+                          <Badge tone="success">
+                            <CheckCircle2 class="h-2.5 w-2.5" /> In Pantry
+                          </Badge>
                         {/if}
                       </div>
                     </div>
@@ -451,7 +498,9 @@
   onclose={() => (swapIng = null)}
   size="lg"
   title={swapIng ? `Bind Local Product — ${swapIng.canonicalName}` : 'Bind Product'}
-  description="Search your active Product Catalog to compute exact macros & local store pricing for this ingredient."
+  description={appState.pantryEnabled
+    ? 'Search your Pantry or active Product Catalog to compute exact macros & local store pricing for this ingredient.'
+    : 'Search your active Product Catalog to compute exact macros & local store pricing for this ingredient.'}
 >
   {#if swapIng}
     {@const activeBinding = bindingsByIngId.get(swapIng.id) ?? null}
@@ -501,6 +550,31 @@
           </select>
         {/if}
       </div>
+
+      <!-- Pantry Matches -->
+      {#if appState.pantryEnabled && matchedPantryForSwap.length > 0}
+        <div class="space-y-1.5">
+          <p class="font-semibold text-fg flex items-center gap-1.5">
+            <PackageCheck class="h-3.5 w-3.5 text-success" /> In Your Pantry
+          </p>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {#each matchedPantryForSwap as item (item.id)}
+              <button
+                type="button"
+                disabled={savingBinding || !item.productId}
+                onclick={() => item.productId && bindProduct(item.productId)}
+                class="flex items-center justify-between gap-2 rounded-xl border border-success/30 bg-success/8 p-2.5 text-left hover:bg-success/15 transition cursor-pointer"
+              >
+                <div class="min-w-0">
+                  <p class="truncate font-semibold text-fg">{item.name}</p>
+                  <p class="text-[11px] text-muted">{item.quantityText} · {item.percentRemaining}% left</p>
+                </div>
+                <Badge tone="success">Use</Badge>
+              </button>
+            {/each}
+          </div>
+        </div>
+      {/if}
 
       <!-- Catalog Search Results -->
       <div class="space-y-1.5">

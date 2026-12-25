@@ -28,6 +28,7 @@
     Globe,
     Link2,
     Loader2,
+    Package,
     Search,
     Sparkles,
     Square,
@@ -119,6 +120,8 @@
     stepsJson: string[]
     extractionLayer?: string
     dedupBadge: DedupBadge
+    pantryMatchCount?: number
+    pantryMatchedKeys?: string[]
   }
 
   interface CookbookOption {
@@ -149,17 +152,20 @@
     { value: 'url', label: 'Import from URL' },
   ]
 
-  const STARTER_CHIPS: Array<{
+  const starterChips = $derived<Array<{
     label: string
     query: string
+    usePantry?: boolean
     maxMinutes?: string
     minProtein?: string
-  }> = [
+  }>>([
     { label: 'High-Protein Lunches', query: 'high protein easy lunch meal prep', minProtein: '35' },
-    { label: 'Easy Weeknight Staples', query: 'quick weeknight dinner easy ingredients' },
+    appState.pantryEnabled
+      ? { label: 'Use Expiring Pantry', query: 'quick dinner using pantry staples', usePantry: true }
+      : { label: 'Easy Weeknight Staples', query: 'quick weeknight dinner easy ingredients' },
     { label: '≤15m Weeknight Dinners', query: '15 minute healthy weeknight dinner', maxMinutes: '15' },
     { label: 'High-Fiber Meal Prep', query: 'high fiber high protein meal prep bowls' },
-  ]
+  ])
 
   let activeTab = $state<DiscoveryTab>('hunt')
 
@@ -173,6 +179,7 @@
   let maxCaloriesStr = $state('')
   let minProteinStr = $state('')
   let maxMinutesStr = $state('')
+  let prioritizePantry = $state(false)
   let kidFriendly = $state(false)
 
   // Tab 1: Stream state
@@ -312,8 +319,9 @@
     selectedIds = next
   }
 
-  function applyStarterChip(chip: (typeof STARTER_CHIPS)[number]) {
+  function applyStarterChip(chip: (typeof starterChips)[number]) {
     huntQuery = chip.query
+    if (appState.pantryEnabled && chip.usePantry !== undefined) prioritizePantry = chip.usePantry
     if (chip.maxMinutes) maxMinutesStr = chip.maxMinutes
     if (chip.minProtein) minProteinStr = chip.minProtein
   }
@@ -502,6 +510,7 @@
         body: JSON.stringify({
           query,
           targetCount: 6,
+          usePantry: appState.pantryEnabled ? prioritizePantry : false,
           maxCalories: maxCalories && Number.isFinite(maxCalories) && maxCalories >= 50 ? Math.round(maxCalories) : null,
           minProteinG: minProteinG && Number.isFinite(minProteinG) && minProteinG > 0 ? minProteinG : null,
           maxMinutes: maxMinutes && Number.isFinite(maxMinutes) && maxMinutes >= 5 ? Math.round(maxMinutes) : null,
@@ -570,6 +579,10 @@
               stepsJson: Array.isArray(rawCard.stepsJson) ? rawCard.stepsJson.map(String) : [],
               extractionLayer: typeof rawCard.extractionLayer === 'string' ? rawCard.extractionLayer : undefined,
               dedupBadge: (rawCard.dedupBadge as DedupBadge) ?? { status: 'new' },
+              pantryMatchCount: Number(rawCard.pantryMatchCount) || 0,
+              pantryMatchedKeys: Array.isArray(rawCard.pantryMatchedKeys)
+                ? rawCard.pantryMatchedKeys.map(String)
+                : [],
             }
             addPreviewCard(card)
           }
@@ -704,6 +717,8 @@
             stepsJson: d.stepsJson ?? [],
             extractionLayer: data.layer,
             dedupBadge: data.dedup ?? { status: 'new' },
+            pantryMatchCount: 0,
+            pantryMatchedKeys: [],
           }
 
           addPreviewCard(card)
@@ -952,7 +967,7 @@
         <!-- Starter Chips -->
         <div class="flex flex-wrap items-center gap-1.5">
           <span class="text-[11px] font-medium text-muted mr-0.5">Try:</span>
-          {#each STARTER_CHIPS as chip (chip.label)}
+          {#each starterChips as chip (chip.label)}
             <button
               type="button"
               disabled={hunting}
@@ -965,7 +980,7 @@
         </div>
 
         <!-- Compact Filters -->
-        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 border-t border-border/70 text-xs">
+        <div class={`grid grid-cols-2 ${appState.pantryEnabled ? 'sm:grid-cols-5' : 'sm:grid-cols-4'} gap-2 pt-1 border-t border-border/70 text-xs`}>
           <label class="space-y-0.5">
             <span class="text-[10px] font-medium text-muted">Max kcal / serv</span>
             <input
@@ -1005,6 +1020,22 @@
               class="h-8 w-full rounded-lg border border-input bg-surface px-2 text-xs text-fg"
             />
           </label>
+          {#if appState.pantryEnabled}
+            <div class="flex items-end">
+              <button
+                type="button"
+                disabled={hunting}
+                onclick={() => (prioritizePantry = !prioritizePantry)}
+                class={`flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border px-2 text-[11px] font-medium transition cursor-pointer ${
+                  prioritizePantry
+                    ? 'border-primary bg-sidebar-accent text-sidebar-accent-fg'
+                    : 'border-border bg-surface text-muted hover:text-fg'
+                }`}
+              >
+                <Package class="h-3.5 w-3.5" /> Prioritize Pantry
+              </button>
+            </div>
+          {/if}
           <div class="flex items-end">
             <button
               type="button"
@@ -1350,6 +1381,11 @@
                     <span class="text-muted">
                       {card.ingredients.length || card.rawIngredients.length} ingredients · {card.servings} serv
                     </span>
+                    {#if appState.pantryEnabled && (card.pantryMatchCount ?? 0) > 0}
+                      <Badge tone="primary">
+                        <Package class="h-3 w-3" /> {card.pantryMatchCount} in Pantry
+                      </Badge>
+                    {/if}
                   </div>
 
                   <!-- Dedup Resolution Controls when match detected -->

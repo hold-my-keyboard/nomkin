@@ -13,6 +13,7 @@
     MessageCircle,
     Mic,
     Monitor,
+    Package,
     Plus,
     Server,
     ShoppingBasket,
@@ -281,6 +282,14 @@
         >
           <BookOpen class="h-3 w-3" /> Cookbooks
         </a>
+        {#if shell.pantryEnabled}
+          <a
+            href="/pantry"
+            class="inline-flex items-center gap-1 rounded-full border border-border bg-surface-raised px-2.5 py-0.5 font-semibold text-muted hover:text-fg transition"
+          >
+            <Package class="h-3 w-3" /> Pantry
+          </a>
+        {/if}
         {#if shell.members.some((m) => hasDiabetesManagement(m as Parameters<typeof hasDiabetesManagement>[0]))}
           <a
             href="/m/glucose"

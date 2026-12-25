@@ -19,6 +19,7 @@
     X,
   } from '@lucide/svelte'
   import { api } from '$lib/client/api'
+  import { appState } from '$lib/client/state.svelte'
   import {
     acceptOfficialLabel,
     addLogItem,
@@ -120,7 +121,10 @@
     const seq = ++addSearchSeq
     addSearchLoading = true
     try {
-      const list = await searchCatalogProductsRanked(term, { limit: 10 })
+      const list = await searchCatalogProductsRanked(term, {
+        includePantry: appState.pantryEnabled,
+        limit: 10,
+      })
       if (seq === addSearchSeq) addSearchResults = list
     } catch {
       if (seq === addSearchSeq) addSearchResults = []

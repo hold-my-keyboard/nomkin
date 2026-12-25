@@ -617,6 +617,7 @@ export const AGENT_ROSTER: readonly AgentRoleDefinition[] = [
       'search_web',
       'extract_page',
       'medical_rag',
+      'pantry_lookup',
       'get_diabetes_profile',
       'get_glucose_summary',
       'log_glucose_reading',
@@ -656,6 +657,7 @@ export const AGENT_ROSTER: readonly AgentRoleDefinition[] = [
       'solidify_meal_log',
       'decompose_meal_capture',
       'save_meal_items',
+      'pantry_lookup',
       'recipe_search',
       'run_decision_judge',
     ],
@@ -684,6 +686,7 @@ export const AGENT_ROSTER: readonly AgentRoleDefinition[] = [
     defaultSpeed: 'standard',
     defaultTools: [
       'medical_rag',
+      'pantry_lookup',
       'get_diabetes_profile',
       'get_glucose_summary',
       'recipe_search',

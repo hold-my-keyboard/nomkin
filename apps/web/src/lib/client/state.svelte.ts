@@ -98,6 +98,7 @@ class AppClientState {
     ),
   )
   isKidProfile = $derived.by(() => isMemberChild(this.activeMember))
+  pantryEnabled = $derived(Boolean(this.household?.pantryEnabled))
   voiceReady = $derived(Boolean(this.user) && this.capabilities.voiceReady)
   sttReady = $derived(Boolean(this.user) && this.capabilities.sttReady)
   chatReady = $derived(Boolean(this.user) && this.capabilities.chatReady)

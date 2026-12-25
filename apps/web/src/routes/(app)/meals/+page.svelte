@@ -274,6 +274,7 @@
     prepEffort: 'weeknight_30' as PrepEffort,
     slots: { breakfast: false, lunch: false, dinner: true, snack: false },
     kidFriendly: false,
+    prioritizePantry: true,
     useCookbook: true,
     preferences: '',
   })
@@ -598,6 +599,7 @@
       const res = await api.generateMealPlan({
         weekStart: targetWeek,
         notes: buildGenerateNotes(),
+        prioritizePantry: appState.pantryEnabled ? genForm.prioritizePantry : undefined,
         kidFriendly: genForm.kidFriendly,
       })
       if (!res.ok && res.error) throw new Error(res.error)
@@ -1527,13 +1529,18 @@
         ></textarea>
       </label>
 
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+      <div class={`grid grid-cols-1 ${appState.pantryEnabled ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-2`}>
         <div class="flex h-9 items-center rounded-lg border border-border bg-surface-raised px-3">
           <Switch bind:checked={genForm.kidFriendly} label="Kid-friendly" />
         </div>
         <div class="flex h-9 items-center rounded-lg border border-border bg-surface-raised px-3">
           <Switch bind:checked={genForm.useCookbook} label="Reuse cookbook" />
         </div>
+        {#if appState.pantryEnabled}
+          <div class="flex h-9 items-center rounded-lg border border-border bg-surface-raised px-3">
+            <Switch bind:checked={genForm.prioritizePantry} label="Use pantry first" />
+          </div>
+        {/if}
       </div>
 
       {#if entries.length > 0}

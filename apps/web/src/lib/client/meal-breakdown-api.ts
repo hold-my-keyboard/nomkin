@@ -91,6 +91,8 @@ export interface HydratedDayLogsResponse {
 export interface CatalogProductMatch {
   product: HydratedProductPreviewDTO
   isCandidate: boolean
+  inPantry?: boolean
+  pantryPercentRemaining?: number | null
   lowestPriceCents: number | null
   storeChain: string | null
 }
@@ -1524,6 +1526,7 @@ export async function searchCatalogProductsRanked(
   query: string,
   options?: {
     candidateProductIds?: readonly string[]
+    includePantry?: boolean
     limit?: number
   },
 ): Promise<CatalogProductMatch[]> {
@@ -1533,7 +1536,7 @@ export async function searchCatalogProductsRanked(
   if (q) qs.set('q', q)
   qs.set('limit', String(options?.limit ?? 16))
 
-  const [catalogRes, candidateProducts] = await Promise.all([
+  const [catalogRes, candidateProducts, pantryRes] = await Promise.all([
     apiJson<{ products?: HydratedProductPreviewDTO[]; hits?: HydratedProductPreviewDTO[] }>(
       `/api/products/search?${qs.toString()}`,
     ).catch((): { products?: HydratedProductPreviewDTO[]; hits?: HydratedProductPreviewDTO[] } => ({
@@ -1542,7 +1545,19 @@ export async function searchCatalogProductsRanked(
     options?.candidateProductIds?.length
       ? fetchProductsByIds(options.candidateProductIds)
       : Promise.resolve([] as HydratedProductPreviewDTO[]),
+    options?.includePantry
+      ? apiJson<{ items?: Array<{ productId: string | null; percentRemaining: number }> }>('/api/pantry').catch(
+          (): { items?: Array<{ productId: string | null; percentRemaining: number }> } => ({ items: [] }),
+        )
+      : Promise.resolve({ items: [] as Array<{ productId: string | null; percentRemaining: number }> }),
   ])
+
+  const pantryByProductId = new Map<string, number>()
+  for (const item of pantryRes.items ?? []) {
+    if (item.productId && item.percentRemaining > 0 && !pantryByProductId.has(item.productId)) {
+      pantryByProductId.set(item.productId, item.percentRemaining)
+    }
+  }
 
   const catalogProducts = Array.isArray(catalogRes.products)
     ? catalogRes.products
@@ -1569,17 +1584,21 @@ export async function searchCatalogProductsRanked(
 
   const matches: CatalogProductMatch[] = allProducts.map((product) => {
     const { priceCents, storeChain } = getLowestProductPriceCents(product)
+    const pantryPct = pantryByProductId.get(product.id)
     return {
       product,
       isCandidate: candidateSet.has(product.id),
+      inPantry: pantryPct !== undefined,
+      pantryPercentRemaining: pantryPct ?? null,
       lowestPriceCents: priceCents,
       storeChain,
     }
   })
 
-  // Rank: explicit candidateProductIds first, then verified catalog hits, then priced items
+  // Rank: in-pantry matches first (when enabled), then explicit candidateProductIds, then verified catalog hits, then priced items
   matches.sort((a, b) => {
     const score = (m: CatalogProductMatch) =>
+      (m.inPantry ? 80 : 0) +
       (m.isCandidate ? 50 : 0) +
       (m.product.verified ? 10 : 0) +
       (m.lowestPriceCents !== null ? 3 : 0)

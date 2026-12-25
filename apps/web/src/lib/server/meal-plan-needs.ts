@@ -1,10 +1,12 @@
 import {
   cookbookRecipes,
   cookbookShares,
+  households,
   localStores,
   mealPlanEntries,
   mealPlanItems,
   mealPlanNeedStates,
+  pantryItems,
   productStoreListings,
   products,
   recipes,
@@ -15,7 +17,10 @@ import {
 } from '@meal-plan/db'
 import {
   aggregateMealPlanNeeds,
+  buildPantryStockIndex,
   getLocalMondayDateKey,
+  matchPantryItemForNeed,
+  resolveEffectiveNeedStatus,
   type AggregatedMealPlanNeed,
   type MealPlanNeedInput,
 } from '@meal-plan/domain'
@@ -51,12 +56,18 @@ export interface HydratedMealPlanNeed extends AggregatedMealPlanNeed {
   notes: string | null
   onShoppingList: boolean
   shoppingListIds: string[]
+  inPantry: boolean
+  pantryItemId: string | null
+  pantryItemName: string | null
+  pantryPercentRemaining: number | null
+  pantryQuantityText: string | null
 }
 
 export interface MealPlanNeedsSummary {
   totalCount: number
   neededCount: number
   haveItCount: number
+  pantryCoveredCount: number
   onListCount: number
   unsentNeededCount: number
   estimatedTotalCents: number | null
@@ -183,7 +194,7 @@ export async function computeMealPlanNeeds(
   const mondayEnd = toUtcMondayIso(weekEnd)
   const stateKeys = [...new Set([weekStart, mondayStart])]
 
-  const [entries, needStateRows, activeLists, approvedStores] = await Promise.all([
+  const [entries, needStateRows, activeLists, approvedStores, hhRow] = await Promise.all([
     db
       .select()
       .from(mealPlanEntries)
@@ -212,7 +223,28 @@ export async function computeMealPlanNeeds(
       .select({ id: localStores.id, chainSlug: localStores.chainSlug })
       .from(localStores)
       .where(and(eq(localStores.householdId, householdId), eq(localStores.approved, true))),
+    db
+      .select({ pantryEnabled: households.pantryEnabled })
+      .from(households)
+      .where(eq(households.id, householdId))
+      .limit(1),
   ])
+
+  const pantryEnabled = Boolean(hhRow[0]?.pantryEnabled)
+  const hhPantryRows = pantryEnabled
+    ? await db
+        .select({
+          id: pantryItems.id,
+          productId: pantryItems.productId,
+          canonicalKey: pantryItems.canonicalKey,
+          name: pantryItems.name,
+          quantityText: pantryItems.quantityText,
+          percentRemaining: pantryItems.percentRemaining,
+        })
+        .from(pantryItems)
+        .where(eq(pantryItems.householdId, householdId))
+    : []
+  const pantryIndex = buildPantryStockIndex(hhPantryRows)
 
   const entryIds = entries.map((e) => e.id)
   const standaloneItemCond = and(
@@ -422,7 +454,13 @@ export async function computeMealPlanNeeds(
 
   const needs: HydratedMealPlanNeed[] = aggregated.map((need) => {
     const state = stateByKey.get(need.needKey)
-    const status: MealPlanNeedStatus = state?.status ?? 'needed'
+    const pantryMatch = pantryEnabled ? matchPantryItemForNeed(need, pantryIndex) : null
+    const inPantry = Boolean(pantryMatch)
+    const status: MealPlanNeedStatus = resolveEffectiveNeedStatus(
+      state?.status,
+      inPantry,
+      pantryEnabled,
+    )
     const adjustedQuantity = state?.adjustedQuantity ?? null
     const adjustedUnit = state?.adjustedUnit ?? null
     const effectiveQuantity =
@@ -460,6 +498,11 @@ export async function computeMealPlanNeeds(
       notes: state?.notes ?? null,
       onShoppingList: shoppingListIds.length > 0,
       shoppingListIds,
+      inPantry,
+      pantryItemId: pantryMatch?.id ?? null,
+      pantryItemName: pantryMatch?.name ?? null,
+      pantryPercentRemaining: pantryMatch?.percentRemaining ?? null,
+      pantryQuantityText: pantryMatch?.quantityText ?? null,
     }
   })
 
@@ -482,6 +525,7 @@ export async function computeMealPlanNeeds(
     totalCount: needs.length,
     neededCount: needs.filter((n) => n.status === 'needed').length,
     haveItCount: needs.filter((n) => n.status === 'have_it').length,
+    pantryCoveredCount: needs.filter((n) => n.inPantry && n.status === 'have_it').length,
     onListCount: needs.filter((n) => n.onShoppingList).length,
     unsentNeededCount: needs.filter((n) => n.status === 'needed' && !n.onShoppingList).length,
     estimatedTotalCents: hasAnyPriced ? estimatedSum : null,

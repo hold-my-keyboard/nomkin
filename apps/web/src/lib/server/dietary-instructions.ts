@@ -317,6 +317,13 @@ export interface MealPlanPromptDeal {
   dealPriceCents: number | null
 }
 
+export interface MealPlanPromptPantryItem {
+  name: string
+  quantityText: string
+  percentRemaining: number
+  expiresAt: Date | null
+}
+
 /**
  * Pass 2 prompt builder for `POST /api/meal-plan/generate`.
  *
@@ -330,6 +337,8 @@ export function buildMealPlanGenerationPrompt(params: {
   members: MealPlanPromptMember[]
   cookbook: MealPlanPromptRecipe[]
   deals: MealPlanPromptDeal[]
+  pantryItems?: MealPlanPromptPantryItem[]
+  prioritizePantry?: boolean
   seasonalProduce: string[]
   kidFriendly?: boolean
   notes?: string
@@ -392,6 +401,15 @@ export function buildMealPlanGenerationPrompt(params: {
       ? `Active store deals: ${params.deals
           .slice(0, 10)
           .map((d) => `${d.title}${d.dealPriceCents ? ` ($${(d.dealPriceCents / 100).toFixed(2)})` : ''}`)
+          .join(', ')}.`
+      : '',
+    params.pantryItems && params.pantryItems.length > 0
+      ? `On-hand Digital Pantry items${params.prioritizePantry ? ' (prioritize using these, especially soon-to-expire items)' : ''}: ${params.pantryItems
+          .slice(0, 20)
+          .map((p) => {
+            const exp = p.expiresAt ? ` exp ${p.expiresAt.toISOString().slice(0, 10)}` : ''
+            return `${p.name} (${p.quantityText}, ${p.percentRemaining}%${exp})`
+          })
           .join(', ')}.`
       : '',
     `In-season produce right now: ${params.seasonalProduce.join(', ')}.`,

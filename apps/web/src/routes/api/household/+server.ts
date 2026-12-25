@@ -45,6 +45,7 @@ const UpdateHouseholdSchema = z.object({
   maxTravelMiles: z.number().positive().max(100).optional(),
   shoppingBoundary: ShoppingBoundarySchema.optional(),
   weeklyGroceryBudgetCents: z.number().int().min(0).max(10_000_000).nullable().optional(),
+  pantryEnabled: z.boolean().optional(),
   kitchenEquipment: z.array(z.string().trim().min(1).max(64)).max(50).optional(),
   dinnerwareProfiles: z.array(DinnerwareItemSchema).max(40).optional(),
 })
@@ -146,6 +147,7 @@ export const PATCH: RequestHandler = async ({ locals, request }) => {
     if (body.weeklyGroceryBudgetCents !== undefined) {
       updates.weeklyGroceryBudgetCents = body.weeklyGroceryBudgetCents
     }
+    if (body.pantryEnabled !== undefined) updates.pantryEnabled = body.pantryEnabled
     if (body.kitchenEquipment !== undefined) updates.kitchenEquipment = body.kitchenEquipment
     if (body.dinnerwareProfiles !== undefined) updates.dinnerwareProfiles = body.dinnerwareProfiles
 

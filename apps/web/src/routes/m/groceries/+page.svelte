@@ -7,6 +7,7 @@
     Check,
     ExternalLink,
     Loader2,
+    PackageCheck,
     Plus,
     RefreshCw,
     ShoppingBasket,
@@ -43,6 +44,7 @@
   let optimizing = $state(false)
   let pullingPlan = $state(false)
   let clearingChecked = $state(false)
+  let restockingPantry = $state(false)
   let loading = $state(true)
   let errorMsg = $state<string | null>(null)
   let feedbackMsg = $state<string | null>(null)
@@ -447,6 +449,25 @@
     }
   }
 
+  async function handleRestockToPantry() {
+    if (!activeList || !shell.pantryEnabled || stats.checkedCount === 0 || restockingPantry) return
+    restockingPantry = true
+    errorMsg = null
+    try {
+      const res = await webApi.restockPantryFromGroceryList({
+        listId: activeList.id,
+        clearChecked: true,
+      })
+      feedbackMsg = `Restocked ${res.restockedCount} item${res.restockedCount === 1 ? '' : 's'} to Digital Pantry`
+      await loadAll(activeList.id)
+      setTimeout(() => (feedbackMsg = null), 3500)
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : 'Could not restock pantry'
+    } finally {
+      restockingPantry = false
+    }
+  }
+
   async function handleOptimizeHaul() {
     if (!activeList || optimizing) return
     optimizing = true
@@ -529,11 +550,27 @@
       </Button>
 
       {#if activeList && stats.checkedCount > 0}
+        {#if shell.pantryEnabled}
+          <Button
+            size="sm"
+            variant="secondary"
+            class="h-9 text-xs"
+            disabled={restockingPantry || clearingChecked}
+            onclick={() => void handleRestockToPantry()}
+          >
+            {#if restockingPantry}
+              <Loader2 class="h-3.5 w-3.5 animate-spin" />
+            {:else}
+              <PackageCheck class="h-3.5 w-3.5 text-success" />
+            {/if}
+            Restock Pantry ({stats.checkedCount})
+          </Button>
+        {/if}
         <Button
           size="sm"
           variant="outline"
           class="h-9 text-xs"
-          disabled={clearingChecked}
+          disabled={clearingChecked || restockingPantry}
           onclick={() => void handleClearChecked()}
         >
           {#if clearingChecked}

@@ -27,6 +27,7 @@ import {
   mealPlanEntries,
   mealPlanItems,
   nutritionKnowledgeDocs,
+  pantryItems,
   productStoreListings,
   products,
   recipes,
@@ -1823,6 +1824,95 @@ const medicalRagTool: RegisteredTool = {
   },
 }
 
+const pantryLookupTool: RegisteredTool = {
+  name: 'pantry_lookup',
+  parameters: {
+    type: 'object',
+    properties: {
+      location: { type: 'string', enum: ['fridge', 'freezer', 'pantry', 'counter'] },
+      query: { type: 'string' },
+      expiringWithinDays: { type: 'number' },
+    },
+  },
+  async execute(rawArgs, ctx) {
+    const args = z
+      .object({
+        location: z.enum(['fridge', 'freezer', 'pantry', 'counter']).optional(),
+        query: z.string().optional(),
+        expiringWithinDays: z.number().positive().optional(),
+      })
+      .parse(rawArgs ?? {})
+
+    const pantryEnabled = await ctx.dbRuntime.runSafe(
+      async (db) => {
+        if (!isUuid(ctx.householdId)) return false
+        const [hh] = await db
+          .select({ pantryEnabled: households.pantryEnabled })
+          .from(households)
+          .where(eq(households.id, ctx.householdId))
+          .limit(1)
+        return Boolean(hh?.pantryEnabled)
+      },
+      () =>
+        Boolean(
+          ctx.householdId && ctx.dbRuntime.memory.householdPantryEnabled.get(ctx.householdId),
+        ),
+    )
+
+    if (!pantryEnabled) {
+      return {
+        ok: true,
+        pantryEnabled: false,
+        count: 0,
+        items: [],
+        note: 'Digital Pantry is disabled for this household in Family & Kitchen Settings.',
+      }
+    }
+
+    const rows = await ctx.dbRuntime.runSafe(
+      async (db) => {
+        if (!isUuid(ctx.householdId)) return []
+        const list = await db
+          .select()
+          .from(pantryItems)
+          .where(eq(pantryItems.householdId, ctx.householdId))
+        return list.map((i) => ({
+          id: i.id,
+          name: i.name,
+          location: i.location,
+          stockRole: i.stockRole,
+          quantityText: i.quantityText,
+          percentRemaining: i.percentRemaining,
+          expiresAt: i.expiresAt,
+          autoRestock: i.autoRestock,
+        }))
+      },
+      () =>
+        ctx.dbRuntime.memory.pantryItems.filter(
+          (i) => !ctx.householdId || i.householdId === ctx.householdId,
+        ),
+    )
+
+    const cutoffMs = args.expiringWithinDays ? Date.now() + args.expiringWithinDays * 86_400_000 : null
+    const needle = args.query?.toLowerCase().trim()
+
+    const filtered = rows
+      .filter((item) => {
+        if (args.location && item.location !== args.location) return false
+        if (needle && !item.name.toLowerCase().includes(needle)) return false
+        if (cutoffMs !== null && (!item.expiresAt || item.expiresAt.getTime() > cutoffMs)) return false
+        return true
+      })
+      .sort((a, b) => {
+        const ta = a.expiresAt ? a.expiresAt.getTime() : Number.MAX_SAFE_INTEGER
+        const tb = b.expiresAt ? b.expiresAt.getTime() : Number.MAX_SAFE_INTEGER
+        return ta - tb
+      })
+
+    return { ok: true, pantryEnabled: true, count: filtered.length, items: filtered }
+  },
+}
+
 const recipeSearchTool: RegisteredTool = {
   name: 'recipe_search',
   parameters: {
@@ -3387,6 +3477,7 @@ export const TOOL_REGISTRY: Record<string, RegisteredTool> = {
   delete_food_log: wrapFoodLogTool('delete_food_log'),
   ...defaultAppWideTools,
   medical_rag: medicalRagTool,
+  pantry_lookup: pantryLookupTool,
   recipe_search: recipeSearchTool,
   list_cookbooks: listCookbooksTool,
   search_dish_families: searchDishFamiliesTool,

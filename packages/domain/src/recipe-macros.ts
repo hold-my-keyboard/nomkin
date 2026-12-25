@@ -1,10 +1,10 @@
 /**
- * 4-Tier Household Recipe Ingredient Binding Resolver & Honest Amortized Cost Calculator.
+ * 5-Tier Household Recipe Ingredient Binding Resolver & Honest Amortized Cost Calculator.
  *
  * Enforces:
  * - Non-active products (`status !== 'active'`) are NEVER bound or priced.
  * - Global recipes (`scope === 'global'`) ignore `defaultProductId` and bind strictly
- *   through the caller's household bindings / staple defaults / generic fallback.
+ *   through the caller's household bindings / optional pantry / staple defaults / generic fallback.
  * - Cost amortization NEVER assumes 1 tbsp = whole $5.49 jar and NEVER emits NaN/Infinity;
  *   when package size is unknown, `amortizedCents` is strictly `null` with transparent `costCoverage`.
  */
@@ -22,6 +22,7 @@ import { isStapleIngredientKey, normalizeCanonicalIngredientKey } from './recipe
 export type BindingResolutionTier =
   | 'explicit_binding'
   | 'household_default_product'
+  | 'pantry_auto'
   | 'household_staple_default'
   | 'fallback'
 
@@ -90,6 +91,14 @@ export interface HouseholdBindingInput {
   lockedByUser?: boolean
 }
 
+export interface PantryMatchInput {
+  id: string
+  productId?: string | null
+  canonicalKey?: string | null
+  name: string
+  percentRemaining: number
+}
+
 export interface HouseholdDefaultInput {
   canonicalKey: string
   productId: string
@@ -124,6 +133,8 @@ export interface ResolvedRecipeIngredient {
   usedUnit: string | null
   usedServings: number
   usedGrams: number | null
+  inPantry: boolean
+  pantryItemId: string | null
   macros: IngredientMacrosTotals
   packagePriceCents: number | null
   amortizedCents: number | null
@@ -143,6 +154,11 @@ export interface RecipeEconomicsSummary {
     isPartial: boolean
   }
   outOfPocketToShopCents: number | null
+  pantryCoverage: {
+    inPantryCount: number
+    totalNonStapleCount: number
+    missingKeys: string[]
+  } | null
 }
 
 const round1 = (v: number) => Math.round(v * 10) / 10
@@ -319,12 +335,13 @@ export interface ResolveRecipeIngredientsInput {
   ingredients: readonly RecipeIngredientSlot[]
   productsById: ReadonlyMap<string, ProductNutritionSource>
   bindings?: readonly HouseholdBindingInput[]
+  pantryItems?: readonly PantryMatchInput[]
   householdDefaults?: readonly HouseholdDefaultInput[]
 }
 
 /**
- * Resolves every ingredient slot in a recipe against the household's local products
- * using the strict 4-tier cascade. Skips any non-active (`status !== 'active'`) products.
+ * Resolves every ingredient slot in a recipe against the household's local products & optional pantry
+ * using the strict 5-tier cascade. Skips any non-active (`status !== 'active'`) products.
  */
 export function resolveRecipeIngredientsForHousehold(
   input: ResolveRecipeIngredientsInput,
@@ -332,6 +349,17 @@ export function resolveRecipeIngredientsForHousehold(
   const bindingsByIng = new Map<string, HouseholdBindingInput>()
   for (const b of input.bindings ?? []) {
     bindingsByIng.set(b.recipeIngredientId, b)
+  }
+
+  const inStockPantryByKey = new Map<string, PantryMatchInput>()
+  const inStockPantryByProduct = new Map<string, PantryMatchInput>()
+  for (const p of input.pantryItems ?? []) {
+    if (p.percentRemaining <= 0) continue
+    const key = p.canonicalKey?.trim().toLowerCase() || normalizeCanonicalIngredientKey(p.name)
+    if (key && !inStockPantryByKey.has(key)) inStockPantryByKey.set(key, p)
+    if (p.productId && !inStockPantryByProduct.has(p.productId)) {
+      inStockPantryByProduct.set(p.productId, p)
+    }
   }
 
   const defaultsByKey = new Map<string, HouseholdDefaultInput>()
@@ -381,7 +409,20 @@ export function resolveRecipeIngredientsForHousehold(
       }
     }
 
-    // Tier 3: Household ingredient default staple memory (active only)
+    // Tier 3: In-stock Pantry item with active product (only when pantryItems are supplied)
+    const pantryMatch =
+      (product ? inStockPantryByProduct.get(product.id) : undefined) ??
+      (canonicalKey ? inStockPantryByKey.get(canonicalKey) : undefined)
+
+    if (!product && pantryMatch?.productId) {
+      const candidate = input.productsById.get(pantryMatch.productId)
+      if (isActiveProduct(candidate)) {
+        product = candidate
+        resolutionTier = 'pantry_auto'
+      }
+    }
+
+    // Tier 4: Household ingredient default staple memory (active only)
     if (!product && canonicalKey) {
       const def = defaultsByKey.get(canonicalKey)
       if (def?.productId) {
@@ -393,6 +434,15 @@ export function resolveRecipeIngredientsForHousehold(
         }
       }
     }
+
+    const inPantry = Boolean(
+      (product && inStockPantryByProduct.has(product.id)) ||
+        (canonicalKey && inStockPantryByKey.has(canonicalKey)),
+    )
+    const pantryItemId =
+      (product ? inStockPantryByProduct.get(product.id)?.id : undefined) ??
+      (canonicalKey ? inStockPantryByKey.get(canonicalKey)?.id : undefined) ??
+      null
 
     if (product) {
       const mult = resolveProductServingMultiplier(product, usedQuantity, usedUnit, explicitGrams)
@@ -435,6 +485,8 @@ export function resolveRecipeIngredientsForHousehold(
         usedUnit,
         usedServings: f,
         usedGrams: mult.grams,
+        inPantry,
+        pantryItemId,
         macros,
         packagePriceCents,
         amortizedCents,
@@ -442,7 +494,7 @@ export function resolveRecipeIngredientsForHousehold(
       }
     }
 
-    // Tier 4: Canonical generic fallback macros
+    // Tier 5: Canonical generic fallback macros
     return {
       ingredientId: ing.id,
       canonicalName: ing.canonicalName,
@@ -458,6 +510,8 @@ export function resolveRecipeIngredientsForHousehold(
       usedUnit,
       usedServings: usedQuantity,
       usedGrams: explicitGrams,
+      inPantry,
+      pantryItemId,
       macros: {
         calories: Math.round(safePos(ing.fallbackCalories)),
         proteinG: round1(safePos(ing.fallbackProteinG)),
@@ -479,12 +533,14 @@ export function resolveRecipeIngredientsForHousehold(
 
 /**
  * Computes total + per-serving recipe macros, honest amortized cost coverage,
- * and out-of-pocket shopping estimate.
+ * optional pantry coverage, and out-of-pocket shopping estimate.
  */
 export function computeRecipeEconomics(params: {
   servings: number | null | undefined
   resolvedIngredients: readonly ResolvedRecipeIngredient[]
+  pantryEnabled?: boolean
 }): RecipeEconomicsSummary {
+  const pantryEnabled = Boolean(params.pantryEnabled)
   const servings =
     typeof params.servings === 'number' && Number.isFinite(params.servings) && params.servings > 0
       ? params.servings
@@ -506,6 +562,8 @@ export function computeRecipeEconomics(params: {
   let totalNonStapleCount = 0
   let pricedCount = 0
   let amortizedSum = 0
+  let inPantryCount = 0
+  const missingKeys: string[] = []
   let outOfPocketSum = 0
   let hasMissingWithoutPrice = false
   let missingWithPriceCount = 0
@@ -528,11 +586,16 @@ export function computeRecipeEconomics(params: {
         pricedCount++
         amortizedSum += ing.amortizedCents
       }
-      if (ing.packagePriceCents !== null && Number.isFinite(ing.packagePriceCents)) {
-        outOfPocketSum += ing.packagePriceCents
-        missingWithPriceCount++
+      if (pantryEnabled && ing.inPantry) {
+        inPantryCount++
       } else {
-        hasMissingWithoutPrice = true
+        if (pantryEnabled && ing.canonicalKey) missingKeys.push(ing.canonicalKey)
+        if (ing.packagePriceCents !== null && Number.isFinite(ing.packagePriceCents)) {
+          outOfPocketSum += ing.packagePriceCents
+          missingWithPriceCount++
+        } else {
+          hasMissingWithoutPrice = true
+        }
       }
     }
   }
@@ -570,14 +633,14 @@ export function computeRecipeEconomics(params: {
       ? Math.round(estimatedTotalRecipeCostCents / servings)
       : null
 
-  const outOfPocketToShopCents =
-    totalNonStapleCount === 0
-      ? 0
-      : missingWithPriceCount > 0
-        ? Math.round(outOfPocketSum)
-        : hasMissingWithoutPrice
-          ? null
-          : 0
+  const noItemsToBuy = pantryEnabled ? totalNonStapleCount === inPantryCount : totalNonStapleCount === 0
+  const outOfPocketToShopCents = noItemsToBuy
+    ? 0
+    : missingWithPriceCount > 0
+      ? Math.round(outOfPocketSum)
+      : hasMissingWithoutPrice
+        ? null
+        : 0
 
   return {
     servings,
@@ -592,5 +655,12 @@ export function computeRecipeEconomics(params: {
       isPartial: pricedCount > 0 && pricedCount < totalNonStapleCount,
     },
     outOfPocketToShopCents,
+    pantryCoverage: pantryEnabled
+      ? {
+          inPantryCount,
+          totalNonStapleCount,
+          missingKeys,
+        }
+      : null,
   }
 }

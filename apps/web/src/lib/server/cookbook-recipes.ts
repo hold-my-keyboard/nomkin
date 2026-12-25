@@ -6,7 +6,9 @@ import {
   foodLogs,
   householdIngredientDefaults,
   householdRecipeBindings,
+  households,
   localStores,
+  pantryItems,
   products,
   productStoreListings,
   recipeCategoryLinks,
@@ -1402,6 +1404,11 @@ export interface HydratedRecipe extends RecipeRow {
   }
   estimatedLocalCostPerServingCents: number | null
   outOfPocketToShopCents: number | null
+  pantryCoverage: {
+    inPantryCount: number
+    totalNonStapleCount: number
+    missingKeys: string[]
+  } | null
   dishFamily: {
     id: string
     name: string
@@ -1434,6 +1441,7 @@ export async function hydrateRecipesForHousehold(
   const [
     allIngredients,
     allBindings,
+    hhRow,
     hhDefaults,
     hhApprovedStores,
     famRows,
@@ -1453,6 +1461,11 @@ export async function hydrateRecipesForHousehold(
           inArray(householdRecipeBindings.recipeId, recipeIds),
         ),
       ),
+    db
+      .select({ pantryEnabled: households.pantryEnabled })
+      .from(households)
+      .where(eq(households.id, householdId))
+      .limit(1),
     db
       .select()
       .from(householdIngredientDefaults)
@@ -1482,11 +1495,28 @@ export async function hydrateRecipesForHousehold(
       ),
   ])
 
+  const pantryEnabled = Boolean(hhRow[0]?.pantryEnabled)
+  const hhPantry = pantryEnabled
+    ? await db
+        .select({
+          id: pantryItems.id,
+          productId: pantryItems.productId,
+          canonicalKey: pantryItems.canonicalKey,
+          name: pantryItems.name,
+          percentRemaining: pantryItems.percentRemaining,
+        })
+        .from(pantryItems)
+        .where(eq(pantryItems.householdId, householdId))
+    : []
+
   // Collect all candidate active product IDs across all resolution tiers
   const candidateProductIds = new Set<string>()
   for (const b of allBindings) candidateProductIds.add(b.productId)
   for (const ing of allIngredients) {
     if (ing.defaultProductId) candidateProductIds.add(ing.defaultProductId)
+  }
+  for (const p of hhPantry) {
+    if (p.productId && p.percentRemaining > 0) candidateProductIds.add(p.productId)
   }
   for (const d of hhDefaults) candidateProductIds.add(d.productId)
 
@@ -1659,12 +1689,14 @@ export async function hydrateRecipesForHousehold(
       })),
       productsById,
       bindings: binds,
+      pantryItems: pantryEnabled ? hhPantry : undefined,
       householdDefaults: hhDefaults,
     })
 
     const economics = computeRecipeEconomics({
       servings: recipe.servings,
       resolvedIngredients: resolved,
+      pantryEnabled,
     })
 
     const resolvedByIngId = new Map(resolved.map((r) => [r.ingredientId, r]))
@@ -1750,6 +1782,7 @@ export async function hydrateRecipesForHousehold(
       estimatedCostPerServingCents:
         economics.estimatedLocalCostPerServingCents ?? recipe.estimatedCostPerServingCents ?? null,
       outOfPocketToShopCents: economics.outOfPocketToShopCents,
+      pantryCoverage: economics.pantryCoverage,
       dishFamily: fam
         ? {
             id: fam.id,

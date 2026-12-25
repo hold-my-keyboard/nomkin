@@ -22,7 +22,9 @@ import {
   cookbookShares,
   householdIngredientDefaults,
   householdRecipeBindings,
+  households,
   localStores,
+  pantryItems,
   productStoreListings,
   products,
   recipeIngredients,
@@ -36,6 +38,7 @@ import {
   resolveRecipeIngredientsForHousehold,
   type HouseholdBindingInput,
   type HouseholdDefaultInput,
+  type PantryMatchInput,
   type ProductNutritionSource,
   type ProductStorePriceOption,
   type RecipeEconomicsSummary,
@@ -71,6 +74,7 @@ export interface MatchedIngredientItemResult {
   priceCents: number | null
   confidence: number | null
   lockedByUser: boolean
+  inPantry?: boolean
 }
 
 export interface StoreMatchResult {
@@ -539,6 +543,8 @@ export function createLocalStoreMatcher(deps: LocalStoreMatcherDependencies): Lo
     }>
     approvedStores: ApprovedStore[]
     defaultRows: HouseholdDefaultInput[]
+    pantryEnabled: boolean
+    pantryRows: PantryMatchInput[]
   }): Promise<{ economics: RecipeEconomicsSummary; missingShoppingItems: AssignedHaulItem[] }> {
     const loaded = await dbRuntime.runSafe(
       async (db) => {
@@ -560,6 +566,9 @@ export function createLocalStoreMatcher(deps: LocalStoreMatcherDependencies): Lo
           if (i.defaultProductId && params.recipeScope === 'household') productIds.add(i.defaultProductId)
         }
         for (const d of params.defaultRows) productIds.add(d.productId)
+        for (const p of params.pantryRows) {
+          if (p.productId && p.percentRemaining > 0) productIds.add(p.productId)
+        }
 
         const validProductIds = [...productIds].filter(isUuid)
         const productsById = new Map<string, ProductNutritionSource>()
@@ -705,17 +714,19 @@ export function createLocalStoreMatcher(deps: LocalStoreMatcherDependencies): Lo
       ingredients: slots,
       productsById: loaded.productsById,
       bindings: loaded.bindings,
+      pantryItems: params.pantryEnabled ? params.pantryRows : undefined,
       householdDefaults: params.defaultRows,
     })
 
     const economics = computeRecipeEconomics({
       servings: params.servings,
       resolvedIngredients,
+      pantryEnabled: params.pantryEnabled,
     })
 
     // Build pre-routed missingShoppingItems[] via @meal-plan/stores
     const missingCandidates: ShoppingCandidateItem[] = resolvedIngredients
-      .filter((ing) => !ing.isStaple && !ing.isOptional)
+      .filter((ing) => !ing.isStaple && !ing.isOptional && !(params.pantryEnabled && ing.inPantry))
       .map((ing) => {
         const prod = ing.productId ? loaded.productsById.get(ing.productId) : undefined
         const validListings = (prod?.listings ?? [])
@@ -830,7 +841,14 @@ export function createLocalStoreMatcher(deps: LocalStoreMatcherDependencies): Lo
 
     const hhData = await dbRuntime.runSafe(
       async (db) => {
-        const [storeRows, existingBindings, defaultRows] = await Promise.all([
+        const [hhRows, storeRows, existingBindings, defaultRows] = await Promise.all([
+          isUuid(req.householdId)
+            ? db
+                .select({ pantryEnabled: households.pantryEnabled })
+                .from(households)
+                .where(eq(households.id, req.householdId))
+                .limit(1)
+            : Promise.resolve([]),
           db
             .select()
             .from(localStores)
@@ -850,6 +868,20 @@ export function createLocalStoreMatcher(deps: LocalStoreMatcherDependencies): Lo
             .where(eq(householdIngredientDefaults.householdId, req.householdId)),
         ])
 
+        const pantryEnabled = Boolean(hhRows[0]?.pantryEnabled)
+        const pantryRows: PantryMatchInput[] = pantryEnabled
+          ? await db
+              .select({
+                id: pantryItems.id,
+                productId: pantryItems.productId,
+                canonicalKey: pantryItems.canonicalKey,
+                name: pantryItems.name,
+                percentRemaining: pantryItems.percentRemaining,
+              })
+              .from(pantryItems)
+              .where(eq(pantryItems.householdId, req.householdId))
+          : []
+
         const approvedStores: ApprovedStore[] = storeRows.map((s) => ({
           id: s.id,
           name: s.name,
@@ -862,6 +894,7 @@ export function createLocalStoreMatcher(deps: LocalStoreMatcherDependencies): Lo
         const knownProdIds = new Set<string>()
         for (const b of existingBindings) knownProdIds.add(b.productId)
         for (const d of defaultRows) knownProdIds.add(d.productId)
+        for (const p of pantryRows) if (p.productId && p.percentRemaining > 0) knownProdIds.add(p.productId)
 
         const catalogConds = [
           eq(products.status, 'active'),
@@ -900,9 +933,21 @@ export function createLocalStoreMatcher(deps: LocalStoreMatcherDependencies): Lo
                 .where(sql`${productStoreListings.productId} = ANY(${prodIds})`)
             : []
 
-        return { approvedStores, existingBindings, defaultRows, candidateProducts, listingRows }
+        return { approvedStores, existingBindings, defaultRows, pantryEnabled, pantryRows, candidateProducts, listingRows }
       },
       () => {
+        const pantryEnabled = Boolean(dbRuntime.memory.householdPantryEnabled.get(req.householdId))
+        const pantryRows: PantryMatchInput[] = pantryEnabled
+          ? dbRuntime.memory.pantryItems
+              .filter((p) => p.householdId === req.householdId)
+              .map((p) => ({
+                id: p.id,
+                productId: p.productId ?? null,
+                canonicalKey: p.canonicalKey ?? null,
+                name: p.name,
+                percentRemaining: p.percentRemaining,
+              }))
+          : []
         const approvedStores: ApprovedStore[] = dbRuntime.memory.localStores
           .filter((s) => s.approved && s.householdId === req.householdId)
           .map((s) => ({
@@ -935,6 +980,8 @@ export function createLocalStoreMatcher(deps: LocalStoreMatcherDependencies): Lo
           approvedStores,
           existingBindings,
           defaultRows: [] as Array<{ canonicalKey: string; productId: string; preferredStoreId: string | null }>,
+          pantryEnabled,
+          pantryRows,
           candidateProducts,
           listingRows,
         }
@@ -980,6 +1027,14 @@ export function createLocalStoreMatcher(deps: LocalStoreMatcherDependencies): Lo
     const defaultByKey = new Map(
       hhData.defaultRows.map((d) => [d.canonicalKey.trim().toLowerCase(), d]),
     )
+    const pantryByKey = new Map<string, PantryMatchInput>()
+    if (hhData.pantryEnabled) {
+      for (const p of hhData.pantryRows) {
+        if (p.percentRemaining <= 0) continue
+        const key = p.canonicalKey?.trim().toLowerCase() || normalizeCanonicalIngredientKey(p.name)
+        if (key && !pantryByKey.has(key)) pantryByKey.set(key, p)
+      }
+    }
 
     const itemsByIngId = new Map<string, MatchedIngredientItemResult>()
     const unmatchedForStep2: Array<(typeof ingRows)[number]> = []
@@ -1069,7 +1124,7 @@ export function createLocalStoreMatcher(deps: LocalStoreMatcherDependencies): Lo
         }
       }
 
-      // Priority 1: household_ingredient_defaults
+      // Priority 0 (when Digital Pantry enabled): in-stock pantry item with active product
       let chosenProd: (typeof hhData.candidateProducts)[number] | null = null
       let chosenSource: HouseholdBindingSource = 'catalog_auto'
       let chosenConfidence = 0.78
@@ -1077,7 +1132,22 @@ export function createLocalStoreMatcher(deps: LocalStoreMatcherDependencies): Lo
       let chosenListingId: string | null = null
       let chosenPriceCents: number | null = null
 
-      if (canonicalKey) {
+      const pantryHit = hhData.pantryEnabled && canonicalKey ? pantryByKey.get(canonicalKey) : undefined
+      if (pantryHit?.productId) {
+        const prod = activeProductById.get(pantryHit.productId)
+        if (prod) {
+          chosenProd = prod
+          chosenSource = 'pantry_auto'
+          chosenConfidence = 0.95
+          const picked = pickApprovedListing(prod.id)
+          chosenStore = picked.store
+          chosenListingId = picked.listing?.id ?? null
+          chosenPriceCents = picked.listing?.salePriceCents ?? picked.listing?.priceCents ?? null
+        }
+      }
+
+      // Priority 1: household_ingredient_defaults
+      if (!chosenProd && canonicalKey) {
         const def = defaultByKey.get(canonicalKey)
         if (def) {
           const prod = activeProductById.get(def.productId)
@@ -1321,6 +1391,8 @@ export function createLocalStoreMatcher(deps: LocalStoreMatcherDependencies): Lo
             ingRows,
             approvedStores: hhData.approvedStores,
             defaultRows: defaultMatchInputs,
+            pantryEnabled: hhData.pantryEnabled,
+            pantryRows: hhData.pantryRows,
           })
           if (jobs && jobId) {
             await jobs.completeAiJob(jobId, {
@@ -1378,6 +1450,8 @@ export function createLocalStoreMatcher(deps: LocalStoreMatcherDependencies): Lo
               ingRows,
               approvedStores: hhData.approvedStores,
               defaultRows: defaultMatchInputs,
+              pantryEnabled: hhData.pantryEnabled,
+              pantryRows: hhData.pantryRows,
             })
             if (jobs && jobId) {
               await jobs.completeAiJob(jobId, {
@@ -1441,6 +1515,8 @@ export function createLocalStoreMatcher(deps: LocalStoreMatcherDependencies): Lo
       ingRows,
       approvedStores: hhData.approvedStores,
       defaultRows: defaultMatchInputs,
+      pantryEnabled: hhData.pantryEnabled,
+      pantryRows: hhData.pantryRows,
     })
 
     const orderedItems = ingRows

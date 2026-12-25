@@ -12,6 +12,7 @@ import {
   mealPlanEntries,
   mealPlanItems,
   mealPlanNeedStates,
+  pantryItems,
   productStoreListings,
   products,
   recipeIngredients,
@@ -23,16 +24,20 @@ import {
 } from '@meal-plan/db'
 import {
   aggregateMealPlanNeeds,
+  buildPantryStockIndex,
   classifyGroceryAisle,
   containsMedicalConditionTerm,
   isCookingMeasurementUnit,
+  matchPantryItemForNeed,
   normalizeCanonicalIngredientKey,
   parseTypedIngredientLine,
   resolveEffectiveDietaryInstructions,
+  resolveEffectiveNeedStatus,
   type AggregatedMealPlanNeed,
   type DiabetesProfile,
   type DietaryInstructions,
   type MealPlanNeedInput,
+  type PantryStockEntryLike,
 } from '@meal-plan/domain'
 import {
   isUuid,
@@ -968,6 +973,11 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
     notes: string | null
     onShoppingList: boolean
     shoppingListIds: string[]
+    inPantry: boolean
+    pantryItemId: string | null
+    pantryItemName: string | null
+    pantryPercentRemaining: number | null
+    pantryQuantityText: string | null
   }
 
   async function computeWeeklyMealPlanNeeds(
@@ -981,6 +991,7 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
       totalCount: number
       neededCount: number
       haveItCount: number
+      pantryCoveredCount: number
       onListCount: number
       unsentNeededCount: number
       estimatedTotalCents: number | null
@@ -1158,7 +1169,29 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
         }
       }
 
-      return { inputs, stateByKey, listIdsByNeedKey, listIdsByProductId, listIdsByCanonicalKey }
+      const pantryEnabled = Boolean(ctx.dbRuntime.memory.householdPantryEnabled.get(householdId))
+      const pantryRows: PantryStockEntryLike[] = pantryEnabled
+        ? ctx.dbRuntime.memory.pantryItems
+            .filter((p) => p.householdId === householdId)
+            .map((p) => ({
+              id: p.id,
+              productId: p.productId ?? null,
+              canonicalKey: p.canonicalKey ?? null,
+              name: p.name,
+              quantityText: p.quantityText,
+              percentRemaining: p.percentRemaining,
+            }))
+        : []
+
+      return {
+        inputs,
+        stateByKey,
+        listIdsByNeedKey,
+        listIdsByProductId,
+        listIdsByCanonicalKey,
+        pantryEnabled,
+        pantryRows,
+      }
     }
 
     const raw = await ctx.dbRuntime.runSafe(
@@ -1455,14 +1488,44 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
           }
         }
 
-        return { inputs, stateByKey, listIdsByNeedKey, listIdsByProductId, listIdsByCanonicalKey }
+        const [hhRow] = await db
+          .select({ pantryEnabled: households.pantryEnabled })
+          .from(households)
+          .where(eq(households.id, householdId))
+          .limit(1)
+        const pantryEnabled = Boolean(hhRow?.pantryEnabled)
+        const pantryRows: PantryStockEntryLike[] = pantryEnabled
+          ? await db
+              .select({
+                id: pantryItems.id,
+                productId: pantryItems.productId,
+                canonicalKey: pantryItems.canonicalKey,
+                name: pantryItems.name,
+                quantityText: pantryItems.quantityText,
+                percentRemaining: pantryItems.percentRemaining,
+              })
+              .from(pantryItems)
+              .where(eq(pantryItems.householdId, householdId))
+          : []
+
+        return {
+          inputs,
+          stateByKey,
+          listIdsByNeedKey,
+          listIdsByProductId,
+          listIdsByCanonicalKey,
+          pantryEnabled,
+          pantryRows,
+        }
       },
       computeFromMemory,
     )
 
+    const pantryIndex = buildPantryStockIndex(raw.pantryRows)
     const aggregated = aggregateMealPlanNeeds(raw.inputs)
     let neededCount = 0
     let haveItCount = 0
+    let pantryCoveredCount = 0
     let onListCount = 0
     let unsentNeededCount = 0
     let estimatedSum = 0
@@ -1471,7 +1534,13 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
 
     const needs: ComputedMealPlanNeed[] = aggregated.map((need) => {
       const state = raw.stateByKey.get(need.needKey)
-      const status: MealPlanNeedStatus = state?.status ?? 'needed'
+      const pantryMatch = raw.pantryEnabled ? matchPantryItemForNeed(need, pantryIndex) : null
+      const inPantry = Boolean(pantryMatch)
+      const status: MealPlanNeedStatus = resolveEffectiveNeedStatus(
+        state?.status,
+        inPantry,
+        raw.pantryEnabled,
+      )
       const adjustedQuantity = state?.adjustedQuantity ?? null
       const adjustedUnit = state?.adjustedUnit ?? null
       const effectiveQuantity = adjustedQuantity ?? need.quantity
@@ -1501,6 +1570,7 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
         }
       } else if (status === 'have_it') {
         haveItCount++
+        if (inPantry) pantryCoveredCount++
       }
       if (onShoppingList) onListCount++
 
@@ -1514,6 +1584,11 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
         notes: state?.notes ?? null,
         onShoppingList,
         shoppingListIds,
+        inPantry,
+        pantryItemId: pantryMatch?.id ?? null,
+        pantryItemName: pantryMatch?.name ?? null,
+        pantryPercentRemaining: pantryMatch?.percentRemaining ?? null,
+        pantryQuantityText: pantryMatch?.quantityText ?? null,
       }
     })
 
@@ -1523,6 +1598,7 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
         totalCount: needs.length,
         neededCount,
         haveItCount,
+        pantryCoveredCount,
         onListCount,
         unsentNeededCount,
         estimatedTotalCents: hasPricedNeed ? Math.round(estimatedSum) : null,

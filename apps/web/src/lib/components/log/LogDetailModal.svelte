@@ -20,6 +20,7 @@
     X,
   } from '@lucide/svelte'
   import { api, toProductCardData, type ProductDTO } from '$lib/client/api'
+  import { appState } from '$lib/client/state.svelte'
   import {
     SERVING_PRESETS,
     computePerServingFromTotals,
@@ -121,7 +122,10 @@
     const seq = ++standaloneSearchSeq
     standaloneSearchLoading = true
     try {
-      const list = await searchCatalogProductsRanked(term, { limit: 8 })
+      const list = await searchCatalogProductsRanked(term, {
+        includePantry: appState.pantryEnabled,
+        limit: 8,
+      })
       if (seq === standaloneSearchSeq) standaloneMatches = list
     } catch {
       if (seq === standaloneSearchSeq) standaloneMatches = []

@@ -36,6 +36,7 @@
     Loader2,
     MapPin,
     Navigation,
+    Package,
     Plus,
     RotateCcw,
     Ruler,
@@ -309,6 +310,8 @@
     }
   }
   let hhRadius = $state(15)
+  let hhPantryEnabled = $state(false)
+  let savingPantryToggle = $state(false)
   let hhEquipment = $state<string[]>([])
   let hhDinnerware = $state<DinnerwareProfile[]>([])
   let hhServerSnapshotJson = $state('')
@@ -344,6 +347,7 @@
       ? String(Math.round(hh.weeklyGroceryBudgetCents / 100))
       : ''
     hhRadius = hh.maxTravelMiles ?? 15
+    hhPantryEnabled = Boolean(hh.pantryEnabled)
     hhEquipment = [...(hh.kitchenEquipment ?? [])]
     hhDinnerware = [...(hh.dinnerwareProfiles ?? [])]
   }
@@ -785,6 +789,7 @@
         zipCode: hhZip.trim() || null,
         timezone: hhTimezone || null,
         weeklyGroceryBudgetCents: hhBudgetDollars ? Math.round(Number(hhBudgetDollars) * 100) : null,
+        pantryEnabled: hhPantryEnabled,
         kitchenEquipment: hhEquipment,
         dinnerwareProfiles: hhDinnerware,
       })
@@ -1106,6 +1111,28 @@
       appState.pushToast(`Removed ${m.displayName}`, 'info')
     } catch (err) {
       appState.pushToast(err instanceof Error ? err.message : 'Delete failed', 'danger')
+    }
+  }
+
+  async function togglePantryEnabled(enabled: boolean) {
+    if (!canEdit || savingPantryToggle) return
+    const prev = hhPantryEnabled
+    hhPantryEnabled = enabled
+    savingPantryToggle = true
+    try {
+      await api.updateHousehold({ pantryEnabled: enabled })
+      await appState.refreshSession()
+      appState.pushToast(
+        enabled
+          ? 'Digital Pantry enabled — now available in your Kitchen navigation.'
+          : 'Digital Pantry disabled — hidden from Kitchen navigation (saved items are kept).',
+        'success',
+      )
+    } catch (err) {
+      hhPantryEnabled = prev
+      appState.pushToast(err instanceof Error ? err.message : 'Could not update Digital Pantry setting', 'danger')
+    } finally {
+      savingPantryToggle = false
     }
   }
 
@@ -1938,6 +1965,42 @@
           {/if}
         </div>
       {/each}
+    </div>
+  </Card>
+
+  <!-- Kitchen Features -->
+  <Card
+    title="Kitchen Features"
+    subtitle="Optional tools you can turn on or off for your household kitchen."
+  >
+    <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface-raised px-3.5 py-3">
+      <div class="flex items-start gap-2.5 min-w-0 flex-1">
+        <span class="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sidebar-accent text-primary">
+          <Package class="h-4 w-4" />
+        </span>
+        <div class="min-w-0">
+          <div class="flex items-center gap-2">
+            <p class="text-xs font-semibold text-fg">Digital Pantry</p>
+            <Badge tone={hhPantryEnabled ? 'success' : 'neutral'}>
+              {hhPantryEnabled ? 'Enabled' : 'Off'}
+            </Badge>
+          </div>
+          <p class="text-[11px] text-muted mt-0.5">
+            Track fridge, freezer &amp; pantry inventory, expiry dates, pantry-ready recipe filters, Cook Mode stock updates, and Crew AI pantry lookup.
+          </p>
+        </div>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        {#if savingPantryToggle}
+          <Loader2 class="h-3.5 w-3.5 animate-spin text-muted" />
+        {/if}
+        <Switch
+          checked={hhPantryEnabled}
+          label="Enable Digital Pantry"
+          disabled={!canEdit || savingPantryToggle}
+          onchange={(checked) => void togglePantryEnabled(checked)}
+        />
+      </div>
     </div>
   </Card>
 

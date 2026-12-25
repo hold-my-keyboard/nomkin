@@ -1,7 +1,8 @@
 <script lang="ts">
   import { formatCents } from '@meal-plan/domain'
   import { Badge, Button, Popover } from '@meal-plan/ui'
-  import { ArrowLeftRight, CheckCircle2, Loader2, Search, Sparkles } from '@lucide/svelte'
+  import { ArrowLeftRight, CheckCircle2, Loader2, PackageCheck, Search, Sparkles } from '@lucide/svelte'
+  import { appState } from '$lib/client/state.svelte'
   import {
     fmtMacro1,
     searchCatalogProductsRanked,
@@ -50,6 +51,7 @@
     try {
       const matches = await searchCatalogProductsRanked(term, {
         candidateProductIds,
+        includePantry: appState.pantryEnabled,
         limit: 14,
       })
       if (mySeq !== searchSeq) return
@@ -167,7 +169,11 @@
                   {prod.brand}
                 </span>
               {/if}
-              {#if match.isCandidate}
+              {#if match.inPantry}
+                <Badge tone="success" class="px-1.5 py-0 text-[10px]">
+                  <PackageCheck class="h-2.5 w-2.5" /> In Pantry{match.pantryPercentRemaining != null ? ` · ${match.pantryPercentRemaining}%` : ''}
+                </Badge>
+              {:else if match.isCandidate}
                 <Badge tone="primary" class="px-1.5 py-0 text-[10px]">Suggested</Badge>
               {/if}
             </div>

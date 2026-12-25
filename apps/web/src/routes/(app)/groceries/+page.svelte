@@ -19,6 +19,7 @@
     ExternalLink,
     Layers,
     Loader2,
+    PackageCheck,
     Pencil,
     Plus,
     Puzzle,
@@ -65,6 +66,7 @@
   let renameTitle = $state('')
   let savingRename = $state(false)
   let clearingChecked = $state(false)
+  let restockingPantry = $state(false)
   let optimizing = $state(false)
   let deletingList = $state(false)
 
@@ -371,6 +373,26 @@
     }
   }
 
+  async function handleRestockToPantry() {
+    if (!activeList || !appState.pantryEnabled || stats.checkedCount === 0 || restockingPantry) return
+    restockingPantry = true
+    try {
+      const res = await api.restockPantryFromGroceryList({
+        listId: activeList.id,
+        clearChecked: true,
+      })
+      appState.pushToast(
+        `Restocked ${res.restockedCount} item${res.restockedCount === 1 ? '' : 's'} to your Digital Pantry${res.clearedCount > 0 ? ' & cleared checked' : ''}`,
+        'success',
+      )
+      await loadAll(activeList.id)
+    } catch (err) {
+      appState.pushToast(err instanceof Error ? err.message : 'Could not restock pantry', 'danger')
+    } finally {
+      restockingPantry = false
+    }
+  }
+
   async function handleOptimizeAcrossStores() {
     if (!activeList || optimizing) return
     optimizing = true
@@ -567,10 +589,26 @@
           {/if}
 
           {#if activeList && stats.checkedCount > 0}
+            {#if appState.pantryEnabled}
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={restockingPantry || clearingChecked}
+                onclick={() => void handleRestockToPantry()}
+                title="Add or refill checked items in your Digital Pantry and clear them from this list"
+              >
+                {#if restockingPantry}
+                  <Loader2 class="h-3.5 w-3.5 animate-spin" />
+                {:else}
+                  <PackageCheck class="h-3.5 w-3.5 text-success" />
+                {/if}
+                Restock to Pantry ({stats.checkedCount})
+              </Button>
+            {/if}
             <Button
               size="sm"
               variant="outline"
-              disabled={clearingChecked}
+              disabled={clearingChecked || restockingPantry}
               onclick={() => void handleClearChecked()}
             >
               {#if clearingChecked}
