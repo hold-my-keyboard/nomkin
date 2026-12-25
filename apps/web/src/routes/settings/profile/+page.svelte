@@ -275,6 +275,11 @@
     return JSON.stringify({
       ...draft,
       bodyFatPctStr: toDraftNumericString(draft.bodyFatPctStr) ?? '',
+      customCalories: draft.useCustomOverride ? draft.customCalories : null,
+      customProteinG: draft.useCustomOverride ? draft.customProteinG : null,
+      customCarbsG: draft.useCustomOverride ? draft.customCarbsG : null,
+      customFatG: draft.useCustomOverride ? draft.customFatG : null,
+      customFiberG: draft.useCustomOverride ? draft.customFiberG : null,
       diabetesDraft: rehydrateDiabetesDraft(draft.diabetesDraft),
       dietaryDraft: normalizeDietaryDraftForCompare(draft.dietaryDraft),
     })
@@ -387,12 +392,16 @@
     syncDisplayFromCanonical()
 
     // Check if member currently has custom targets diverging from formula
-    const age = Math.max(2, new Date().getFullYear() - birthYear)
+    const age = Math.max(
+      2,
+      computeAgeYearsFromBirthDate(birthDate) ?? (new Date().getFullYear() - birthYear),
+    )
     const formula = calculateDailyTargets({
       ageYears: age,
       sex,
       heightCm,
       weightKg,
+      bodyFatPct: !isMemberChild(m) && m.bodyFatPct != null ? m.bodyFatPct : null,
       activityLevel,
       goal: m.role === 'child' ? 'child_growth' : goalKind,
       isChild: isMemberChild(m),
@@ -697,8 +706,25 @@
         throw new Error(memberData.error ?? `Could not save profile (HTTP ${memberRes.status})`)
       }
       if (memberData.member) {
+        const saved = memberData.member
+        displayName = saved.displayName || appState.user?.name || ''
+        birthYear = saved.birthYear ?? birthYear
+        birthDate = saved.birthDate ?? ''
+        sex = saved.sex ?? 'unspecified'
+        if (saved.heightCm && saved.heightCm > 40) heightCm = saved.heightCm
+        if (saved.weightKg && saved.weightKg > 8) weightKg = saved.weightKg
+        activityLevel = saved.activityLevel ?? 'moderate'
+        goalKind = saved.role === 'child' ? 'child_growth' : (saved.goalKind ?? 'maintain')
+        bodyFatPctStr = !isMemberChild(saved) && saved.bodyFatPct ? String(saved.bodyFatPct) : ''
+        syncDisplayFromCanonical()
+        if (saved.dailyCalorieTarget != null) customCalories = saved.dailyCalorieTarget
+        if (saved.dailyProteinTargetG != null) customProteinG = saved.dailyProteinTargetG
+        if (saved.dailyCarbsTargetG != null) customCarbsG = saved.dailyCarbsTargetG
+        if (saved.dailyFatTargetG != null) customFatG = saved.dailyFatTargetG
+        if (saved.dailyFiberTargetG != null) customFiberG = saved.dailyFiberTargetG
+        diabetesDraft = createDiabetesDraft(saved.diabetesProfileJson)
         dietaryDraft = createDietaryInstructionsDraft(
-          resolveEffectiveDietaryInstructions(memberData.member),
+          resolveEffectiveDietaryInstructions(saved),
         )
       }
 
@@ -754,6 +780,7 @@
         diabetesProfileJson: buildDiabetesProfilePayload(diabetesDraft),
       })
       if (res.member) {
+        diabetesDraft = createDiabetesDraft(res.member.diabetesProfileJson)
         dietaryDraft = createDietaryInstructionsDraft(
           resolveEffectiveDietaryInstructions(res.member),
         )
@@ -865,8 +892,18 @@
         throw new Error(data.error ?? `Weigh-in failed (HTTP ${res.status})`)
       }
 
-      weightKg = nextKg
-      weightLbs = kgToLbs(nextKg)
+      const nextServerWeightKg =
+        data.member?.weightKg && data.member.weightKg > 8 ? data.member.weightKg : nextKg
+      weightKg = nextServerWeightKg
+      weightLbs = kgToLbs(nextServerWeightKg)
+      const submittedCustomOverrides = !isPediatric && useCustomOverride
+      if (submittedCustomOverrides && data.member) {
+        if (data.member.dailyCalorieTarget != null) customCalories = data.member.dailyCalorieTarget
+        if (data.member.dailyProteinTargetG != null) customProteinG = data.member.dailyProteinTargetG
+        if (data.member.dailyCarbsTargetG != null) customCarbsG = data.member.dailyCarbsTargetG
+        if (data.member.dailyFatTargetG != null) customFatG = data.member.dailyFatTargetG
+        if (data.member.dailyFiberTargetG != null) customFiberG = data.member.dailyFiberTargetG
+      }
       let previousServerDietaryJson = ''
       try {
         const parsed = JSON.parse(serverSnapshotJson) as ProfileFormDraft
@@ -892,8 +929,18 @@
             ? String(parsedBodyFatPct)
             : ''
       updateServerSnapshotFields({
-        weightKg: nextKg,
+        weightKg: nextServerWeightKg,
         bodyFatPctStr: nextServerBodyFatStr,
+        ...(submittedCustomOverrides
+          ? {
+              useCustomOverride: true,
+              customCalories: data.member?.dailyCalorieTarget ?? effectiveTargets.dailyCalories,
+              customProteinG: data.member?.dailyProteinTargetG ?? effectiveTargets.proteinG,
+              customCarbsG: data.member?.dailyCarbsTargetG ?? effectiveTargets.carbsG,
+              customFatG: data.member?.dailyFatTargetG ?? effectiveTargets.fatG,
+              customFiberG: data.member?.dailyFiberTargetG ?? effectiveTargets.fiberG,
+            }
+          : {}),
         ...(nextServerDietary ? { dietaryDraft: nextServerDietary } : {}),
       })
       await appState.refreshSession()

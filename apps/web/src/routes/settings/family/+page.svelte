@@ -331,6 +331,23 @@
     draft: HouseholdFormDraft
   }
 
+  function syncHouseholdFormFromServer(hh: HouseholdDTO) {
+    hhName = hh.name
+    hhCountry = hh.countryCode ?? ''
+    hhZip = hh.zipCode ?? ''
+    hhTimezone =
+      hh.timezone ??
+      (typeof Intl !== 'undefined'
+        ? Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/New_York'
+        : 'America/New_York')
+    hhBudgetDollars = hh.weeklyGroceryBudgetCents
+      ? String(Math.round(hh.weeklyGroceryBudgetCents / 100))
+      : ''
+    hhRadius = hh.maxTravelMiles ?? 15
+    hhEquipment = [...(hh.kitchenEquipment ?? [])]
+    hhDinnerware = [...(hh.dinnerwareProfiles ?? [])]
+  }
+
   function buildHouseholdDraft(): HouseholdFormDraft {
     return {
       hhName,
@@ -535,18 +552,7 @@
       household = res.household
       members = res.members
       if (res.household) {
-        hhName = res.household.name
-        hhCountry = res.household.countryCode ?? ''
-        hhZip = res.household.zipCode ?? ''
-        hhTimezone =
-          res.household.timezone ??
-          (typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/New_York' : 'America/New_York')
-        hhBudgetDollars = res.household.weeklyGroceryBudgetCents
-          ? String(Math.round(res.household.weeklyGroceryBudgetCents / 100))
-          : ''
-        hhRadius = res.household.maxTravelMiles ?? 15
-        hhEquipment = [...(res.household.kitchenEquipment ?? [])]
-        hhDinnerware = [...(res.household.dinnerwareProfiles ?? [])]
+        syncHouseholdFormFromServer(res.household)
 
         const serverSnap = JSON.stringify(buildHouseholdDraft())
         hhServerSnapshotJson = serverSnap
@@ -779,6 +785,7 @@
       })
       if (res.household) {
         household = res.household
+        syncHouseholdFormFromServer(res.household)
       }
       hhServerSnapshotJson = JSON.stringify(buildHouseholdDraft())
       hhRestoredFromDraft = false
