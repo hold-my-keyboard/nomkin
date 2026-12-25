@@ -7,6 +7,8 @@ export const SSO_ERROR_MESSAGES = {
   rate_limited: 'Too many SSO sign-in attempts. Please wait a few minutes and try again.',
   email_missing: 'Your SSO provider did not supply an email address.',
   email_link_disabled: 'An account with this email already exists. Sign in with your password.',
+  email_link_password_account:
+    'An account with this email already uses password sign-in and cannot be linked automatically. Sign in with your password.',
   email_link_unverified:
     'An account with this email already exists, but automatic SSO linking requires a verified email on both your Nomkin account and your SSO provider. Sign in with your password.',
   registration_disabled:
@@ -31,6 +33,8 @@ export function mapApiErrorCodeToSsoError(code: string | undefined): SsoErrorCod
       return 'email_missing'
     case 'SSO_EMAIL_LINK_DISABLED':
       return 'email_link_disabled'
+    case 'SSO_EMAIL_LINK_PASSWORD_ACCOUNT':
+      return 'email_link_password_account'
     case 'SSO_EMAIL_LINK_UNVERIFIED':
       return 'email_link_unverified'
     case 'SSO_REGISTRATION_DISABLED':

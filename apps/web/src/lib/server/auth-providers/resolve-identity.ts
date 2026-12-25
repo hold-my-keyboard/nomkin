@@ -265,6 +265,13 @@ async function resolveWithStore(params: {
         { code: 'SSO_EMAIL_LINK_DISABLED' },
       )
     }
+    if (existingUser.passwordHash) {
+      throw new ApiError(
+        403,
+        'An account with this email already uses password sign-in and cannot be linked automatically. Sign in with your password.',
+        { code: 'SSO_EMAIL_LINK_PASSWORD_ACCOUNT' },
+      )
+    }
     if (!identity.emailVerified || !existingUser.emailVerified) {
       throw new ApiError(
         403,

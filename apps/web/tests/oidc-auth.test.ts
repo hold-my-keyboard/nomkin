@@ -656,8 +656,14 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
   test('maps only fixed SSO error codes and rejects arbitrary phishing text', () => {
     expect(resolveSsoErrorMessage('state_expired')).toContain('expired')
     expect(resolveSsoErrorMessage('email_link_disabled')).toContain('Sign in with your password')
+    expect(resolveSsoErrorMessage('email_link_password_account')).toContain(
+      'cannot be linked automatically',
+    )
     expect(resolveSsoErrorMessage('Call 555-0199 now')).toBeNull()
     expect(mapApiErrorCodeToSsoError('SSO_EMAIL_LINK_DISABLED')).toBe('email_link_disabled')
+    expect(mapApiErrorCodeToSsoError('SSO_EMAIL_LINK_PASSWORD_ACCOUNT')).toBe(
+      'email_link_password_account',
+    )
     expect(mapApiErrorCodeToSsoError('SSO_EMAIL_LINK_UNVERIFIED')).toBe('email_link_unverified')
     expect(mapApiErrorCodeToSsoError('UNKNOWN')).toBe('auth_failed')
   })
@@ -702,7 +708,7 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
       rawClaims: {},
     }
 
-    // 1. autoLinkVerifiedEmail=false blocks even verified-to-verified link with SSO_EMAIL_LINK_DISABLED
+    // 1. autoLinkVerifiedEmail=false blocks even verified-to-verified passwordless link with SSO_EMAIL_LINK_DISABLED
     const mem1 = makeMemoryIdentityStore({
       users: [
         {
@@ -710,7 +716,7 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
           email: 'ryan@recktek.com',
           emailVerified: true,
           name: 'Ryan',
-          passwordHash: 'hash',
+          passwordHash: null,
           avatarUrl: null,
           isAdmin: true,
           themePreference: null,
@@ -727,14 +733,14 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
       }),
     ).rejects.toMatchObject({ code: 'SSO_EMAIL_LINK_DISABLED' })
 
-    // 2. Unverified existing password account blocks SSO linking even when IdP email_verified=true (prevents takeover)
-    const mem2 = makeMemoryIdentityStore({
+    // 2. Existing password account (even if emailVerified=true via email-scoped invite) refuses auto-link
+    const memPasswordVerified = makeMemoryIdentityStore({
       users: [
         {
-          id: 'u-2',
+          id: 'u-pw-verified',
           email: 'victim@example.com',
-          emailVerified: false,
-          name: 'Attacker PreReg',
+          emailVerified: true,
+          name: 'Attacker Invite PreReg',
           passwordHash: 'attacker-hash',
           avatarUrl: null,
           isAdmin: false,
@@ -746,14 +752,123 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
     })
     await expect(
       resolveExternalIdentity({
-        identity: { ...baseIdentity, subject: 'sub-victim', email: 'victim@example.com', emailVerified: true },
+        identity: {
+          ...baseIdentity,
+          subject: 'sub-victim',
+          email: 'victim@example.com',
+          emailVerified: true,
+          groups: ['homelab-admins'],
+        },
+        config: makeBaseConfig({ autoLinkVerifiedEmail: true, adminGroups: ['homelab-admins'] }),
+        store: memPasswordVerified.store,
+      }),
+    ).rejects.toMatchObject({ code: 'SSO_EMAIL_LINK_PASSWORD_ACCOUNT' })
+    expect(memPasswordVerified.links).toHaveLength(0)
+    expect(memPasswordVerified.users[0]!.isAdmin).toBe(false)
+
+    // 3. Unverified existing password account also refuses auto-link
+    const memPasswordUnverified = makeMemoryIdentityStore({
+      users: [
+        {
+          id: 'u-pw-unverified',
+          email: 'victim-unverified@example.com',
+          emailVerified: false,
+          name: 'Attacker Open PreReg',
+          passwordHash: 'attacker-hash',
+          avatarUrl: null,
+          isAdmin: false,
+          themePreference: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    })
+    await expect(
+      resolveExternalIdentity({
+        identity: {
+          ...baseIdentity,
+          subject: 'sub-victim-2',
+          email: 'victim-unverified@example.com',
+          emailVerified: true,
+        },
+        config: makeBaseConfig({ autoLinkVerifiedEmail: true }),
+        store: memPasswordUnverified.store,
+      }),
+    ).rejects.toMatchObject({ code: 'SSO_EMAIL_LINK_PASSWORD_ACCOUNT' })
+    expect(memPasswordUnverified.links).toHaveLength(0)
+
+    // 4. Existing already-linked identity on a password account still signs in normally
+    const memAlreadyLinkedPassword = makeMemoryIdentityStore({
+      users: [
+        {
+          id: 'u-pw-linked',
+          email: 'linked@example.com',
+          emailVerified: true,
+          name: 'Linked Password User',
+          passwordHash: 'existing-hash',
+          avatarUrl: null,
+          isAdmin: false,
+          themePreference: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+      links: [
+        {
+          id: 'link-existing',
+          userId: 'u-pw-linked',
+          issuer,
+          subject: 'sub-linked',
+          providerId: 'authentik',
+          email: 'linked@example.com',
+        },
+      ],
+    })
+    const existingLinkedRes = await resolveExternalIdentity({
+      identity: {
+        ...baseIdentity,
+        subject: 'sub-linked',
+        email: 'linked@example.com',
+        emailVerified: true,
+      },
+      config: makeBaseConfig({ autoLinkVerifiedEmail: true }),
+      store: memAlreadyLinkedPassword.store,
+    })
+    expect(existingLinkedRes.user.id).toBe('u-pw-linked')
+    expect(existingLinkedRes.linkedExistingAccount).toBe(false)
+
+    // 5. Unverified existing passwordless account blocks SSO linking even when IdP email_verified=true
+    const mem2 = makeMemoryIdentityStore({
+      users: [
+        {
+          id: 'u-2',
+          email: 'unverified-sso@example.com',
+          emailVerified: false,
+          name: 'Unverified SSO User',
+          passwordHash: null,
+          avatarUrl: null,
+          isAdmin: false,
+          themePreference: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    })
+    await expect(
+      resolveExternalIdentity({
+        identity: {
+          ...baseIdentity,
+          subject: 'sub-unverified-sso',
+          email: 'unverified-sso@example.com',
+          emailVerified: true,
+        },
         config: makeBaseConfig({ autoLinkVerifiedEmail: true }),
         store: mem2.store,
       }),
     ).rejects.toMatchObject({ code: 'SSO_EMAIL_LINK_UNVERIFIED' })
     expect(mem2.links).toHaveLength(0)
 
-    // 3. Unverified IdP email blocks linking to verified existing user
+    // 6. Unverified IdP email blocks linking to verified existing passwordless user
     await expect(
       resolveExternalIdentity({
         identity: { ...baseIdentity, emailVerified: false },
@@ -762,7 +877,7 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
       }),
     ).rejects.toMatchObject({ code: 'SSO_EMAIL_LINK_UNVERIFIED' })
 
-    // 4. Both verified + autoLinkVerifiedEmail=true links cleanly & does not duplicate user
+    // 7. Both verified + passwordless + autoLinkVerifiedEmail=true links cleanly & does not duplicate user
     const linked = await resolveExternalIdentity({
       identity: baseIdentity,
       config: makeBaseConfig({ autoLinkVerifiedEmail: true }),
@@ -773,7 +888,7 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
     expect(mem1.users).toHaveLength(1)
     expect(mem1.links).toHaveLength(1)
 
-    // 5. Two-way adminGroups sync promotes when in group and revokes when removed
+    // 8. Two-way adminGroups sync promotes when in group and revokes when removed
     const syncCfg = makeBaseConfig({ adminGroups: ['homelab-admins'] })
     const revoked = await resolveExternalIdentity({
       identity: { ...baseIdentity, groups: [] },
@@ -789,7 +904,7 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
     })
     expect(promoted.user.isAdmin).toBe(true)
 
-    // 6. New user blocked when autoRegister=false and no eligible pending slot
+    // 9. New user blocked when autoRegister=false and no eligible pending slot
     await expect(
       resolveExternalIdentity({
         identity: { ...baseIdentity, subject: 'sub-new', email: 'stranger@example.com' },
@@ -798,7 +913,7 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
       }),
     ).rejects.toMatchObject({ code: 'SSO_REGISTRATION_DISABLED' })
 
-    // 7. New user with verified pendingEmail slot succeeds even when autoRegister=false and binds slot
+    // 10. New user with verified pendingEmail slot succeeds even when autoRegister=false and binds slot
     const mem3 = makeMemoryIdentityStore({
       users: mem1.users,
       pendingEmails: ['spouse@example.com'],
@@ -812,7 +927,7 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
     expect(spouse.autoJoinedHousehold).toBe(true)
     expect(mem3.householdsCreated).toHaveLength(0)
 
-    // 8. Brand-new user gets personal household + default cookbook
+    // 11. Brand-new user gets personal household + default cookbook
     const mem4 = makeMemoryIdentityStore()
     const first = await resolveExternalIdentity({
       identity: { ...baseIdentity, subject: 'sub-first', email: 'first@example.com', name: 'First' },
