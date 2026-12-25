@@ -10,7 +10,7 @@ export const SSO_ERROR_MESSAGES = {
   email_link_password_account:
     'An account with this email already uses password sign-in and cannot be linked automatically. Sign in with your password.',
   email_link_unverified:
-    'An account with this email already exists, but automatic SSO linking requires a verified email on both your Nomkin account and your SSO provider. Sign in with your password.',
+    'An account with this email already exists, but automatic SSO linking requires a verified email on both your Nomkin account and your SSO provider. Sign in with the SSO provider that you used to create this account.',
   registration_disabled:
     'SSO account creation is restricted. Ask a household admin for an invite link.',
   auth_failed:

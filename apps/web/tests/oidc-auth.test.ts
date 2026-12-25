@@ -659,6 +659,10 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
     expect(resolveSsoErrorMessage('email_link_password_account')).toContain(
       'cannot be linked automatically',
     )
+    expect(resolveSsoErrorMessage('email_link_unverified')).toContain(
+      'Sign in with the SSO provider that you used to create this account.',
+    )
+    expect(resolveSsoErrorMessage('email_link_unverified')).not.toContain('password')
     expect(resolveSsoErrorMessage('Call 555-0199 now')).toBeNull()
     expect(mapApiErrorCodeToSsoError('SSO_EMAIL_LINK_DISABLED')).toBe('email_link_disabled')
     expect(mapApiErrorCodeToSsoError('SSO_EMAIL_LINK_PASSWORD_ACCOUNT')).toBe(
