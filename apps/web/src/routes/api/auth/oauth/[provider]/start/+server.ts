@@ -3,7 +3,7 @@ import type { RequestHandler } from './$types'
 import {
   generatePkcePair,
   getAuthProviderDriver,
-  resolveAllowedAppOrigin,
+  resolveOAuthOrigin,
   sanitizePostAuthRedirect,
   setOAuthStateCookie,
 } from '$lib/server/auth-providers'
@@ -30,10 +30,20 @@ export const GET: RequestHandler = async ({ params, request, url, cookies }) => 
       })
     }
 
-    const origin = resolveAllowedAppOrigin(request)
+    const { origin, needsRedirectTo } = resolveOAuthOrigin(request)
+    if (needsRedirectTo) {
+      // Redirect to an allowlisted origin before setting the host-only state cookie.
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: `${needsRedirectTo}${url.pathname}${url.search}`,
+          'Cache-Control': 'no-store',
+        },
+      })
+    }
+
     const redirectUri = `${origin}/api/auth/oauth/${encodeURIComponent(driver.config.id)}/callback`
     const next = sanitizePostAuthRedirect(url.searchParams.get('next'))
-    const inviteToken = url.searchParams.get('inviteToken')?.trim() || null
     const state = randomBytes(24).toString('base64url')
     const nonce = randomBytes(24).toString('base64url')
     const { codeVerifier, codeChallenge } = generatePkcePair()
@@ -47,7 +57,6 @@ export const GET: RequestHandler = async ({ params, request, url, cookies }) => 
         codeVerifier,
         redirectUri,
         next,
-        inviteToken,
       },
       request,
     )

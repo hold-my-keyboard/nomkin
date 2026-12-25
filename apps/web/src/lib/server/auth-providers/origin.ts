@@ -1,3 +1,5 @@
+import { ApiError } from '../http'
+
 function normalizeOrigin(raw: string | undefined | null): string | null {
   const trimmed = raw?.trim()
   if (!trimmed) return null
@@ -38,26 +40,54 @@ function readCandidateRequestOrigin(request: Request): string | null {
   }
 }
 
+export function resolveOAuthOrigin(
+  request: Request,
+  env: Record<string, string | undefined> = process.env,
+): { origin: string; needsRedirectTo: string | null } {
+  const allowed = getAllowedAppOrigins(env)
+  if (allowed.length === 0) {
+    if (env.NODE_ENV === 'production') {
+      throw new ApiError(500, 'APP_URL or APP_URLS must be configured for SSO in production', {
+        code: 'SSO_ORIGIN_UNCONFIGURED',
+      })
+    }
+    let requestOrigin = 'http://localhost:5173'
+    try {
+      requestOrigin = new URL(request.url).origin
+    } catch {
+      // keep localhost fallback
+    }
+    return { origin: requestOrigin, needsRedirectTo: null }
+  }
+
+  const candidate = readCandidateRequestOrigin(request)
+  if (candidate && allowed.includes(candidate)) {
+    return { origin: candidate, needsRedirectTo: null }
+  }
+  return { origin: allowed[0]!, needsRedirectTo: allowed[0]! }
+}
+
 export function resolveAllowedAppOrigin(
   request: Request,
   env: Record<string, string | undefined> = process.env,
 ): string {
-  const allowed = getAllowedAppOrigins(env)
-  const candidate = readCandidateRequestOrigin(request)
-  if (allowed.length > 0) {
-    if (candidate && allowed.includes(candidate)) {
-      return candidate
-    }
-    return allowed[0]!
-  }
-  return candidate ?? 'http://localhost:5173'
+  return resolveOAuthOrigin(request, env).origin
 }
+
+const REDIRECT_SENTINEL = 'http://nomkin.invalid'
 
 export function sanitizePostAuthRedirect(raw: string | null | undefined): string {
   if (!raw) return '/'
   const trimmed = raw.trim()
   if (!trimmed.startsWith('/')) return '/'
   if (trimmed.startsWith('//') || trimmed.startsWith('/\\')) return '/'
-  if (/[\r\n\0]/.test(trimmed)) return '/'
-  return trimmed
+  // Reject ASCII control characters (including tabs, CR, LF, and NUL) that browsers strip during URL parsing.
+  if (/[\x00-\x1f\x7f]/.test(trimmed)) return '/'
+  try {
+    const parsed = new URL(trimmed, REDIRECT_SENTINEL)
+    if (parsed.origin !== REDIRECT_SENTINEL) return '/'
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`
+  } catch {
+    return '/'
+  }
 }

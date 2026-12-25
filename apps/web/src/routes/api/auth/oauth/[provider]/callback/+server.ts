@@ -11,6 +11,7 @@ import {
 import { ApiError } from '$lib/server/http'
 import { checkRateLimit, extractClientIp } from '$lib/server/rate-limit'
 import { ensureSeeded } from '$lib/server/seed'
+import { mapApiErrorCodeToSsoError, type SsoErrorCode } from '$lib/shared/sso-errors'
 
 function constantTimeEquals(a: string, b: string): boolean {
   const bufA = Buffer.from(a)
@@ -29,10 +30,17 @@ function redirectTo(location: string): Response {
   })
 }
 
-function redirectWithError(message: string, inviteToken?: string | null): Response {
-  const basePath = inviteToken ? `/invite/${encodeURIComponent(inviteToken)}` : '/login'
-  const sep = basePath.includes('?') ? '&' : '?'
-  return redirectTo(`${basePath}${sep}ssoError=${encodeURIComponent(message)}`)
+function errorBasePathForNext(nextPath: string | null | undefined): string {
+  const safe = sanitizePostAuthRedirect(nextPath)
+  if (safe.startsWith('/invite/')) {
+    return safe.split('?')[0] ?? '/login'
+  }
+  return '/login'
+}
+
+function redirectWithErrorCode(code: SsoErrorCode, nextPath?: string | null): Response {
+  const basePath = errorBasePathForNext(nextPath)
+  return redirectTo(`${basePath}?ssoError=${encodeURIComponent(code)}`)
 }
 
 export const GET: RequestHandler = async ({ params, request, url, cookies }) => {
@@ -45,23 +53,15 @@ export const GET: RequestHandler = async ({ params, request, url, cookies }) => 
   clearOAuthStateCookie(cookies, request)
 
   if (!rate.allowed) {
-    return redirectWithError(
-      `Too many SSO login attempts. Try again in ${rate.retryAfterSec}s.`,
-      statePayload?.inviteToken,
-    )
+    return redirectWithErrorCode('rate_limited', statePayload?.next)
   }
 
-  const providerError = url.searchParams.get('error')
-  if (providerError) {
-    const desc = url.searchParams.get('error_description')?.trim()
-    return redirectWithError(
-      desc || 'SSO sign-in was cancelled or denied by the provider.',
-      statePayload?.inviteToken,
-    )
+  if (url.searchParams.get('error')) {
+    return redirectWithErrorCode('provider_denied', statePayload?.next)
   }
 
   if (!statePayload) {
-    return redirectWithError('Your SSO sign-in session expired. Please try again.')
+    return redirectWithErrorCode('state_expired')
   }
 
   const providerId = params.provider.trim().toLowerCase()
@@ -71,17 +71,17 @@ export const GET: RequestHandler = async ({ params, request, url, cookies }) => 
     !returnedState ||
     !constantTimeEquals(returnedState, statePayload.state)
   ) {
-    return redirectWithError('Invalid SSO state verification. Please try again.', statePayload.inviteToken)
+    return redirectWithErrorCode('invalid_state', statePayload.next)
   }
 
   const code = url.searchParams.get('code')?.trim()
   if (!code) {
-    return redirectWithError('SSO provider did not return an authorization code.', statePayload.inviteToken)
+    return redirectWithErrorCode('missing_code', statePayload.next)
   }
 
   const driver = getAuthProviderDriver(providerId)
   if (!driver) {
-    return redirectWithError('SSO provider is no longer enabled.', statePayload.inviteToken)
+    return redirectWithErrorCode('provider_disabled', statePayload.next)
   }
 
   try {
@@ -95,7 +95,6 @@ export const GET: RequestHandler = async ({ params, request, url, cookies }) => 
     const resolved = await resolveExternalIdentity({
       identity,
       config: driver.config,
-      inviteToken: statePayload.inviteToken,
     })
 
     await createUserSession({
@@ -108,12 +107,9 @@ export const GET: RequestHandler = async ({ params, request, url, cookies }) => 
     return redirectTo(sanitizePostAuthRedirect(statePayload.next))
   } catch (err) {
     if (err instanceof ApiError) {
-      return redirectWithError(err.message, statePayload.inviteToken)
+      return redirectWithErrorCode(mapApiErrorCodeToSsoError(err.code), statePayload.next)
     }
     console.error('[nomkin:auth] OAuth callback failed:', err)
-    return redirectWithError(
-      'Unable to complete SSO sign-in. You can try again or sign in with email and password.',
-      statePayload.inviteToken,
-    )
+    return redirectWithErrorCode('auth_failed', statePayload.next)
   }
 }

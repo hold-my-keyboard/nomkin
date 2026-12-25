@@ -15,6 +15,7 @@
   import { ArrowRight, Globe, KeyRound, Loader2, ShieldCheck, Users } from '@lucide/svelte'
   import { api } from '$lib/client/api'
   import { appState } from '$lib/client/state.svelte'
+  import { resolveSsoErrorMessage } from '$lib/shared/sso-errors'
 
   const themeCtx = getContext<{
     preference: ThemePreference
@@ -40,7 +41,7 @@
 
   let ssoProviders = $state<SsoProvider[]>([])
   const nextUrl = $derived(page.url.searchParams.get('next') || '/')
-  const ssoError = $derived(page.url.searchParams.get('ssoError'))
+  const ssoError = $derived(resolveSsoErrorMessage(page.url.searchParams.get('ssoError')))
 
   onMount(async () => {
     try {

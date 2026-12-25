@@ -6,6 +6,7 @@
   import { AlertTriangle, CheckCircle2, Globe, KeyRound, Loader2, LogOut, ShieldCheck, Users } from '@lucide/svelte'
   import { api } from '$lib/client/api'
   import { appState } from '$lib/client/state.svelte'
+  import { resolveSsoErrorMessage } from '$lib/shared/sso-errors'
 
   const token = $derived(page.params.token ?? '')
 
@@ -50,7 +51,7 @@
   }
 
   let ssoProviders = $state<SsoProvider[]>([])
-  const ssoError = $derived(page.url.searchParams.get('ssoError'))
+  const ssoError = $derived(resolveSsoErrorMessage(page.url.searchParams.get('ssoError')))
 
   onMount(async () => {
     const [, inviteRes, providersRes] = await Promise.all([
@@ -256,7 +257,7 @@
           <div class="mb-4 space-y-2">
             {#each ssoProviders as provider (provider.id)}
               <a
-                href={`/api/auth/oauth/${encodeURIComponent(provider.id)}/start?inviteToken=${encodeURIComponent(token)}&next=%2F`}
+                href={`/api/auth/oauth/${encodeURIComponent(provider.id)}/start?next=${encodeURIComponent(`/invite/${token}`)}`}
                 class="flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-primary/40 bg-sidebar-accent/70 px-3 text-sm font-semibold text-sidebar-accent-fg hover:bg-sidebar-accent transition"
               >
                 {#if provider.icon === 'key'}

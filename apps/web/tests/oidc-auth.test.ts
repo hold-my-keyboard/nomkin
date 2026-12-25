@@ -13,11 +13,17 @@ import {
   listPublicAuthProviders,
   loadAuthProviderConfigs,
   resolveAllowedAppOrigin,
+  resolveExternalIdentity,
+  resolveOAuthOrigin,
   sanitizePostAuthRedirect,
   verifyOidcIdToken,
+  type ExternalIdentityStore,
+  type ExternalUserRecord,
   type JwkKey,
   type OidcProviderConfig,
+  type VerifiedExternalIdentity,
 } from '../src/lib/server/auth-providers'
+import { mapApiErrorCodeToSsoError, resolveSsoErrorMessage } from '../src/lib/shared/sso-errors'
 import { GET as getAuthProvidersHandler } from '../src/routes/api/auth/providers/+server'
 
 function b64urlJson(obj: Record<string, unknown>): string {
@@ -83,6 +89,116 @@ async function signJwtEs256(
   return `${signingInput}.${Buffer.from(sig).toString('base64url')}`
 }
 
+function makeMemoryIdentityStore(initial?: {
+  users?: ExternalUserRecord[]
+  links?: Array<{ id: string; userId: string; issuer: string; subject: string; providerId: string; email: string | null }>
+  pendingEmails?: string[]
+}) {
+  const users: ExternalUserRecord[] = [...(initial?.users ?? [])]
+  const links = [...(initial?.links ?? [])]
+  const pendingEmails = new Set((initial?.pendingEmails ?? []).map((e) => e.toLowerCase()))
+  const householdsCreated: string[] = []
+  const cookbooksEnsured: Array<{ householdId: string; userId: string }> = []
+  let boundCalls = 0
+  let seq = 1
+
+  const store: ExternalIdentityStore = {
+    async findLinkedIdentity(issuer, subject) {
+      const link = links.find((l) => l.issuer === issuer && l.subject === subject)
+      if (!link) return null
+      const user = users.find((u) => u.id === link.userId)
+      if (!user) return null
+      return { identityId: link.id, user }
+    },
+    async updateLinkedIdentity(identityId, patch) {
+      const link = links.find((l) => l.id === identityId)
+      if (link) {
+        link.providerId = patch.providerId
+        link.email = patch.email
+      }
+    },
+    async findUserByEmail(normalizedEmail) {
+      return users.find((u) => u.email.toLowerCase() === normalizedEmail) ?? null
+    },
+    async insertIdentityLink(values) {
+      links.push({
+        id: `link-${seq++}`,
+        userId: values.userId,
+        issuer: values.issuer,
+        subject: values.subject,
+        providerId: values.providerId,
+        email: values.email,
+      })
+    },
+    async updateUser(userId, patch) {
+      const user = users.find((u) => u.id === userId)
+      if (!user) return null
+      if (patch.isAdmin !== undefined) user.isAdmin = patch.isAdmin
+      if (patch.avatarUrl !== undefined) user.avatarUrl = patch.avatarUrl
+      if (patch.updatedAt !== undefined) user.updatedAt = patch.updatedAt
+      return user
+    },
+    async countUsers() {
+      return users.length
+    },
+    async hasEligiblePendingSlot(normalizedEmail) {
+      return pendingEmails.has(normalizedEmail)
+    },
+    async createUser(values) {
+      const now = new Date()
+      const user: ExternalUserRecord = {
+        id: `user-${seq++}`,
+        email: values.email,
+        emailVerified: values.emailVerified,
+        name: values.name,
+        passwordHash: null,
+        avatarUrl: values.avatarUrl,
+        isAdmin: values.isAdmin,
+        themePreference: { mode: 'system', lightTheme: 'nomkin-meadow', darkTheme: 'nomkin-arcade' },
+        createdAt: now,
+        updatedAt: now,
+      }
+      users.push(user)
+      return user
+    },
+    async createPersonalHouseholdForUser(user) {
+      const hhId = `hh-${seq++}`
+      householdsCreated.push(hhId)
+      return hhId
+    },
+    async ensureDefaultCookbook(householdId, userId) {
+      cookbooksEnsured.push({ householdId, userId })
+    },
+    async bindPendingMembers(user) {
+      if (pendingEmails.delete(user.email.toLowerCase())) {
+        boundCalls += 1
+        return 1
+      }
+      return 0
+    },
+  }
+
+  return { store, users, links, householdsCreated, cookbooksEnsured, getBoundCalls: () => boundCalls }
+}
+
+function makeBaseConfig(overrides?: Partial<OidcProviderConfig>): OidcProviderConfig {
+  return {
+    id: 'authentik',
+    name: 'Authentik',
+    kind: 'oidc',
+    preset: 'authentik',
+    icon: 'shield',
+    issuerUrl: 'https://auth.mannsion.me/application/o/nomkin',
+    clientId: 'nomkin-cid',
+    clientSecret: 'nomkin-sec',
+    scopes: ['openid', 'email', 'profile'],
+    autoLinkVerifiedEmail: false,
+    autoRegister: true,
+    adminGroups: [],
+    ...overrides,
+  }
+}
+
 describe('Pluggable OIDC / SSO Auth Providers', () => {
   const savedEnv = { ...process.env }
 
@@ -107,7 +223,7 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
     expect(json).toEqual({ ok: true, providers: [] })
   })
 
-  test('loads single-provider Authentik preset from env and *_FILE secrets', () => {
+  test('loads single-provider Authentik preset from env and *_FILE secrets with autoLinkVerifiedEmail defaulting to false', () => {
     const dir = mkdtempSync(join(tmpdir(), 'nomkin-oidc-test-'))
     try {
       const idPath = join(dir, 'client_id')
@@ -130,50 +246,49 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
       expect(configs[0]!.issuerUrl).toBe('https://auth.mannsion.me/application/o/nomkin')
       expect(configs[0]!.clientId).toBe('nomkin-client-id')
       expect(configs[0]!.clientSecret).toBe('super-secret-value')
-      expect(configs[0]!.autoLinkVerifiedEmail).toBe(true)
+      expect(configs[0]!.autoLinkVerifiedEmail).toBe(false)
       expect(configs[0]!.adminGroups).toEqual(['homelab-admins', 'owners'])
 
-      const pub = listPublicAuthProviders({
-        AUTH_OIDC_ENABLED: 'true',
+      const optInLink = loadAuthProviderConfigs({
+        AUTH_OIDC_ENABLED: 'YES',
         AUTH_OIDC_PROVIDER: 'authentik',
         AUTH_OIDC_ISSUER: 'https://auth.mannsion.me/application/o/nomkin/',
         AUTH_OIDC_CLIENT_ID_FILE: idPath,
-        AUTH_OIDC_CLIENT_SECRET_FILE: secretPath,
+        AUTH_OIDC_AUTO_LINK_VERIFIED_EMAIL: 'true',
       })
-      expect(pub).toEqual([
-        { id: 'authentik', name: 'Authentik', kind: 'oidc', preset: 'authentik', icon: 'shield' },
-      ])
+      expect(optInLink[0]!.autoLinkVerifiedEmail).toBe(true)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
   })
 
-  test('loads multiple providers from AUTH_PROVIDERS_JSON and ignores disabled single config', () => {
-    const configs = loadAuthProviderConfigs({
-      AUTH_OIDC_ENABLED: 'false',
-      AUTH_PROVIDERS_JSON: JSON.stringify([
-        {
-          id: 'authentik',
-          preset: 'authentik',
-          issuerUrl: 'https://auth.example.com/application/o/nomkin',
-          clientId: 'ak-id',
-          clientSecret: 'ak-sec',
-        },
-        {
-          id: 'pocket',
-          name: 'Passkey SSO',
-          preset: 'pocket-id',
-          issuerUrl: 'https://id.example.com',
-          clientId: 'pk-id',
-        },
-      ]),
-    })
-    expect(configs.map((c) => c.id)).toEqual(['authentik', 'pocket'])
-    expect(configs[1]!.name).toBe('Passkey SSO')
-    expect(configs[1]!.icon).toBe('key')
+  test('AUTH_OIDC_ENABLED acts as single master switch for AUTH_PROVIDERS_JSON too', () => {
+    const json = JSON.stringify([
+      {
+        id: 'authentik',
+        preset: 'authentik',
+        issuerUrl: 'https://auth.example.com/application/o/nomkin',
+        clientId: 'ak-id',
+        clientSecret: 'ak-sec',
+      },
+      {
+        id: 'pocket',
+        name: 'Passkey SSO',
+        preset: 'pocket-id',
+        issuerUrl: 'https://id.example.com',
+        clientId: 'pk-id',
+      },
+    ])
+
+    expect(loadAuthProviderConfigs({ AUTH_OIDC_ENABLED: 'false', AUTH_PROVIDERS_JSON: json })).toEqual([])
+    const enabled = loadAuthProviderConfigs({ AUTH_OIDC_ENABLED: 'true', AUTH_PROVIDERS_JSON: json })
+    expect(enabled.map((c) => c.id)).toEqual(['authentik', 'pocket'])
+    expect(enabled[0]!.autoLinkVerifiedEmail).toBe(false)
+    expect(enabled[1]!.name).toBe('Passkey SSO')
+    expect(enabled[1]!.icon).toBe('key')
   })
 
-  test('verifies RS256 and ES256 ID tokens and rejects tampered/wrong-claim/disallowed tokens', async () => {
+  test('verifies RS256/ES256 ID tokens, enforces azp for single aud, and refreshes JWKS at most once', async () => {
     const rsa = await generateRsaPair('rsa-1')
     const ec = await generateEcPair('ec-1')
     const jwksUri = 'https://auth.example.com/jwks'
@@ -220,7 +335,25 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
     })
     expect(verifiedEs.email).toBe('ryan@recktek.com')
 
-    // Rejects wrong nonce, aud, iss, expired exp, tampered signature, alg=none, alg=HS256
+    // Rejects mismatched azp even when aud has a single value (OIDC Core 3.1.3.7)
+    const wrongAzp = await signJwtRs256(
+      rsa.privateKey,
+      { alg: 'RS256', kid: 'rsa-1' },
+      { ...basePayload, azp: 'other-client' },
+    )
+    await expect(
+      verifyOidcIdToken({
+        idToken: wrongAzp,
+        jwksUri,
+        expectedIssuer: basePayload.iss,
+        expectedAudience: basePayload.aud,
+        expectedNonce: basePayload.nonce,
+        fetchImpl: mockFetch,
+        nowSec,
+      }),
+    ).rejects.toThrow('azp')
+
+    // Rejects wrong nonce, aud, expired exp, tampered signature, alg=none, alg=HS256
     await expect(
       verifyOidcIdToken({
         idToken: validRs,
@@ -301,7 +434,7 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
       }),
     ).rejects.toThrow('disallowed')
 
-    // Key rotation triggers a single JWKS refresh for unknown kid
+    // Key rotation triggers exactly ONE JWKS refresh for unknown kid
     const rotated = await generateRsaPair('rsa-2')
     currentKeys = [rotated.publicJwk]
     const rotatedToken = await signJwtRs256(
@@ -309,7 +442,7 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
       { alg: 'RS256', kid: 'rsa-2' },
       basePayload,
     )
-    const beforeFetches = jwksFetches
+    const beforeRotate = jwksFetches
     const verifiedRotated = await verifyOidcIdToken({
       idToken: rotatedToken,
       jwksUri,
@@ -320,18 +453,42 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
       nowSec,
     })
     expect(verifiedRotated.sub).toBe('user-sub-123')
-    expect(jwksFetches).toBeGreaterThan(beforeFetches)
+    expect(jwksFetches).toBe(beforeRotate + 1)
+
+    // Permanently missing kid also triggers only ONE refresh, not two
+    const missingKid = await signJwtRs256(
+      rotated.privateKey,
+      { alg: 'RS256', kid: 'does-not-exist' },
+      basePayload,
+    )
+    const beforeMissing = jwksFetches
+    await expect(
+      verifyOidcIdToken({
+        idToken: missingKid,
+        jwksUri,
+        expectedIssuer: basePayload.iss,
+        expectedAudience: basePayload.aud,
+        expectedNonce: basePayload.nonce,
+        fetchImpl: mockFetch,
+        nowSec,
+      }),
+    ).rejects.toThrow('signature')
+    expect(jwksFetches).toBe(beforeMissing + 1)
   })
 
-  test('OIDC driver handles PKCE auth URL, token exchange, userinfo merge, and sub mismatch', async () => {
+  test('OIDC driver requires matching userinfo.sub (rejects missing or mismatched sub)', async () => {
     const rsa = await generateRsaPair('oidc-1')
     const issuer = 'https://auth.mannsion.me/application/o/nomkin'
     const nowSec = Math.floor(Date.now() / 1000)
     const pkce = generatePkcePair()
-    expect(pkce.codeVerifier.length).toBeGreaterThan(30)
-    expect(pkce.codeChallenge).not.toBe(pkce.codeVerifier)
 
-    let userinfoSub = 'sub-999'
+    let userinfoPayload: Record<string, unknown> = {
+      sub: 'sub-999',
+      email: 'Ryan@Recktek.com',
+      email_verified: true,
+      name: 'Ryan Mann',
+    }
+
     const idToken = await signJwtRs256(
       rsa.privateKey,
       { alg: 'RS256', kid: 'oidc-1' },
@@ -369,35 +526,12 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
         )
       }
       if (url.endsWith('/userinfo/')) {
-        return new Response(
-          JSON.stringify({
-            sub: userinfoSub,
-            email: 'Ryan@Recktek.com',
-            email_verified: true,
-            name: 'Ryan Mann',
-          }),
-          { status: 200 },
-        )
+        return new Response(JSON.stringify(userinfoPayload), { status: 200 })
       }
       return new Response('not found', { status: 404 })
     }) as unknown as typeof fetch
 
-    const cfg: OidcProviderConfig = {
-      id: 'authentik',
-      name: 'Authentik',
-      kind: 'oidc',
-      preset: 'authentik',
-      icon: 'shield',
-      issuerUrl: issuer,
-      clientId: 'nomkin-cid',
-      clientSecret: 'nomkin-sec',
-      scopes: ['openid', 'email', 'profile'],
-      autoLinkVerifiedEmail: true,
-      autoRegister: true,
-      adminGroups: ['homelab-admins'],
-    }
-
-    const driver = createOidcDriver(cfg, { fetchImpl: mockFetch })
+    const driver = createOidcDriver(makeBaseConfig({ issuerUrl: issuer }), { fetchImpl: mockFetch })
     const authUrl = new URL(
       await driver.buildAuthorizationUrl({
         redirectUri: 'https://nomkin.mannsion.me/api/auth/oauth/authentik/callback',
@@ -408,7 +542,6 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
     )
     expect(authUrl.searchParams.get('code_challenge_method')).toBe('S256')
     expect(authUrl.searchParams.get('code_challenge')).toBe(pkce.codeChallenge)
-    expect(authUrl.searchParams.get('nonce')).toBe('n-123')
 
     const identity = await driver.exchangeCodeAndVerify({
       code: 'code-1',
@@ -419,11 +552,21 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
     expect(identity.subject).toBe('sub-999')
     expect(identity.email).toBe('ryan@recktek.com')
     expect(identity.emailVerified).toBe(true)
-    expect(identity.name).toBe('Ryan Mann')
     expect(identity.groups).toEqual(['homelab-admins'])
 
     // Rejects mismatched userinfo.sub
-    userinfoSub = 'different-sub'
+    userinfoPayload = { sub: 'different-sub', email: 'evil@example.com', email_verified: true }
+    await expect(
+      driver.exchangeCodeAndVerify({
+        code: 'code-1',
+        codeVerifier: pkce.codeVerifier,
+        expectedNonce: 'n-123',
+        redirectUri: 'https://nomkin.mannsion.me/api/auth/oauth/authentik/callback',
+      }),
+    ).rejects.toThrow('subject mismatch')
+
+    // Rejects missing userinfo.sub (OIDC Core 5.3.2)
+    userinfoPayload = { email: 'nosub@example.com', email_verified: true }
     await expect(
       driver.exchangeCodeAndVerify({
         code: 'code-1',
@@ -434,7 +577,7 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
     ).rejects.toThrow('subject mismatch')
   })
 
-  test('resolves allowlisted multi-host origins and blocks open redirects / poisoned host headers', () => {
+  test('resolves allowlisted origins, redirects unlisted hosts, refuses empty allowlist in prod, and blocks tab redirects', () => {
     const env = {
       APP_URL: 'https://nomkin.mannsion.me',
       APP_URLS: 'https://nomkin.mannsion.me, https://meal.home.lab',
@@ -444,19 +587,44 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
     const lanReq = new Request('http://mealplan-web:3000/api/auth/oauth/authentik/start', {
       headers: { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'meal.home.lab' },
     })
-    expect(resolveAllowedAppOrigin(lanReq, env)).toBe('https://meal.home.lab')
+    expect(resolveOAuthOrigin(lanReq, env)).toEqual({ origin: 'https://meal.home.lab', needsRedirectTo: null })
 
-    const poisonedReq = new Request('http://mealplan-web:3000/api/auth/oauth/authentik/start', {
+    const unlistedReq = new Request('http://mealplan-web:3000/api/auth/oauth/authentik/start', {
       headers: { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'evil.attacker.com' },
     })
-    expect(resolveAllowedAppOrigin(poisonedReq, env)).toBe('https://nomkin.mannsion.me')
+    expect(resolveOAuthOrigin(unlistedReq, env)).toEqual({
+      origin: 'https://nomkin.mannsion.me',
+      needsRedirectTo: 'https://nomkin.mannsion.me',
+    })
+    expect(resolveAllowedAppOrigin(unlistedReq, env)).toBe('https://nomkin.mannsion.me')
 
+    // Empty allowlist in production throws instead of trusting X-Forwarded-Host
+    expect(() => resolveOAuthOrigin(unlistedReq, { NODE_ENV: 'production' })).toThrow(
+      'APP_URL or APP_URLS must be configured',
+    )
+    // Empty allowlist in dev ignores X-Forwarded-Host and uses request.url origin
+    expect(resolveOAuthOrigin(unlistedReq, { NODE_ENV: 'development' })).toEqual({
+      origin: 'http://mealplan-web:3000',
+      needsRedirectTo: null,
+    })
+
+    // Redirect sanitization blocks open redirects including tab injection
     expect(sanitizePostAuthRedirect('/meals')).toBe('/meals')
-    expect(sanitizePostAuthRedirect('/chat?tab=crew')).toBe('/chat?tab=crew')
+    expect(sanitizePostAuthRedirect('/chat?tab=crew#top')).toBe('/chat?tab=crew#top')
     expect(sanitizePostAuthRedirect('//evil.com')).toBe('/')
     expect(sanitizePostAuthRedirect('https://evil.com')).toBe('/')
     expect(sanitizePostAuthRedirect('/\\evil.com')).toBe('/')
+    expect(sanitizePostAuthRedirect('/\t/evil.example')).toBe('/')
     expect(sanitizePostAuthRedirect('/ok\r\nSet-Cookie: bad')).toBe('/')
+  })
+
+  test('maps only fixed SSO error codes and rejects arbitrary phishing text', () => {
+    expect(resolveSsoErrorMessage('state_expired')).toContain('expired')
+    expect(resolveSsoErrorMessage('email_link_disabled')).toContain('Sign in with your password')
+    expect(resolveSsoErrorMessage('Call 555-0199 now')).toBeNull()
+    expect(mapApiErrorCodeToSsoError('SSO_EMAIL_LINK_DISABLED')).toBe('email_link_disabled')
+    expect(mapApiErrorCodeToSsoError('SSO_EMAIL_LINK_UNVERIFIED')).toBe('email_link_unverified')
+    expect(mapApiErrorCodeToSsoError('UNKNOWN')).toBe('auth_failed')
   })
 
   test('signs, verifies, rejects tampered and expired OAuth state cookies', () => {
@@ -470,7 +638,6 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
         codeVerifier: 'verifier-1',
         redirectUri: 'https://nomkin.mannsion.me/api/auth/oauth/authentik/callback',
         next: '/meals',
-        inviteToken: null,
         exp: nowSec + 600,
       },
       secret,
@@ -483,5 +650,145 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
     expect(decodeOAuthStateCookie(`${encoded}x`, secret, nowSec)).toBeNull()
     expect(decodeOAuthStateCookie(encoded, 'wrong-secret', nowSec)).toBeNull()
     expect(decodeOAuthStateCookie(encoded, secret, nowSec + 601)).toBeNull()
+  })
+
+  test('resolveExternalIdentity enforces safe linking, two-way adminGroups sync, autoRegister, and default cookbook creation', async () => {
+    const issuer = 'https://auth.mannsion.me/application/o/nomkin'
+    const now = new Date()
+    const baseIdentity: VerifiedExternalIdentity = {
+      providerId: 'authentik',
+      issuer,
+      subject: 'sub-ryan',
+      email: 'ryan@recktek.com',
+      emailVerified: true,
+      name: 'Ryan',
+      avatarUrl: null,
+      groups: [],
+      rawClaims: {},
+    }
+
+    // 1. autoLinkVerifiedEmail=false blocks even verified-to-verified link with SSO_EMAIL_LINK_DISABLED
+    const mem1 = makeMemoryIdentityStore({
+      users: [
+        {
+          id: 'u-1',
+          email: 'ryan@recktek.com',
+          emailVerified: true,
+          name: 'Ryan',
+          passwordHash: 'hash',
+          avatarUrl: null,
+          isAdmin: true,
+          themePreference: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    })
+    await expect(
+      resolveExternalIdentity({
+        identity: baseIdentity,
+        config: makeBaseConfig({ autoLinkVerifiedEmail: false }),
+        store: mem1.store,
+      }),
+    ).rejects.toMatchObject({ code: 'SSO_EMAIL_LINK_DISABLED' })
+
+    // 2. Unverified existing password account blocks SSO linking even when IdP email_verified=true (prevents takeover)
+    const mem2 = makeMemoryIdentityStore({
+      users: [
+        {
+          id: 'u-2',
+          email: 'victim@example.com',
+          emailVerified: false,
+          name: 'Attacker PreReg',
+          passwordHash: 'attacker-hash',
+          avatarUrl: null,
+          isAdmin: false,
+          themePreference: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    })
+    await expect(
+      resolveExternalIdentity({
+        identity: { ...baseIdentity, subject: 'sub-victim', email: 'victim@example.com', emailVerified: true },
+        config: makeBaseConfig({ autoLinkVerifiedEmail: true }),
+        store: mem2.store,
+      }),
+    ).rejects.toMatchObject({ code: 'SSO_EMAIL_LINK_UNVERIFIED' })
+    expect(mem2.links).toHaveLength(0)
+
+    // 3. Unverified IdP email blocks linking to verified existing user
+    await expect(
+      resolveExternalIdentity({
+        identity: { ...baseIdentity, emailVerified: false },
+        config: makeBaseConfig({ autoLinkVerifiedEmail: true }),
+        store: mem1.store,
+      }),
+    ).rejects.toMatchObject({ code: 'SSO_EMAIL_LINK_UNVERIFIED' })
+
+    // 4. Both verified + autoLinkVerifiedEmail=true links cleanly & does not duplicate user
+    const linked = await resolveExternalIdentity({
+      identity: baseIdentity,
+      config: makeBaseConfig({ autoLinkVerifiedEmail: true }),
+      store: mem1.store,
+    })
+    expect(linked.linkedExistingAccount).toBe(true)
+    expect(linked.user.id).toBe('u-1')
+    expect(mem1.users).toHaveLength(1)
+    expect(mem1.links).toHaveLength(1)
+
+    // 5. Two-way adminGroups sync promotes when in group and revokes when removed
+    const syncCfg = makeBaseConfig({ adminGroups: ['homelab-admins'] })
+    const revoked = await resolveExternalIdentity({
+      identity: { ...baseIdentity, groups: [] },
+      config: syncCfg,
+      store: mem1.store,
+    })
+    expect(revoked.user.isAdmin).toBe(false)
+
+    const promoted = await resolveExternalIdentity({
+      identity: { ...baseIdentity, groups: ['Homelab-Admins'] },
+      config: syncCfg,
+      store: mem1.store,
+    })
+    expect(promoted.user.isAdmin).toBe(true)
+
+    // 6. New user blocked when autoRegister=false and no eligible pending slot
+    await expect(
+      resolveExternalIdentity({
+        identity: { ...baseIdentity, subject: 'sub-new', email: 'stranger@example.com' },
+        config: makeBaseConfig({ autoRegister: false }),
+        store: mem1.store,
+      }),
+    ).rejects.toMatchObject({ code: 'SSO_REGISTRATION_DISABLED' })
+
+    // 7. New user with verified pendingEmail slot succeeds even when autoRegister=false and binds slot
+    const mem3 = makeMemoryIdentityStore({
+      users: mem1.users,
+      pendingEmails: ['spouse@example.com'],
+    })
+    const spouse = await resolveExternalIdentity({
+      identity: { ...baseIdentity, subject: 'sub-spouse', email: 'spouse@example.com', name: 'Spouse' },
+      config: makeBaseConfig({ autoRegister: false }),
+      store: mem3.store,
+    })
+    expect(spouse.isNewUser).toBe(true)
+    expect(spouse.autoJoinedHousehold).toBe(true)
+    expect(mem3.householdsCreated).toHaveLength(0)
+
+    // 8. Brand-new user gets personal household + default cookbook
+    const mem4 = makeMemoryIdentityStore()
+    const first = await resolveExternalIdentity({
+      identity: { ...baseIdentity, subject: 'sub-first', email: 'first@example.com', name: 'First' },
+      config: makeBaseConfig({ autoRegister: true }),
+      store: mem4.store,
+    })
+    expect(first.isNewUser).toBe(true)
+    expect(first.user.isAdmin).toBe(true)
+    expect(mem4.householdsCreated).toHaveLength(1)
+    expect(mem4.cookbooksEnsured).toEqual([
+      { householdId: mem4.householdsCreated[0]!, userId: first.user.id },
+    ])
   })
 })

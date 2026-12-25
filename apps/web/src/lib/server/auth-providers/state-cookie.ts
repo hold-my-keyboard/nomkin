@@ -13,7 +13,6 @@ export interface OAuthStatePayload {
   codeVerifier: string
   redirectUri: string
   next: string
-  inviteToken?: string | null
   exp: number
 }
 
@@ -84,7 +83,6 @@ export function decodeOAuthStateCookie(
       codeVerifier: parsed.codeVerifier,
       redirectUri: parsed.redirectUri,
       next: parsed.next,
-      inviteToken: typeof parsed.inviteToken === 'string' ? parsed.inviteToken : null,
       exp: parsed.exp,
     }
   } catch {

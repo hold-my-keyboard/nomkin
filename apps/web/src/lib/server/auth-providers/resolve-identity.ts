@@ -1,26 +1,69 @@
 import {
-  householdInvites,
   householdMembers,
   households,
   userIdentities,
   users,
 } from '@meal-plan/db'
 import { and, count, eq, isNull, sql } from 'drizzle-orm'
-import { bindPendingHouseholdMembers, verifySignedInviteToken } from '../auth'
+import { bindPendingHouseholdMembers } from '../auth'
+import { ensureDefaultHouseholdCookbook } from '../cookbooks'
 import { getDb } from '../db'
 import { computeMemberTargets } from '../family'
 import { ApiError } from '../http'
 import type { OidcProviderConfig, VerifiedExternalIdentity } from './types'
 
+export type ExternalUserRecord = typeof users.$inferSelect
+
+export interface ExternalIdentityStore {
+  findLinkedIdentity(issuer: string, subject: string): Promise<{
+    identityId: string
+    user: ExternalUserRecord
+  } | null>
+  updateLinkedIdentity(
+    identityId: string,
+    patch: {
+      providerId: string
+      email: string | null
+      profileJson: Record<string, unknown>
+      lastLoginAt: Date
+    },
+  ): Promise<void>
+  findUserByEmail(normalizedEmail: string): Promise<ExternalUserRecord | null>
+  insertIdentityLink(values: {
+    userId: string
+    providerId: string
+    issuer: string
+    subject: string
+    email: string | null
+    profileJson: Record<string, unknown>
+    now: Date
+  }): Promise<void>
+  updateUser(
+    userId: string,
+    patch: Partial<Pick<ExternalUserRecord, 'isAdmin' | 'avatarUrl' | 'updatedAt'>>,
+  ): Promise<ExternalUserRecord | null>
+  countUsers(): Promise<number>
+  hasEligiblePendingSlot(normalizedEmail: string): Promise<boolean>
+  createUser(values: {
+    email: string
+    emailVerified: boolean
+    name: string
+    avatarUrl: string | null
+    isAdmin: boolean
+  }): Promise<ExternalUserRecord>
+  createPersonalHouseholdForUser(user: ExternalUserRecord): Promise<string | null>
+  ensureDefaultCookbook(householdId: string, userId: string): Promise<void>
+  bindPendingMembers(user: { id: string; email: string }): Promise<number>
+}
+
 export interface ResolveExternalIdentityResult {
-  user: typeof users.$inferSelect
+  user: ExternalUserRecord
   isNewUser: boolean
   linkedExistingAccount: boolean
-  joinedViaInvite: boolean
   autoJoinedHousehold: boolean
 }
 
-function shouldPromoteAdmin(
+function matchesAdminGroups(
   config: OidcProviderConfig,
   identity: VerifiedExternalIdentity,
 ): boolean {
@@ -38,260 +81,62 @@ function compactIdentityProfile(identity: VerifiedExternalIdentity): Record<stri
   }
 }
 
-async function validateInviteInTx(
-  tx: Parameters<Parameters<ReturnType<typeof getDb>['transaction']>[0]>[0],
-  inviteToken: string | null | undefined,
-  normalizedEmail: string | null,
-): Promise<typeof householdInvites.$inferSelect | null> {
-  const token = inviteToken?.trim()
-  if (!token) return null
-  if (!verifySignedInviteToken(token)) {
-    throw new ApiError(400, 'Invalid or tampered invite token', { code: 'INVALID_INVITE' })
-  }
-  const [inv] = await tx
-    .select()
-    .from(householdInvites)
-    .where(and(eq(householdInvites.token, token), isNull(householdInvites.acceptedAt)))
-    .limit(1)
-  if (!inv || inv.expiresAt.getTime() < Date.now()) {
-    throw new ApiError(410, 'Invite token is invalid or expired', { code: 'INVITE_EXPIRED' })
-  }
-  if (inv.email) {
-    if (!normalizedEmail || inv.email.trim().toLowerCase() !== normalizedEmail) {
-      throw new ApiError(403, 'Invite email does not match your SSO email', {
-        code: 'INVITE_EMAIL_MISMATCH',
-      })
-    }
-  }
-  return inv
-}
+type DbTx = Parameters<Parameters<ReturnType<typeof getDb>['transaction']>[0]>[0]
 
-async function claimInviteForUserInTx(
-  tx: Parameters<Parameters<ReturnType<typeof getDb>['transaction']>[0]>[0],
-  invite: typeof householdInvites.$inferSelect,
-  user: typeof users.$inferSelect,
-  normalizedEmail: string | null,
-): Promise<boolean> {
-  const [claimed] = await tx
-    .update(householdInvites)
-    .set({ acceptedAt: new Date() })
-    .where(and(eq(householdInvites.id, invite.id), isNull(householdInvites.acceptedAt)))
-    .returning()
-  if (!claimed) {
-    throw new ApiError(409, 'This invite has already been accepted', { code: 'INVITE_USED' })
-  }
-
-  let boundMember = false
-  if (invite.memberId) {
-    const [updated] = await tx
-      .update(householdMembers)
-      .set({ userId: user.id, pendingEmail: null, updatedAt: new Date() })
-      .where(
-        and(
-          eq(householdMembers.id, invite.memberId),
-          eq(householdMembers.householdId, invite.householdId),
-          isNull(householdMembers.userId),
-        ),
-      )
-      .returning({ id: householdMembers.id })
-    boundMember = Boolean(updated)
-  }
-
-  if (!boundMember && invite.email && normalizedEmail) {
-    const [pending] = await tx
-      .select({ id: householdMembers.id })
-      .from(householdMembers)
-      .where(
-        and(
-          eq(householdMembers.householdId, invite.householdId),
-          isNull(householdMembers.userId),
-          isNull(householdMembers.archivedAt),
-          eq(householdMembers.isManagedProfile, false),
-          sql`lower(${householdMembers.pendingEmail}) = ${normalizedEmail}`,
-        ),
-      )
-      .limit(1)
-    if (pending) {
-      const [updated] = await tx
-        .update(householdMembers)
-        .set({ userId: user.id, pendingEmail: null, updatedAt: new Date() })
-        .where(and(eq(householdMembers.id, pending.id), isNull(householdMembers.userId)))
-        .returning({ id: householdMembers.id })
-      boundMember = Boolean(updated)
-    }
-  }
-
-  if (!boundMember) {
-    const [existingInHousehold] = await tx
-      .select({ id: householdMembers.id })
-      .from(householdMembers)
-      .where(
-        and(
-          eq(householdMembers.householdId, invite.householdId),
-          eq(householdMembers.userId, user.id),
-        ),
-      )
-      .limit(1)
-    if (!existingInHousehold) {
-      const defaults = computeMemberTargets({ role: 'adult', goalKind: 'maintain' })
-      await tx.insert(householdMembers).values({
-        householdId: invite.householdId,
-        userId: user.id,
-        pendingEmail: null,
-        displayName: user.name,
-        role: 'adult',
-        isManagedProfile: false,
-        goalKind: defaults.effectiveGoalKind,
-        dailyCalorieTarget: defaults.dailyCalorieTarget,
-        dailyProteinTargetG: defaults.dailyProteinTargetG,
-        dailyCarbsTargetG: defaults.dailyCarbsTargetG,
-        dailyFatTargetG: defaults.dailyFatTargetG,
-        dailyFiberTargetG: defaults.dailyFiberTargetG,
-      })
-    }
-  }
-
-  return true
-}
-
-export async function resolveExternalIdentity(params: {
-  identity: VerifiedExternalIdentity
-  config: OidcProviderConfig
-  inviteToken?: string | null
-  db?: ReturnType<typeof getDb>
-}): Promise<ResolveExternalIdentityResult> {
-  const { identity, config } = params
-  const db = params.db ?? getDb()
-  const now = new Date()
-  const normalizedEmail = identity.email?.trim().toLowerCase() || null
-  const promoteAdmin = shouldPromoteAdmin(config, identity)
-  const profileJson = compactIdentityProfile(identity)
-
-  const txResult = await db.transaction(async (tx) => {
-    // 1. Existing identity link (issuer + subject)
-    const [linked] = await tx
-      .select({
-        identityId: userIdentities.id,
-        user: users,
-      })
-      .from(userIdentities)
-      .innerJoin(users, eq(userIdentities.userId, users.id))
-      .where(
-        and(
-          eq(userIdentities.issuer, identity.issuer),
-          eq(userIdentities.subject, identity.subject),
-        ),
-      )
-      .limit(1)
-
-    if (linked) {
-      await tx
-        .update(userIdentities)
-        .set({
-          providerId: config.id,
-          email: normalizedEmail,
-          profileJson,
-          lastLoginAt: now,
+function createDrizzleStore(
+  tx: DbTx,
+  rootDb: ReturnType<typeof getDb>,
+): ExternalIdentityStore {
+  return {
+    async findLinkedIdentity(issuer, subject) {
+      const [linked] = await tx
+        .select({
+          identityId: userIdentities.id,
+          user: users,
         })
-        .where(eq(userIdentities.id, linked.identityId))
-
-      let userRow = linked.user
-      const userUpdates: Partial<typeof users.$inferInsert> = {}
-      if (promoteAdmin && !userRow.isAdmin) userUpdates.isAdmin = true
-      if (!userRow.avatarUrl && identity.avatarUrl) userUpdates.avatarUrl = identity.avatarUrl
-      if (Object.keys(userUpdates).length > 0) {
-        userUpdates.updatedAt = now
-        const [updated] = await tx
-          .update(users)
-          .set(userUpdates)
-          .where(eq(users.id, userRow.id))
-          .returning()
-        if (updated) userRow = updated
-      }
-
-      const validInvite = await validateInviteInTx(tx, params.inviteToken, normalizedEmail)
-      const joinedViaInvite = validInvite
-        ? await claimInviteForUserInTx(tx, validInvite, userRow, normalizedEmail)
-        : false
-
-      return {
-        user: userRow,
-        isNewUser: false,
-        linkedExistingAccount: false,
-        joinedViaInvite,
-      }
-    }
-
-    // Linking or creating a user requires an email address from the IdP
-    if (!normalizedEmail) {
-      throw new ApiError(400, 'SSO provider did not supply an email address', {
-        code: 'SSO_EMAIL_MISSING',
-      })
-    }
-
-    // 2. Existing Nomkin account with matching email
-    const [existingUser] = await tx
-      .select()
-      .from(users)
-      .where(sql`lower(${users.email}) = ${normalizedEmail}`)
-      .limit(1)
-
-    if (existingUser) {
-      if (!config.autoLinkVerifiedEmail || !identity.emailVerified) {
-        throw new ApiError(
-          403,
-          'An account with this email already exists. Verify your email with your SSO provider or sign in with password.',
-          { code: 'SSO_EMAIL_LINK_BLOCKED' },
-        )
-      }
-
+        .from(userIdentities)
+        .innerJoin(users, eq(userIdentities.userId, users.id))
+        .where(and(eq(userIdentities.issuer, issuer), eq(userIdentities.subject, subject)))
+        .limit(1)
+      return linked ?? null
+    },
+    async updateLinkedIdentity(identityId, patch) {
+      await tx.update(userIdentities).set(patch).where(eq(userIdentities.id, identityId))
+    },
+    async findUserByEmail(normalizedEmail) {
+      const [row] = await tx
+        .select()
+        .from(users)
+        .where(sql`lower(${users.email}) = ${normalizedEmail}`)
+        .limit(1)
+      return row ?? null
+    },
+    async insertIdentityLink(values) {
       await tx.insert(userIdentities).values({
-        userId: existingUser.id,
-        providerId: config.id,
-        issuer: identity.issuer,
-        subject: identity.subject,
-        email: normalizedEmail,
-        profileJson,
-        createdAt: now,
-        lastLoginAt: now,
+        userId: values.userId,
+        providerId: values.providerId,
+        issuer: values.issuer,
+        subject: values.subject,
+        email: values.email,
+        profileJson: values.profileJson,
+        createdAt: values.now,
+        lastLoginAt: values.now,
       })
-
-      let userRow = existingUser
-      const userUpdates: Partial<typeof users.$inferInsert> = {}
-      if (!userRow.emailVerified) userUpdates.emailVerified = true
-      if (promoteAdmin && !userRow.isAdmin) userUpdates.isAdmin = true
-      if (!userRow.avatarUrl && identity.avatarUrl) userUpdates.avatarUrl = identity.avatarUrl
-      if (Object.keys(userUpdates).length > 0) {
-        userUpdates.updatedAt = now
-        const [updated] = await tx
-          .update(users)
-          .set(userUpdates)
-          .where(eq(users.id, userRow.id))
-          .returning()
-        if (updated) userRow = updated
-      }
-
-      const validInvite = await validateInviteInTx(tx, params.inviteToken, normalizedEmail)
-      const joinedViaInvite = validInvite
-        ? await claimInviteForUserInTx(tx, validInvite, userRow, normalizedEmail)
-        : false
-
-      return {
-        user: userRow,
-        isNewUser: false,
-        linkedExistingAccount: true,
-        joinedViaInvite,
-      }
-    }
-
-    // 3. Brand-new user via SSO
-    const [countRow] = await tx.select({ total: count() }).from(users)
-    const isFirstUser = Number(countRow?.total ?? 0) === 0
-    const validInvite = await validateInviteInTx(tx, params.inviteToken, normalizedEmail)
-
-    let hasPendingSlot = false
-    if (identity.emailVerified) {
-      const [pendingSlot] = await tx
+    },
+    async updateUser(userId, patch) {
+      const [updated] = await tx
+        .update(users)
+        .set(patch)
+        .where(eq(users.id, userId))
+        .returning()
+      return updated ?? null
+    },
+    async countUsers() {
+      const [row] = await tx.select({ total: count() }).from(users)
+      return Number(row?.total ?? 0)
+    },
+    async hasEligiblePendingSlot(normalizedEmail) {
+      const [pending] = await tx
         .select({ id: householdMembers.id })
         .from(householdMembers)
         .where(
@@ -303,92 +148,246 @@ export async function resolveExternalIdentity(params: {
           ),
         )
         .limit(1)
-      hasPendingSlot = Boolean(pendingSlot)
-    }
+      return Boolean(pending)
+    },
+    async createUser(values) {
+      const [created] = await tx
+        .insert(users)
+        .values({
+          email: values.email,
+          emailVerified: values.emailVerified,
+          name: values.name,
+          passwordHash: null,
+          avatarUrl: values.avatarUrl,
+          isAdmin: values.isAdmin,
+        })
+        .returning()
+      if (!created) {
+        throw new ApiError(500, 'Failed to create user account from SSO identity')
+      }
+      return created
+    },
+    async createPersonalHouseholdForUser(user) {
+      const [createdHousehold] = await tx
+        .insert(households)
+        .values({ name: `${user.name}'s Household` })
+        .returning()
+      if (!createdHousehold) return null
+      const defaults = computeMemberTargets({ role: 'owner', goalKind: 'maintain' })
+      await tx.insert(householdMembers).values({
+        householdId: createdHousehold.id,
+        userId: user.id,
+        pendingEmail: null,
+        displayName: user.name,
+        role: 'owner',
+        isManagedProfile: false,
+        goalKind: defaults.effectiveGoalKind,
+        dailyCalorieTarget: defaults.dailyCalorieTarget,
+        dailyProteinTargetG: defaults.dailyProteinTargetG,
+        dailyCarbsTargetG: defaults.dailyCarbsTargetG,
+        dailyFatTargetG: defaults.dailyFatTargetG,
+        dailyFiberTargetG: defaults.dailyFiberTargetG,
+      })
+      return createdHousehold.id
+    },
+    async ensureDefaultCookbook(householdId, userId) {
+      await ensureDefaultHouseholdCookbook(rootDb, householdId, userId)
+    },
+    async bindPendingMembers(user) {
+      const bound = await bindPendingHouseholdMembers(user)
+      return bound.length
+    },
+  }
+}
 
-    if (!isFirstUser && !validInvite && !hasPendingSlot && !config.autoRegister) {
+async function resolveWithStore(params: {
+  store: ExternalIdentityStore
+  identity: VerifiedExternalIdentity
+  config: OidcProviderConfig
+}): Promise<{
+  user: ExternalUserRecord
+  isNewUser: boolean
+  linkedExistingAccount: boolean
+  createdHouseholdId: string | null
+}> {
+  const { store, identity, config } = params
+  const now = new Date()
+  const normalizedEmail = identity.email?.trim().toLowerCase() || null
+  const syncAdminGroups = config.adminGroups.length > 0
+  const inAdminGroup = matchesAdminGroups(config, identity)
+  const profileJson = compactIdentityProfile(identity)
+
+  const syncUserFields = async (userRow: ExternalUserRecord): Promise<ExternalUserRecord> => {
+    const patch: Partial<Pick<ExternalUserRecord, 'isAdmin' | 'avatarUrl' | 'updatedAt'>> = {}
+    if (syncAdminGroups && Boolean(userRow.isAdmin) !== inAdminGroup) {
+      patch.isAdmin = inAdminGroup
+    }
+    if (!userRow.avatarUrl && identity.avatarUrl) {
+      patch.avatarUrl = identity.avatarUrl
+    }
+    if (Object.keys(patch).length === 0) return userRow
+    patch.updatedAt = now
+    return (await store.updateUser(userRow.id, patch)) ?? userRow
+  }
+
+  // 1. Existing identity link (issuer + subject)
+  const linked = await store.findLinkedIdentity(identity.issuer, identity.subject)
+  if (linked) {
+    await store.updateLinkedIdentity(linked.identityId, {
+      providerId: config.id,
+      email: normalizedEmail,
+      profileJson,
+      lastLoginAt: now,
+    })
+    const userRow = await syncUserFields(linked.user)
+    return {
+      user: userRow,
+      isNewUser: false,
+      linkedExistingAccount: false,
+      createdHouseholdId: null,
+    }
+  }
+
+  // Linking or creating a user requires an email address from the IdP
+  if (!normalizedEmail) {
+    throw new ApiError(400, 'SSO provider did not supply an email address', {
+      code: 'SSO_EMAIL_MISSING',
+    })
+  }
+
+  // 2. Existing Nomkin account with matching email
+  const existingUser = await store.findUserByEmail(normalizedEmail)
+  if (existingUser) {
+    if (!config.autoLinkVerifiedEmail) {
       throw new ApiError(
         403,
-        'SSO account creation is restricted. Ask a household admin for an invite link.',
-        { code: 'SSO_REGISTRATION_DISABLED' },
+        'An account with this email already exists. Sign in with your password.',
+        { code: 'SSO_EMAIL_LINK_DISABLED' },
+      )
+    }
+    if (!identity.emailVerified || !existingUser.emailVerified) {
+      throw new ApiError(
+        403,
+        'An account with this email already exists, but automatic SSO linking requires a verified email on both accounts.',
+        { code: 'SSO_EMAIL_LINK_UNVERIFIED' },
       )
     }
 
-    const displayName = (identity.name || normalizedEmail.split('@')[0] || 'Family Member').slice(
-      0,
-      100,
-    )
-
-    const [createdUser] = await tx
-      .insert(users)
-      .values({
-        email: normalizedEmail,
-        emailVerified: identity.emailVerified || isFirstUser || Boolean(validInvite?.email),
-        name: displayName,
-        passwordHash: null,
-        avatarUrl: identity.avatarUrl,
-        isAdmin: isFirstUser || promoteAdmin,
-      })
-      .returning()
-
-    if (!createdUser) {
-      throw new ApiError(500, 'Failed to create user account from SSO identity')
-    }
-
-    await tx.insert(userIdentities).values({
-      userId: createdUser.id,
+    await store.insertIdentityLink({
+      userId: existingUser.id,
       providerId: config.id,
       issuer: identity.issuer,
       subject: identity.subject,
       email: normalizedEmail,
       profileJson,
-      createdAt: now,
-      lastLoginAt: now,
+      now,
     })
-
-    let joinedViaInvite = false
-    if (validInvite) {
-      joinedViaInvite = await claimInviteForUserInTx(tx, validInvite, createdUser, normalizedEmail)
-    } else if (!hasPendingSlot) {
-      const [createdHousehold] = await tx
-        .insert(households)
-        .values({ name: `${displayName}'s Household` })
-        .returning()
-      if (createdHousehold) {
-        const defaults = computeMemberTargets({ role: 'owner', goalKind: 'maintain' })
-        await tx.insert(householdMembers).values({
-          householdId: createdHousehold.id,
-          userId: createdUser.id,
-          pendingEmail: null,
-          displayName,
-          role: 'owner',
-          isManagedProfile: false,
-          goalKind: defaults.effectiveGoalKind,
-          dailyCalorieTarget: defaults.dailyCalorieTarget,
-          dailyProteinTargetG: defaults.dailyProteinTargetG,
-          dailyCarbsTargetG: defaults.dailyCarbsTargetG,
-          dailyFatTargetG: defaults.dailyFatTargetG,
-          dailyFiberTargetG: defaults.dailyFiberTargetG,
-        })
-      }
-    }
-
+    const userRow = await syncUserFields(existingUser)
     return {
-      user: createdUser,
-      isNewUser: true,
-      linkedExistingAccount: false,
-      joinedViaInvite,
+      user: userRow,
+      isNewUser: false,
+      linkedExistingAccount: true,
+      createdHouseholdId: null,
     }
+  }
+
+  // 3. Brand-new user via SSO (invites are accepted explicitly on /invite/[token] after login)
+  const isFirstUser = (await store.countUsers()) === 0
+  const hasPendingSlot = identity.emailVerified
+    ? await store.hasEligiblePendingSlot(normalizedEmail)
+    : false
+
+  if (!isFirstUser && !hasPendingSlot && !config.autoRegister) {
+    throw new ApiError(
+      403,
+      'SSO account creation is restricted. Ask a household admin for an invite link.',
+      { code: 'SSO_REGISTRATION_DISABLED' },
+    )
+  }
+
+  const displayName = (identity.name || normalizedEmail.split('@')[0] || 'Family Member').slice(
+    0,
+    100,
+  )
+  const createdUser = await store.createUser({
+    email: normalizedEmail,
+    emailVerified: identity.emailVerified || isFirstUser,
+    name: displayName,
+    avatarUrl: identity.avatarUrl,
+    isAdmin: isFirstUser || inAdminGroup,
   })
 
-  // Bind any pre-provisioned pendingEmail household slots when email is verified
-  const bound =
-    txResult.user.emailVerified && !txResult.joinedViaInvite
-      ? await bindPendingHouseholdMembers({ id: txResult.user.id, email: txResult.user.email })
-      : []
+  await store.insertIdentityLink({
+    userId: createdUser.id,
+    providerId: config.id,
+    issuer: identity.issuer,
+    subject: identity.subject,
+    email: normalizedEmail,
+    profileJson,
+    now,
+  })
+
+  const createdHouseholdId = !hasPendingSlot
+    ? await store.createPersonalHouseholdForUser(createdUser)
+    : null
 
   return {
-    ...txResult,
+    user: createdUser,
+    isNewUser: true,
+    linkedExistingAccount: false,
+    createdHouseholdId,
+  }
+}
+
+export async function resolveExternalIdentity(params: {
+  identity: VerifiedExternalIdentity
+  config: OidcProviderConfig
+  db?: ReturnType<typeof getDb>
+  store?: ExternalIdentityStore
+}): Promise<ResolveExternalIdentityResult> {
+  if (params.store) {
+    const res = await resolveWithStore({
+      store: params.store,
+      identity: params.identity,
+      config: params.config,
+    })
+    if (res.createdHouseholdId) {
+      await params.store.ensureDefaultCookbook(res.createdHouseholdId, res.user.id)
+    }
+    // Bind each eligible household slot with this pendingEmail when the user email is verified.
+    const boundCount = res.user.emailVerified
+      ? await params.store.bindPendingMembers({ id: res.user.id, email: res.user.email })
+      : 0
+    return {
+      user: res.user,
+      isNewUser: res.isNewUser,
+      linkedExistingAccount: res.linkedExistingAccount,
+      autoJoinedHousehold: boundCount > 0,
+    }
+  }
+
+  const db = params.db ?? getDb()
+  const res = await db.transaction(async (tx) =>
+    resolveWithStore({
+      store: createDrizzleStore(tx, db),
+      identity: params.identity,
+      config: params.config,
+    }),
+  )
+
+  if (res.createdHouseholdId) {
+    await ensureDefaultHouseholdCookbook(db, res.createdHouseholdId, res.user.id)
+  }
+
+  // Bind each eligible household slot with this pendingEmail when the user email is verified.
+  const bound = res.user.emailVerified
+    ? await bindPendingHouseholdMembers({ id: res.user.id, email: res.user.email })
+    : []
+
+  return {
+    user: res.user,
+    isNewUser: res.isNewUser,
+    linkedExistingAccount: res.linkedExistingAccount,
     autoJoinedHousehold: bound.length > 0,
   }
 }

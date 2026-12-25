@@ -90,7 +90,7 @@ function normalizeProviderConfig(
     clientId,
     clientSecret,
     scopes,
-    autoLinkVerifiedEmail: input.autoLinkVerifiedEmail ?? true,
+    autoLinkVerifiedEmail: input.autoLinkVerifiedEmail ?? false,
     autoRegister: input.autoRegister ?? defaultAutoRegister,
     adminGroups: input.adminGroups ?? [],
   }
@@ -99,6 +99,11 @@ function normalizeProviderConfig(
 export function loadAuthProviderConfigs(
   env: Record<string, string | undefined> = process.env,
 ): OidcProviderConfig[] {
+  // Single master switch: off unless AUTH_OIDC_ENABLED is true, 1 or yes, in any letter case.
+  if (!parseBoolEnv(env.AUTH_OIDC_ENABLED, false)) {
+    return []
+  }
+
   const byId = new Map<string, OidcProviderConfig>()
 
   const rawJson = env.AUTH_PROVIDERS_JSON?.trim()
@@ -116,34 +121,32 @@ export function loadAuthProviderConfigs(
     }
   }
 
-  // Single-provider env configuration (off by default unless AUTH_OIDC_ENABLED=true|1)
-  if (parseBoolEnv(env.AUTH_OIDC_ENABLED, false)) {
-    const preset = getAuthProviderPreset(env.AUTH_OIDC_PROVIDER)
-    const id = (env.AUTH_OIDC_ID?.trim() || preset.id).toLowerCase()
-    const issuerUrl = env.AUTH_OIDC_ISSUER?.trim()
-    if (issuerUrl && PROVIDER_ID_RE.test(id) && !byId.has(id)) {
-      const defaultAutoRegister = env.ALLOW_PUBLIC_REGISTRATION?.trim().toLowerCase() !== 'false'
-      const clientId =
-        env.AUTH_OIDC_CLIENT_ID?.trim() || readSecretFromFile(env.AUTH_OIDC_CLIENT_ID_FILE)
-      const clientSecret =
-        env.AUTH_OIDC_CLIENT_SECRET?.trim() || readSecretFromFile(env.AUTH_OIDC_CLIENT_SECRET_FILE)
+  // Single-provider configuration. Off unless AUTH_OIDC_ENABLED is true, 1 or yes, in any letter case.
+  const preset = getAuthProviderPreset(env.AUTH_OIDC_PROVIDER)
+  const id = (env.AUTH_OIDC_ID?.trim() || preset.id).toLowerCase()
+  const issuerUrl = env.AUTH_OIDC_ISSUER?.trim()
+  if (issuerUrl && PROVIDER_ID_RE.test(id) && !byId.has(id)) {
+    const defaultAutoRegister = env.ALLOW_PUBLIC_REGISTRATION?.trim().toLowerCase() !== 'false'
+    const clientId =
+      env.AUTH_OIDC_CLIENT_ID?.trim() || readSecretFromFile(env.AUTH_OIDC_CLIENT_ID_FILE)
+    const clientSecret =
+      env.AUTH_OIDC_CLIENT_SECRET?.trim() || readSecretFromFile(env.AUTH_OIDC_CLIENT_SECRET_FILE)
 
-      if (clientId) {
-        byId.set(id, {
-          id,
-          name: env.AUTH_OIDC_NAME?.trim() || preset.defaultName,
-          kind: 'oidc',
-          preset: preset.id,
-          icon: preset.icon,
-          issuerUrl: issuerUrl.replace(/\/+$/, ''),
-          clientId,
-          clientSecret,
-          scopes: parseScopes(env.AUTH_OIDC_SCOPES, preset.defaultScopes),
-          autoLinkVerifiedEmail: parseBoolEnv(env.AUTH_OIDC_AUTO_LINK_VERIFIED_EMAIL, true),
-          autoRegister: parseBoolEnv(env.AUTH_OIDC_AUTO_REGISTER, defaultAutoRegister),
-          adminGroups: parseCommaList(env.AUTH_OIDC_ADMIN_GROUPS),
-        })
-      }
+    if (clientId) {
+      byId.set(id, {
+        id,
+        name: env.AUTH_OIDC_NAME?.trim() || preset.defaultName,
+        kind: 'oidc',
+        preset: preset.id,
+        icon: preset.icon,
+        issuerUrl: issuerUrl.replace(/\/+$/, ''),
+        clientId,
+        clientSecret,
+        scopes: parseScopes(env.AUTH_OIDC_SCOPES, preset.defaultScopes),
+        autoLinkVerifiedEmail: parseBoolEnv(env.AUTH_OIDC_AUTO_LINK_VERIFIED_EMAIL, false),
+        autoRegister: parseBoolEnv(env.AUTH_OIDC_AUTO_REGISTER, defaultAutoRegister),
+        adminGroups: parseCommaList(env.AUTH_OIDC_ADMIN_GROUPS),
+      })
     }
   }
 

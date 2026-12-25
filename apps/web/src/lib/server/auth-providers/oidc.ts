@@ -207,7 +207,7 @@ export function createOidcDriver(
           })
           if (uiRes.ok) {
             const uiClaims = (await uiRes.json()) as Record<string, unknown>
-            if (uiClaims.sub !== undefined && String(uiClaims.sub) !== idSub) {
+            if (typeof uiClaims.sub !== 'string' || uiClaims.sub !== idSub) {
               throw new Error('OIDC userinfo subject mismatch')
             }
             mergedClaims = { ...uiClaims, ...idClaims }
@@ -216,7 +216,7 @@ export function createOidcDriver(
           if (err instanceof Error && err.message.includes('subject mismatch')) {
             throw err
           }
-          // Non-fatal fallback if userinfo endpoint is unreachable
+          // Continue with the ID token claims when the userinfo request fails or returns bad JSON.
         }
       }
 

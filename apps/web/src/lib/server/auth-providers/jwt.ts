@@ -225,15 +225,17 @@ export async function verifyOidcIdToken(params: {
 
   let keys = await fetchJwksKeys(params.jwksUri, fetchImpl, false)
   let candidates = selectCandidateKeys(keys, alg, kid)
+  let didRefresh = false
 
-  // Support key rotation: refresh JWKS once if kid wasn't cached
+  // Refresh the JWKS once when no cached key matches the kid or the signature fails.
   if (candidates.length === 0) {
     keys = await fetchJwksKeys(params.jwksUri, fetchImpl, true)
+    didRefresh = true
     candidates = selectCandidateKeys(keys, alg, kid)
   }
 
   let verified = await verifySignatureWithKeys({ signingInput, signature, alg, candidates })
-  if (!verified && kid) {
+  if (!verified && kid && !didRefresh) {
     keys = await fetchJwksKeys(params.jwksUri, fetchImpl, true)
     const refreshed = selectCandidateKeys(keys, alg, kid)
     if (refreshed.length > 0) {
@@ -270,7 +272,7 @@ export async function verifyOidcIdToken(params: {
   if (!audList.includes(params.expectedAudience)) {
     throw new Error('OIDC ID token audience mismatch')
   }
-  if (audList.length > 1 && payload.azp !== params.expectedAudience) {
+  if (payload.azp !== undefined && payload.azp !== params.expectedAudience) {
     throw new Error('OIDC ID token authorized party (azp) mismatch')
   }
 
