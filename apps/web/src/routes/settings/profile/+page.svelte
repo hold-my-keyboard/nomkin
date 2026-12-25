@@ -599,6 +599,16 @@
       const derivedYear = birthDate && /^\d{4}-\d{2}-\d{2}$/.test(birthDate) ? Number(birthDate.slice(0, 4)) : Number(birthYear)
       const safeBirthYear = Math.max(1900, Math.min(new Date().getFullYear(), Math.round(derivedYear || 1990)))
       birthYear = safeBirthYear
+      let dietaryChanged = false
+      if (serverSnapshotJson) {
+        try {
+          const snap = JSON.parse(serverSnapshotJson) as Partial<ProfileFormDraft>
+          dietaryChanged = JSON.stringify(dietaryDraft) !== JSON.stringify(snap.dietaryDraft)
+        } catch {
+          dietaryChanged = true
+        }
+      }
+
       const memberPatch: Record<string, unknown> = {
         displayName: trimmedName,
         birthYear: safeBirthYear,
@@ -610,6 +620,9 @@
         activityLevel,
         goalKind: isPediatric ? 'child_growth' : goalKind,
         diabetesProfileJson: buildDiabetesProfilePayload(diabetesDraft),
+        ...(dietaryChanged
+          ? { dietaryInstructionsJson: buildDietaryInstructionsPayload(dietaryDraft) }
+          : {}),
       }
 
       if (!isPediatric && useCustomOverride) {

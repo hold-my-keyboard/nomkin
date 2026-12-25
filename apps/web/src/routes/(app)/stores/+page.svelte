@@ -271,6 +271,7 @@
   let restoredGeoDraft = $state(false)
 
   interface StoresGeoDraft {
+    baseGeoKey?: string
     zipCode: string
     countryCode: string | null
     homeAddress: string | null
@@ -322,15 +323,19 @@
     const savedDraft = loadDraft<StoresGeoDraft>(`stores-geo:${hh.id}`)
     if (savedDraft?.data) {
       const d = savedDraft.data
-      if (typeof d.zipCode === 'string') zipCode = d.zipCode
-      if (d.countryCode === null || typeof d.countryCode === 'string') countryCode = d.countryCode
-      if (d.homeAddress === null || typeof d.homeAddress === 'string') homeAddress = d.homeAddress
-      if (d.home && typeof d.home.lat === 'number' && typeof d.home.lng === 'number') home = d.home
-      if (d.boundaryMode === 'circle' || d.boundaryMode === 'polygon') boundaryMode = d.boundaryMode
-      if (typeof d.radiusMiles === 'number' && Number.isFinite(d.radiusMiles)) radiusMiles = d.radiusMiles
-      if (Array.isArray(d.polygon)) polygon = d.polygon
-      geoDirty = true
-      restoredGeoDraft = true
+      if (d.baseGeoKey === nextKey) {
+        if (typeof d.zipCode === 'string') zipCode = d.zipCode
+        if (d.countryCode === null || typeof d.countryCode === 'string') countryCode = d.countryCode
+        if (d.homeAddress === null || typeof d.homeAddress === 'string') homeAddress = d.homeAddress
+        if (d.home && typeof d.home.lat === 'number' && typeof d.home.lng === 'number') home = d.home
+        if (d.boundaryMode === 'circle' || d.boundaryMode === 'polygon') boundaryMode = d.boundaryMode
+        if (typeof d.radiusMiles === 'number' && Number.isFinite(d.radiusMiles)) radiusMiles = d.radiusMiles
+        if (Array.isArray(d.polygon)) polygon = d.polygon
+        geoDirty = true
+        restoredGeoDraft = true
+      } else {
+        clearDraft(`stores-geo:${hh.id}`)
+      }
     }
   }
 
@@ -344,7 +349,9 @@
     const key = geoDraftKey
     if (!key) return
     if (geoDirty) {
+      if (!lastHydratedGeoKey) return
       saveDraft<StoresGeoDraft>(key, {
+        baseGeoKey: lastHydratedGeoKey,
         zipCode,
         countryCode,
         homeAddress,
@@ -399,6 +406,8 @@
     if (!appState.isHouseholdAdmin) {
       appState.pushToast('Only household adults can update the shared kitchen location', 'warning')
       if (appState.household) {
+        if (geoDraftKey) clearDraft(geoDraftKey)
+        restoredGeoDraft = false
         lastHydratedGeoKey = ''
         geoDirty = false
         hydrateGeoFromHousehold(appState.household)
@@ -417,9 +426,11 @@
         maxTravelMiles: radiusMiles,
         ...(canPersistBoundary ? { shoppingBoundary: activeBoundary } : {}),
       })
-      geoDirty = false
-      restoredGeoDraft = false
-      if (geoDraftKey) clearDraft(geoDraftKey)
+      geoDirty = !canPersistBoundary
+      if (canPersistBoundary) {
+        restoredGeoDraft = false
+        if (geoDraftKey) clearDraft(geoDraftKey)
+      }
       if (res.household) {
         lastHydratedGeoKey = householdGeoKey(res.household)
         appState.household = res.household
@@ -1137,6 +1148,10 @@
                   Clear
                 </Button>
               {/if}
+            {/if}
+
+            {#if restoredGeoDraft && geoDirty}
+              <Badge tone="warning">Restored draft</Badge>
             {/if}
 
             {#if drawTool === 'polygon' || drawTool === 'lasso' || (appState.isHouseholdAdmin && geoDirty)}

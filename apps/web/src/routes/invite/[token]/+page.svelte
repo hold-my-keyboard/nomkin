@@ -5,6 +5,7 @@
   import { Button, Card, Tabs, TabsList, TabsTrigger } from '@meal-plan/ui'
   import { AlertTriangle, CheckCircle2, Loader2, LogOut, Users } from '@lucide/svelte'
   import { api } from '$lib/client/api'
+  import { clearAllDrafts } from '$lib/client/draft-storage'
   import { appState } from '$lib/client/state.svelte'
 
   const token = $derived(page.params.token ?? '')
@@ -90,8 +91,10 @@
   async function signOutForInvite() {
     loading = true
     errorMsg = null
+    clearAllDrafts()
     try {
       await api.logout()
+      appState.clearSession()
       await appState.refreshSession()
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : 'Failed to sign out'

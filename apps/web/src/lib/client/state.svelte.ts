@@ -199,6 +199,7 @@ class AppClientState {
       if (me.user) {
         await this.refreshCapabilities()
       } else {
+        clearAllDrafts()
         this.resetCapabilities()
       }
     } catch (err) {

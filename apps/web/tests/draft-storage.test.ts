@@ -76,4 +76,27 @@ describe('draft-storage client persistence', () => {
     expect(loadDraft('family-household:hh-1', { storage })).toBeNull()
     expect(storage.getItem('nomkin:theme-pref:v1')).toBe('{"mode":"dark"}')
   })
+
+  test('defaults to window.sessionStorage rather than localStorage', () => {
+    const sessionStorage = createMemoryStorage()
+    const localStorage = createMemoryStorage()
+    const prevWindow = (globalThis as { window?: unknown }).window
+    ;(globalThis as { window?: unknown }).window = { sessionStorage, localStorage }
+    try {
+      saveDraft('profile:member-2', { displayName: 'Alex' })
+      expect(sessionStorage.length).toBe(1)
+      expect(localStorage.length).toBe(0)
+      expect(loadDraft<{ displayName: string }>('profile:member-2')?.data).toEqual({
+        displayName: 'Alex',
+      })
+      clearAllDrafts()
+      expect(sessionStorage.length).toBe(0)
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window
+      } else {
+        ;(globalThis as { window?: unknown }).window = prevWindow
+      }
+    }
+  })
 })

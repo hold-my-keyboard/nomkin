@@ -16,6 +16,7 @@
     X,
   } from '@lucide/svelte'
   import { api } from '$lib/client/api'
+  import { clearAllDrafts } from '$lib/client/draft-storage'
   import { appState } from '$lib/client/state.svelte'
 
   interface Props {
@@ -51,6 +52,7 @@
   }
 
   async function handleLogout() {
+    clearAllDrafts()
     try {
       await api.logout()
       appState.clearSession()

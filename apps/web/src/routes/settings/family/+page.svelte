@@ -124,7 +124,7 @@
   let hhTimezone = $state('America/New_York')
   let hhBudgetDollars = $state('220')
 
-  // Kitchen Home Base address search & GPS (lives here in Kitchen Settings, not on /stores)
+  // State for the Kitchen Home Base address search and GPS lookup.
   let homeLocationQuery = $state('')
   let homeLocationResults = $state<LocationSuggestionDTO[]>([])
   let homeLocationSearching = $state(false)
@@ -310,6 +310,7 @@
   let hhServerSnapshotJson = $state('')
   let hhRestoredFromDraft = $state(false)
   let memberEditRestoredFromDraft = $state(false)
+  let memberEditBaselineJson = $state('')
 
   interface HouseholdFormDraft {
     hhName: string
@@ -551,14 +552,23 @@
           const savedEdit = loadDraft<{ memberId: string; draft: typeof memberDraft }>(
             `family-member-edit:${res.household.id}`,
           )
-          if (
-            savedEdit?.data?.memberId &&
-            savedEdit.data.draft &&
-            res.members.some((m) => m.id === savedEdit.data.memberId)
-          ) {
-            editingMemberId = savedEdit.data.memberId
-            memberDraft = { ...memberDraft, ...savedEdit.data.draft }
-            memberEditRestoredFromDraft = true
+          if (savedEdit?.data?.memberId && savedEdit.data.draft) {
+            const target = res.members.find((m) => m.id === savedEdit.data.memberId)
+            if (target) {
+              const baseline = buildMemberDraftForMember(target)
+              const baselineJson = JSON.stringify(baseline)
+              const merged = { ...baseline, ...savedEdit.data.draft }
+              if (JSON.stringify(merged) !== baselineJson) {
+                editingMemberId = target.id
+                memberDraft = merged
+                memberEditBaselineJson = baselineJson
+                memberEditRestoredFromDraft = true
+              } else {
+                clearDraft(`family-member-edit:${res.household.id}`)
+              }
+            } else {
+              clearDraft(`family-member-edit:${res.household.id}`)
+            }
           }
         }
 
@@ -580,10 +590,10 @@
           customFatG: string
           customFiberG: string
         }>(`family-new-member:${res.household.id}`)
-        if (savedNew?.data && savedNew.data.name) {
+        if (savedNew?.data && (savedNew.data.name?.trim() || savedNew.data.email?.trim())) {
           const n = savedNew.data
           if (n.role === 'adult' || n.role === 'child') newMemberRole = n.role
-          newMemberName = n.name
+          if (typeof n.name === 'string') newMemberName = n.name
           if (typeof n.email === 'string') newMemberEmail = n.email
           if (typeof n.birthYear === 'number') newMemberBirthYear = n.birthYear
           if (typeof n.weightLbs === 'number') newMemberWeightLbs = n.weightLbs
@@ -637,12 +647,16 @@
 
   $effect(() => {
     const key = memberEditDraftKey
-    if (!key) return
-    if (editingMemberId) {
+    if (!key || !editingMemberId || !memberEditBaselineJson) return
+    const currentJson = JSON.stringify(memberDraft)
+    if (currentJson !== memberEditBaselineJson) {
       saveDraft(key, {
         memberId: editingMemberId,
-        draft: JSON.parse(JSON.stringify(memberDraft)),
+        draft: JSON.parse(currentJson),
       })
+    } else {
+      clearDraft(key)
+      if (memberEditRestoredFromDraft) memberEditRestoredFromDraft = false
     }
   })
 
@@ -674,6 +688,7 @@
 
   function cancelEditMember() {
     editingMemberId = null
+    memberEditBaselineJson = ''
     memberEditRestoredFromDraft = false
     if (memberEditDraftKey) clearDraft(memberEditDraftKey)
   }
@@ -682,7 +697,7 @@
     if (!canEdit) return
     savingHousehold = true
     try {
-      await api.updateHousehold({
+      const res = await api.updateHousehold({
         name: hhName.trim() || 'My Family Kitchen',
         countryCode: hhCountry || null,
         zipCode: hhZip.trim() || null,
@@ -692,6 +707,9 @@
         kitchenEquipment: hhEquipment,
         dinnerwareProfiles: hhDinnerware,
       })
+      if (res.household) {
+        household = res.household
+      }
       hhServerSnapshotJson = JSON.stringify(buildHouseholdDraft())
       hhRestoredFromDraft = false
       if (hhDraftKey) clearDraft(hhDraftKey)
@@ -805,9 +823,7 @@
     appState.pushToast('Copied invite link to clipboard', 'success', 2000)
   }
 
-  function startEditMember(m: HouseholdMemberDTO) {
-    editingMemberId = m.id
-    memberEditRestoredFromDraft = false
+  function buildMemberDraftForMember(m: HouseholdMemberDTO): typeof memberDraft {
     const kid = isMemberChild(m)
     const birthYear = m.birthYear ?? (kid ? new Date().getFullYear() - 8 : 1990)
     const sex = m.sex ?? 'unspecified'
@@ -841,7 +857,7 @@
         (m.dailyFatTargetG != null && Math.abs(savedFat - formula.fatG) > 6) ||
         (m.dailyFiberTargetG != null && Math.abs(savedFib - formula.fiberG) > 4))
 
-    memberDraft = {
+    return {
       displayName: m.displayName,
       pendingEmail: m.pendingEmail ?? '',
       birthYear,
@@ -868,6 +884,14 @@
     }
   }
 
+  function startEditMember(m: HouseholdMemberDTO) {
+    const initial = buildMemberDraftForMember(m)
+    editingMemberId = m.id
+    memberEditRestoredFromDraft = false
+    memberDraft = initial
+    memberEditBaselineJson = JSON.stringify(initial)
+  }
+
   async function regenerateMemberDietary(id: string) {
     if (!canEdit || regeneratingMemberDietary) return
     regeneratingMemberDietary = true
@@ -876,10 +900,23 @@
         regenerateDietaryInstructions: true,
       })
       if (res.member) {
-        memberDraft.dietary = createDietaryInstructionsDraft(
+        const nextDietary = createDietaryInstructionsDraft(
           resolveEffectiveDietaryInstructions(res.member),
         )
+        memberDraft.dietary = nextDietary
         memberDraft.dietaryDirty = false
+        if (editingMemberId === id && memberEditBaselineJson) {
+          try {
+            const parsed = JSON.parse(memberEditBaselineJson) as typeof memberDraft
+            memberEditBaselineJson = JSON.stringify({
+              ...parsed,
+              dietary: nextDietary,
+              dietaryDirty: false,
+            })
+          } catch {
+            // ignore
+          }
+        }
         members = members.map((m) => (m.id === id ? res.member : m))
       }
       await appState.refreshSession()
@@ -959,6 +996,7 @@
           : {}),
       })
       editingMemberId = null
+      memberEditBaselineJson = ''
       memberEditRestoredFromDraft = false
       if (memberEditDraftKey) clearDraft(memberEditDraftKey)
       appState.pushToast('Updated family profile, targets & diabetes settings', 'success')
