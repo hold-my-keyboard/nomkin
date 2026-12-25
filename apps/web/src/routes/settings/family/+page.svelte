@@ -123,7 +123,7 @@
   let hhTimezone = $state('America/New_York')
   let hhBudgetDollars = $state('220')
 
-  // Kitchen Home Base address search & GPS (lives here in Kitchen Settings, not on /stores)
+  // State for the Kitchen Home Base address search and GPS lookup.
   let homeLocationQuery = $state('')
   let homeLocationResults = $state<LocationSuggestionDTO[]>([])
   let homeLocationSearching = $state(false)
@@ -502,7 +502,7 @@
     if (!canEdit) return
     savingHousehold = true
     try {
-      await api.updateHousehold({
+      const res = await api.updateHousehold({
         name: hhName.trim() || 'My Family Kitchen',
         countryCode: hhCountry || null,
         zipCode: hhZip.trim() || null,
@@ -512,6 +512,9 @@
         kitchenEquipment: hhEquipment,
         dinnerwareProfiles: hhDinnerware,
       })
+      if (res.household) {
+        household = res.household
+      }
       await appState.refreshSession()
       appState.pushToast('Saved household, equipment & dinnerware calibration!', 'success')
     } catch (err) {

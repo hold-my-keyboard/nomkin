@@ -370,7 +370,7 @@
         maxTravelMiles: radiusMiles,
         ...(canPersistBoundary ? { shoppingBoundary: activeBoundary } : {}),
       })
-      geoDirty = false
+      geoDirty = !canPersistBoundary
       if (res.household) {
         lastHydratedGeoKey = householdGeoKey(res.household)
         appState.household = res.household
