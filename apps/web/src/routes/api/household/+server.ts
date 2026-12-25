@@ -64,23 +64,35 @@ export const GET: RequestHandler = async ({ locals, request }) => {
       throw new ApiError(404, 'Household not found')
     }
 
+    let isHouseholdAdmin = false
+    try {
+      await requireHouseholdAdmin(locals)
+      isHouseholdAdmin = true
+    } catch (err) {
+      if (!(err instanceof ApiError) || err.status !== 403) {
+        throw err
+      }
+    }
+
     const [members, invites] = await Promise.all([
       db
         .select()
         .from(householdMembers)
         .where(eq(householdMembers.householdId, householdId))
         .orderBy(asc(householdMembers.createdAt)),
-      db
-        .select()
-        .from(householdInvites)
-        .where(
-          and(
-            eq(householdInvites.householdId, householdId),
-            isNull(householdInvites.acceptedAt),
-            gt(householdInvites.expiresAt, new Date()),
-          ),
-        )
-        .orderBy(desc(householdInvites.createdAt)),
+      isHouseholdAdmin
+        ? db
+            .select()
+            .from(householdInvites)
+            .where(
+              and(
+                eq(householdInvites.householdId, householdId),
+                isNull(householdInvites.acceptedAt),
+                gt(householdInvites.expiresAt, new Date()),
+              ),
+            )
+            .orderBy(desc(householdInvites.createdAt))
+        : Promise.resolve([]),
     ])
 
     const appUrl = getAppUrl(request)
