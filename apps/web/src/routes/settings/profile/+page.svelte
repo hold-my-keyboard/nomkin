@@ -379,7 +379,49 @@
         : String(Math.round(weightKg * 10) / 10)
   }
 
-  function hydrateFromMember(m: HouseholdMemberDTO) {
+  function computeMemberCustomOverrideState(m: HouseholdMemberDTO) {
+    const mBirthYear = m.birthYear ?? (m.role === 'child' ? new Date().getFullYear() - 8 : 1990)
+    const mBirthDate = m.birthDate ?? ''
+    const mSex = m.sex ?? 'unspecified'
+    const mHeightCm = m.heightCm && m.heightCm > 40 ? m.heightCm : m.role === 'child' ? 128 : 175
+    const mWeightKg = m.weightKg && m.weightKg > 8 ? m.weightKg : m.role === 'child' ? 27 : 80
+    const mActivityLevel = m.activityLevel ?? 'moderate'
+    const mGoalKind = m.role === 'child' ? 'child_growth' : (m.goalKind ?? 'maintain')
+    const age = Math.max(
+      2,
+      computeAgeYearsFromBirthDate(mBirthDate) ?? (new Date().getFullYear() - mBirthYear),
+    )
+    const formula = calculateDailyTargets({
+      ageYears: age,
+      sex: mSex,
+      heightCm: mHeightCm,
+      weightKg: mWeightKg,
+      bodyFatPct: !isMemberChild(m) && m.bodyFatPct != null ? m.bodyFatPct : null,
+      activityLevel: mActivityLevel,
+      goal: m.role === 'child' ? 'child_growth' : mGoalKind,
+      isChild: isMemberChild(m),
+    })
+
+    const savedCal = m.dailyCalorieTarget ?? formula.dailyCalories
+    const savedPro = m.dailyProteinTargetG ?? formula.proteinG
+    const savedCarb = m.dailyCarbsTargetG ?? formula.carbsG
+    const savedFat = m.dailyFatTargetG ?? formula.fatG
+    const savedFib = m.dailyFiberTargetG ?? formula.fiberG
+
+    const hasExplicitStats = m.heightCm !== null && m.weightKg !== null
+    const diverges =
+      hasExplicitStats &&
+      !isMemberChild(m) &&
+      (Math.abs(savedCal - formula.dailyCalories) > 25 ||
+        Math.abs(savedPro - formula.proteinG) > 10 ||
+        Math.abs(savedCarb - formula.carbsG) > 10 ||
+        Math.abs(savedFat - formula.fatG) > 6 ||
+        Math.abs(savedFib - formula.fiberG) > 4)
+
+    return { savedCal, savedPro, savedCarb, savedFat, savedFib, diverges }
+  }
+
+  function syncProfileFormFromMember(m: HouseholdMemberDTO) {
     displayName = m.displayName || appState.user?.name || ''
     birthYear = m.birthYear ?? (m.role === 'child' ? new Date().getFullYear() - 8 : 1990)
     birthDate = m.birthDate ?? ''
@@ -391,46 +433,20 @@
     bodyFatPctStr = !isMemberChild(m) && m.bodyFatPct ? String(m.bodyFatPct) : ''
     syncDisplayFromCanonical()
 
-    // Check if member currently has custom targets diverging from formula
-    const age = Math.max(
-      2,
-      computeAgeYearsFromBirthDate(birthDate) ?? (new Date().getFullYear() - birthYear),
-    )
-    const formula = calculateDailyTargets({
-      ageYears: age,
-      sex,
-      heightCm,
-      weightKg,
-      bodyFatPct: !isMemberChild(m) && m.bodyFatPct != null ? m.bodyFatPct : null,
-      activityLevel,
-      goal: m.role === 'child' ? 'child_growth' : goalKind,
-      isChild: isMemberChild(m),
-    })
-
-    const savedCal = m.dailyCalorieTarget ?? formula.dailyCalories
-    const savedPro = m.dailyProteinTargetG ?? formula.proteinG
-    const savedCarb = m.dailyCarbsTargetG ?? formula.carbsG
-    const savedFat = m.dailyFatTargetG ?? formula.fatG
-    const savedFib = m.dailyFiberTargetG ?? formula.fiberG
-
+    const { savedCal, savedPro, savedCarb, savedFat, savedFib, diverges } =
+      computeMemberCustomOverrideState(m)
     customCalories = savedCal
     customProteinG = savedPro
     customCarbsG = savedCarb
     customFatG = savedFat
     customFiberG = savedFib
-
-    const hasExplicitStats = m.heightCm !== null && m.weightKg !== null
-    const diverges =
-      hasExplicitStats &&
-      !isMemberChild(m) &&
-      (Math.abs(savedCal - formula.dailyCalories) > 25 ||
-        Math.abs(savedPro - formula.proteinG) > 10 ||
-        Math.abs(savedCarb - formula.carbsG) > 10 ||
-        Math.abs(savedFat - formula.fatG) > 6 ||
-        Math.abs(savedFib - formula.fiberG) > 4)
     useCustomOverride = diverges
     diabetesDraft = createDiabetesDraft(m.diabetesProfileJson)
     dietaryDraft = createDietaryInstructionsDraft(resolveEffectiveDietaryInstructions(m))
+  }
+
+  function hydrateFromMember(m: HouseholdMemberDTO) {
+    syncProfileFormFromMember(m)
 
     const serverSnap = serializeProfileForCompare(buildProfileDraft())
     serverSnapshotJson = serverSnap
@@ -706,26 +722,7 @@
         throw new Error(memberData.error ?? `Could not save profile (HTTP ${memberRes.status})`)
       }
       if (memberData.member) {
-        const saved = memberData.member
-        displayName = saved.displayName || appState.user?.name || ''
-        birthYear = saved.birthYear ?? birthYear
-        birthDate = saved.birthDate ?? ''
-        sex = saved.sex ?? 'unspecified'
-        if (saved.heightCm && saved.heightCm > 40) heightCm = saved.heightCm
-        if (saved.weightKg && saved.weightKg > 8) weightKg = saved.weightKg
-        activityLevel = saved.activityLevel ?? 'moderate'
-        goalKind = saved.role === 'child' ? 'child_growth' : (saved.goalKind ?? 'maintain')
-        bodyFatPctStr = !isMemberChild(saved) && saved.bodyFatPct ? String(saved.bodyFatPct) : ''
-        syncDisplayFromCanonical()
-        if (saved.dailyCalorieTarget != null) customCalories = saved.dailyCalorieTarget
-        if (saved.dailyProteinTargetG != null) customProteinG = saved.dailyProteinTargetG
-        if (saved.dailyCarbsTargetG != null) customCarbsG = saved.dailyCarbsTargetG
-        if (saved.dailyFatTargetG != null) customFatG = saved.dailyFatTargetG
-        if (saved.dailyFiberTargetG != null) customFiberG = saved.dailyFiberTargetG
-        diabetesDraft = createDiabetesDraft(saved.diabetesProfileJson)
-        dietaryDraft = createDietaryInstructionsDraft(
-          resolveEffectiveDietaryInstructions(saved),
-        )
+        syncProfileFormFromMember(memberData.member)
       }
 
       // 2. Sync Account Display Name + Theme + Unit System via PATCH /api/auth/me
@@ -897,12 +894,18 @@
       weightKg = nextServerWeightKg
       weightLbs = kgToLbs(nextServerWeightKg)
       const submittedCustomOverrides = !isPediatric && useCustomOverride
-      if (submittedCustomOverrides && data.member) {
-        if (data.member.dailyCalorieTarget != null) customCalories = data.member.dailyCalorieTarget
-        if (data.member.dailyProteinTargetG != null) customProteinG = data.member.dailyProteinTargetG
-        if (data.member.dailyCarbsTargetG != null) customCarbsG = data.member.dailyCarbsTargetG
-        if (data.member.dailyFatTargetG != null) customFatG = data.member.dailyFatTargetG
-        if (data.member.dailyFiberTargetG != null) customFiberG = data.member.dailyFiberTargetG
+      const overrideBaseline = data.member
+        ? computeMemberCustomOverrideState(data.member)
+        : null
+      if (isPediatric) {
+        useCustomOverride = false
+      } else if (overrideBaseline) {
+        customCalories = overrideBaseline.savedCal
+        customProteinG = overrideBaseline.savedPro
+        customCarbsG = overrideBaseline.savedCarb
+        customFatG = overrideBaseline.savedFat
+        customFiberG = overrideBaseline.savedFib
+        useCustomOverride = overrideBaseline.diverges
       }
       let previousServerDietaryJson = ''
       try {
@@ -931,16 +934,25 @@
       updateServerSnapshotFields({
         weightKg: nextServerWeightKg,
         bodyFatPctStr: nextServerBodyFatStr,
-        ...(submittedCustomOverrides
+        ...(overrideBaseline
           ? {
-              useCustomOverride: true,
-              customCalories: data.member?.dailyCalorieTarget ?? effectiveTargets.dailyCalories,
-              customProteinG: data.member?.dailyProteinTargetG ?? effectiveTargets.proteinG,
-              customCarbsG: data.member?.dailyCarbsTargetG ?? effectiveTargets.carbsG,
-              customFatG: data.member?.dailyFatTargetG ?? effectiveTargets.fatG,
-              customFiberG: data.member?.dailyFiberTargetG ?? effectiveTargets.fiberG,
+              useCustomOverride: overrideBaseline.diverges,
+              customCalories: overrideBaseline.savedCal,
+              customProteinG: overrideBaseline.savedPro,
+              customCarbsG: overrideBaseline.savedCarb,
+              customFatG: overrideBaseline.savedFat,
+              customFiberG: overrideBaseline.savedFib,
             }
-          : {}),
+          : submittedCustomOverrides
+            ? {
+                useCustomOverride: true,
+                customCalories: effectiveTargets.dailyCalories,
+                customProteinG: effectiveTargets.proteinG,
+                customCarbsG: effectiveTargets.carbsG,
+                customFatG: effectiveTargets.fatG,
+                customFiberG: effectiveTargets.fiberG,
+              }
+            : { useCustomOverride: false }),
         ...(nextServerDietary ? { dietaryDraft: nextServerDietary } : {}),
       })
       await appState.refreshSession()

@@ -364,6 +364,11 @@
     const { diabetesOpen: _diabetesOpen, dietaryOpen: _dietaryOpen, ...comparable } = draft
     return JSON.stringify({
       ...comparable,
+      customCalories: draft.useCustomOverride ? draft.customCalories : null,
+      customProteinG: draft.useCustomOverride ? draft.customProteinG : null,
+      customCarbsG: draft.useCustomOverride ? draft.customCarbsG : null,
+      customFatG: draft.useCustomOverride ? draft.customFatG : null,
+      customFiberG: draft.useCustomOverride ? draft.customFiberG : null,
       diabetes: rehydrateDiabetesDraft(draft.diabetes),
       dietary: normalizeDietaryDraftForCompare(draft.dietary),
     })
