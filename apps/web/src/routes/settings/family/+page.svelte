@@ -971,24 +971,6 @@
                 </button>
               {/if}
             </div>
-
-            {#if homeLocationDropdownOpen && homeLocationResults.length > 0}
-              <div class="absolute left-0 right-0 top-10 z-50 max-h-60 overflow-y-auto rounded-xl border border-border bg-surface shadow-2xl divide-y divide-border">
-                {#each homeLocationResults as loc (`${loc.lat},${loc.lng},${loc.label}`)}
-                  <button
-                    type="button"
-                    onclick={() => pickHomeLocation(loc)}
-                    class="flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-hover cursor-pointer"
-                  >
-                    <MapPin class="h-3.5 w-3.5 text-primary shrink-0" />
-                    <span class="min-w-0 flex-1 truncate font-medium text-fg">{loc.label}</span>
-                    {#if loc.zipCode}
-                      <Badge tone="neutral">{loc.zipCode}</Badge>
-                    {/if}
-                  </button>
-                {/each}
-              </div>
-            {/if}
           </div>
 
           <Button
@@ -1003,6 +985,24 @@
             Use My GPS
           </Button>
         </div>
+
+        {#if homeLocationDropdownOpen && homeLocationResults.length > 0}
+          <div class="mt-1.5 max-h-60 overflow-y-auto rounded-xl border border-border bg-surface shadow-lg divide-y divide-border">
+            {#each homeLocationResults as loc (`${loc.lat},${loc.lng},${loc.label}`)}
+              <button
+                type="button"
+                onclick={() => pickHomeLocation(loc)}
+                class="flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-hover cursor-pointer"
+              >
+                <MapPin class="h-3.5 w-3.5 text-primary shrink-0" />
+                <span class="min-w-0 flex-1 truncate font-medium text-fg">{loc.label}</span>
+                {#if loc.zipCode}
+                  <Badge tone="neutral">{loc.zipCode}</Badge>
+                {/if}
+              </button>
+            {/each}
+          </div>
+        {/if}
       </div>
     </div>
   </Card>
