@@ -40,6 +40,14 @@ function readCandidateRequestOrigin(request: Request): string | null {
   }
 }
 
+function readOriginHost(origin: string): string | null {
+  try {
+    return new URL(origin).host
+  } catch {
+    return null
+  }
+}
+
 export function resolveOAuthOrigin(
   request: Request,
   env: Record<string, string | undefined> = process.env,
@@ -64,6 +72,13 @@ export function resolveOAuthOrigin(
   if (candidate && allowed.includes(candidate)) {
     return { origin: candidate, needsRedirectTo: null }
   }
+  const candidateHost = candidate ? readOriginHost(candidate) : null
+  if (candidateHost) {
+    const sameHostAllowed = allowed.find((origin) => readOriginHost(origin) === candidateHost)
+    if (sameHostAllowed) {
+      return { origin: sameHostAllowed, needsRedirectTo: null }
+    }
+  }
   return { origin: allowed[0]!, needsRedirectTo: allowed[0]! }
 }
 
@@ -86,6 +101,7 @@ export function sanitizePostAuthRedirect(raw: string | null | undefined): string
   try {
     const parsed = new URL(trimmed, REDIRECT_SENTINEL)
     if (parsed.origin !== REDIRECT_SENTINEL) return '/'
+    if (!parsed.pathname.startsWith('/') || parsed.pathname.startsWith('//')) return '/'
     return `${parsed.pathname}${parsed.search}${parsed.hash}`
   } catch {
     return '/'

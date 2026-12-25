@@ -598,6 +598,36 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
     })
     expect(resolveAllowedAppOrigin(unlistedReq, env)).toBe('https://nomkin.mannsion.me')
 
+    // Same host as allowlisted origin with mismatched scheme does not redirect-loop
+    const httpOnlyEnv = { APP_URL: 'http://meal.home.lab' }
+    const noProtoReq = new Request('http://mealplan-web:3000/api/auth/oauth/authentik/start', {
+      headers: { 'x-forwarded-host': 'meal.home.lab' },
+    })
+    expect(resolveOAuthOrigin(noProtoReq, httpOnlyEnv)).toEqual({
+      origin: 'http://meal.home.lab',
+      needsRedirectTo: null,
+    })
+
+    const httpToHttpsReq = new Request('http://nomkin.mannsion.me/api/auth/oauth/authentik/start')
+    expect(resolveOAuthOrigin(httpToHttpsReq, env)).toEqual({
+      origin: 'https://nomkin.mannsion.me',
+      needsRedirectTo: null,
+    })
+
+    const multiSchemeEnv = {
+      APP_URLS: 'https://nomkin.mannsion.me, http://meal.home.lab',
+    }
+    expect(resolveOAuthOrigin(noProtoReq, multiSchemeEnv)).toEqual({
+      origin: 'http://meal.home.lab',
+      needsRedirectTo: null,
+    })
+
+    const differentPortReq = new Request('http://nomkin.mannsion.me:3000/api/auth/oauth/authentik/start')
+    expect(resolveOAuthOrigin(differentPortReq, env)).toEqual({
+      origin: 'https://nomkin.mannsion.me',
+      needsRedirectTo: 'https://nomkin.mannsion.me',
+    })
+
     // Empty allowlist in production throws instead of trusting X-Forwarded-Host
     expect(() => resolveOAuthOrigin(unlistedReq, { NODE_ENV: 'production' })).toThrow(
       'APP_URL or APP_URLS must be configured',
@@ -608,7 +638,7 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
       needsRedirectTo: null,
     })
 
-    // Redirect sanitization blocks open redirects including tab injection
+    // Redirect sanitization blocks open redirects including tab injection and dot-segment // normalization
     expect(sanitizePostAuthRedirect('/meals')).toBe('/meals')
     expect(sanitizePostAuthRedirect('/chat?tab=crew#top')).toBe('/chat?tab=crew#top')
     expect(sanitizePostAuthRedirect('//evil.com')).toBe('/')
@@ -616,6 +646,11 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
     expect(sanitizePostAuthRedirect('/\\evil.com')).toBe('/')
     expect(sanitizePostAuthRedirect('/\t/evil.example')).toBe('/')
     expect(sanitizePostAuthRedirect('/ok\r\nSet-Cookie: bad')).toBe('/')
+    expect(sanitizePostAuthRedirect('/.//evil.example')).toBe('/')
+    expect(sanitizePostAuthRedirect('/a/..//evil.example')).toBe('/')
+    expect(sanitizePostAuthRedirect('/%2e//evil.example')).toBe('/')
+    expect(sanitizePostAuthRedirect('/%2e%2e//evil.example')).toBe('/')
+    expect(sanitizePostAuthRedirect('/./\\evil.example')).toBe('/')
   })
 
   test('maps only fixed SSO error codes and rejects arbitrary phishing text', () => {
