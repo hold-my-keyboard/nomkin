@@ -364,7 +364,7 @@
       const res = await api.updateHousehold({
         ...(countryCode ? { countryCode } : {}),
         zipCode: zipCode.trim() || null,
-        homeAddress,
+        homeAddress: homeAddress?.trim().slice(0, 240) || null,
         latitude: home?.lat ?? null,
         longitude: home?.lng ?? null,
         maxTravelMiles: radiusMiles,
