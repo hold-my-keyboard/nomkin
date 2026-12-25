@@ -54,7 +54,7 @@
     Users,
   } from '@lucide/svelte'
   import { api, type HouseholdMemberDTO } from '$lib/client/api'
-  import { clearDraft, loadDraft, saveDraft } from '$lib/client/draft-storage'
+  import { clearDraft, loadDraft, saveDraft, toDraftNumericString } from '$lib/client/draft-storage'
   import { isSfxEnabled, playSfx, setSfxEnabled } from '$lib/client/nomkin-sfx'
   import { appState, isMemberChild } from '$lib/client/state.svelte'
   import DiabetesProfileEditor, {
@@ -65,6 +65,8 @@
   import DietaryInstructionsEditor, {
     buildDietaryInstructionsPayload,
     createDietaryInstructionsDraft,
+    normalizeDietaryDraftForCompare,
+    rehydrateDietaryInstructionsDraft,
     type DietaryInstructionsDraft,
   } from '$lib/components/DietaryInstructionsEditor.svelte'
 
@@ -254,7 +256,7 @@
       sex,
       heightCm,
       weightKg,
-      bodyFatPctStr,
+      bodyFatPctStr: toDraftNumericString(bodyFatPctStr) ?? '',
       activityLevel,
       goalKind,
       useCustomOverride,
@@ -268,6 +270,14 @@
     }
   }
 
+  function serializeProfileForCompare(draft: ProfileFormDraft): string {
+    return JSON.stringify({
+      ...draft,
+      bodyFatPctStr: toDraftNumericString(draft.bodyFatPctStr) ?? '',
+      dietaryDraft: normalizeDietaryDraftForCompare(draft.dietaryDraft),
+    })
+  }
+
   function applyProfileDraft(d: Partial<ProfileFormDraft>) {
     if (typeof d.displayName === 'string') displayName = d.displayName
     if (typeof d.birthYear === 'number' && Number.isFinite(d.birthYear)) birthYear = d.birthYear
@@ -275,7 +285,8 @@
     if (d.sex === 'male' || d.sex === 'female' || d.sex === 'unspecified') sex = d.sex
     if (typeof d.heightCm === 'number' && Number.isFinite(d.heightCm)) heightCm = d.heightCm
     if (typeof d.weightKg === 'number' && Number.isFinite(d.weightKg)) weightKg = d.weightKg
-    if (typeof d.bodyFatPctStr === 'string') bodyFatPctStr = d.bodyFatPctStr
+    const normBodyFat = toDraftNumericString(d.bodyFatPctStr)
+    if (normBodyFat !== null) bodyFatPctStr = normBodyFat
     if (
       d.activityLevel === 'sedentary' ||
       d.activityLevel === 'light' ||
@@ -301,7 +312,9 @@
     if (typeof d.customFatG === 'number' && Number.isFinite(d.customFatG)) customFatG = d.customFatG
     if (typeof d.customFiberG === 'number' && Number.isFinite(d.customFiberG)) customFiberG = d.customFiberG
     if (d.diabetesDraft && typeof d.diabetesDraft === 'object') diabetesDraft = d.diabetesDraft
-    if (d.dietaryDraft && typeof d.dietaryDraft === 'object') dietaryDraft = d.dietaryDraft
+    if (d.dietaryDraft && typeof d.dietaryDraft === 'object') {
+      dietaryDraft = rehydrateDietaryInstructionsDraft(d.dietaryDraft)
+    }
     syncDisplayFromCanonical()
   }
 
@@ -309,17 +322,22 @@
     if (!serverSnapshotJson) return
     try {
       const parsed = JSON.parse(serverSnapshotJson) as ProfileFormDraft
-      serverSnapshotJson = JSON.stringify({ ...parsed, ...patch })
+      const next = { ...parsed, ...patch }
+      serverSnapshotJson = serializeProfileForCompare(next)
     } catch {
-      serverSnapshotJson = JSON.stringify(buildProfileDraft())
+      serverSnapshotJson = serializeProfileForCompare(buildProfileDraft())
     }
   }
 
-  const profileDraftKey = $derived(myMember ? `profile:${myMember.id}` : null)
+  const profileDraftKey = $derived(
+    appState.user && myMember ? `profile:${appState.user.id}:${myMember.id}` : null,
+  )
   const currentProfileDraft = $derived<ProfileFormDraft>(buildProfileDraft())
-  const currentProfileDraftJson = $derived(JSON.stringify(currentProfileDraft))
+  const currentProfileDraftJson = $derived(serializeProfileForCompare(currentProfileDraft))
   const hasUnsavedChanges = $derived(
-    Boolean(hydratedMemberId && serverSnapshotJson && currentProfileDraftJson !== serverSnapshotJson),
+    Boolean(
+      canEditProfile && hydratedMemberId && serverSnapshotJson && currentProfileDraftJson !== serverSnapshotJson,
+    ),
   )
 
   const DELIVERY_LABELS: Record<string, string> = {
@@ -401,24 +419,28 @@
     diabetesDraft = createDiabetesDraft(m.diabetesProfileJson)
     dietaryDraft = createDietaryInstructionsDraft(resolveEffectiveDietaryInstructions(m))
 
-    const serverSnap = JSON.stringify(buildProfileDraft())
+    const serverSnap = serializeProfileForCompare(buildProfileDraft())
     serverSnapshotJson = serverSnap
     restoredFromDraft = false
 
-    const savedDraft = loadDraft<ProfileFormDraft>(`profile:${m.id}`)
-    if (savedDraft?.data) {
-      applyProfileDraft(savedDraft.data)
-      if (JSON.stringify(buildProfileDraft()) !== serverSnap) {
-        restoredFromDraft = true
-      } else {
-        clearDraft(`profile:${m.id}`)
+    const uid = appState.user?.id
+    if (canEditProfile && uid) {
+      const key = `profile:${uid}:${m.id}`
+      const savedDraft = loadDraft<ProfileFormDraft>(key, { userId: uid })
+      if (savedDraft?.data) {
+        applyProfileDraft(savedDraft.data)
+        if (serializeProfileForCompare(buildProfileDraft()) !== serverSnap) {
+          restoredFromDraft = true
+        } else {
+          clearDraft(key)
+        }
       }
     }
   }
 
   function discardUnsavedDraft() {
     if (!myMember) return
-    clearDraft(`profile:${myMember.id}`)
+    if (profileDraftKey) clearDraft(profileDraftKey)
     restoredFromDraft = false
     hydrateFromMember(myMember)
   }
@@ -446,11 +468,12 @@
   $effect(() => {
     const key = profileDraftKey
     const hydrated = hydratedMemberId
-    if (!key || !hydrated || !serverSnapshotJson) return
+    const uid = appState.user?.id
+    if (!key || !hydrated || !serverSnapshotJson || !uid || !canEditProfile) return
     const draft = currentProfileDraft
     const draftJson = currentProfileDraftJson
     if (draftJson !== serverSnapshotJson) {
-      saveDraft(key, draft)
+      saveDraft(key, draft, { userId: uid })
     } else {
       clearDraft(key)
       if (restoredFromDraft) restoredFromDraft = false
@@ -603,7 +626,9 @@
       if (serverSnapshotJson) {
         try {
           const snap = JSON.parse(serverSnapshotJson) as Partial<ProfileFormDraft>
-          dietaryChanged = JSON.stringify(dietaryDraft) !== JSON.stringify(snap.dietaryDraft)
+          dietaryChanged =
+            JSON.stringify(normalizeDietaryDraftForCompare(dietaryDraft)) !==
+            JSON.stringify(normalizeDietaryDraftForCompare(snap.dietaryDraft))
         } catch {
           dietaryChanged = true
         }
@@ -684,8 +709,8 @@
         window.localStorage.setItem(`meal-plan:dismiss-starter-profile-banner:v1:${myMember.id}`, '1')
       }
 
-      serverSnapshotJson = JSON.stringify(buildProfileDraft())
-      clearDraft(`profile:${myMember.id}`)
+      serverSnapshotJson = serializeProfileForCompare(buildProfileDraft())
+      if (profileDraftKey) clearDraft(profileDraftKey)
       restoredFromDraft = false
 
       await appState.refreshSession()
@@ -815,6 +840,7 @@
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean
         error?: string
+        member?: HouseholdMemberDTO
         targetCalculation?: { dailyCalories?: number; proteinG?: number }
       }
       if (!res.ok || data.ok === false) {
@@ -823,7 +849,16 @@
 
       weightKg = nextKg
       weightLbs = kgToLbs(nextKg)
-      updateServerSnapshotFields({ weightKg: nextKg })
+      if (data.member) {
+        dietaryDraft = createDietaryInstructionsDraft(
+          resolveEffectiveDietaryInstructions(data.member),
+        )
+      }
+      updateServerSnapshotFields({
+        weightKg: nextKg,
+        bodyFatPctStr: toDraftNumericString(bodyFatPctStr) ?? '',
+        ...(data.member ? { dietaryDraft } : {}),
+      })
       await appState.refreshSession()
 
       const displayWeight =

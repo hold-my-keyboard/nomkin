@@ -49,7 +49,7 @@
     X,
   } from '@lucide/svelte'
   import { api, type HouseholdDTO, type HouseholdMemberDTO, type LocationSuggestionDTO } from '$lib/client/api'
-  import { clearDraft, loadDraft, saveDraft } from '$lib/client/draft-storage'
+  import { clearDraft, loadDraft, saveDraft, toDraftNumericString } from '$lib/client/draft-storage'
   import { appState, isMemberChild } from '$lib/client/state.svelte'
   import DiabetesProfileEditor, {
     buildDiabetesProfilePayload,
@@ -59,6 +59,8 @@
   import DietaryInstructionsEditor, {
     buildDietaryInstructionsPayload,
     createDietaryInstructionsDraft,
+    normalizeDietaryDraftForCompare,
+    rehydrateDietaryInstructionsDraft,
     type DietaryInstructionsDraft,
   } from '$lib/components/DietaryInstructionsEditor.svelte'
 
@@ -330,16 +332,29 @@
       hhCountry,
       hhZip,
       hhTimezone,
-      hhBudgetDollars,
+      hhBudgetDollars: toDraftNumericString(hhBudgetDollars) ?? '',
       hhRadius,
       hhEquipment: [...hhEquipment],
       hhDinnerware: [...hhDinnerware],
     }
   }
 
-  const hhDraftKey = $derived(household ? `family-household:${household.id}` : null)
-  const memberEditDraftKey = $derived(household ? `family-member-edit:${household.id}` : null)
-  const newMemberDraftKey = $derived(household ? `family-new-member:${household.id}` : null)
+  function serializeMemberDraftForCompare(draft: typeof memberDraft): string {
+    return JSON.stringify({
+      ...draft,
+      dietary: normalizeDietaryDraftForCompare(draft.dietary),
+    })
+  }
+
+  const hhDraftKey = $derived(
+    appState.user && household ? `family-household:${appState.user.id}:${household.id}` : null,
+  )
+  const memberEditDraftKey = $derived(
+    appState.user && household ? `family-member-edit:${appState.user.id}:${household.id}` : null,
+  )
+  const newMemberDraftKey = $derived(
+    appState.user && household ? `family-new-member:${appState.user.id}:${household.id}` : null,
+  )
   const currentHhDraft = $derived<HouseholdFormDraft>(buildHouseholdDraft())
   const currentHhDraftJson = $derived(JSON.stringify(currentHhDraft))
   const hasUnsavedHouseholdChanges = $derived(
@@ -530,84 +545,102 @@
         const serverSnap = JSON.stringify(buildHouseholdDraft())
         hhServerSnapshotJson = serverSnap
         hhRestoredFromDraft = false
-        const savedHh = loadDraft<HouseholdFormDraft>(`family-household:${res.household.id}`)
-        if (savedHh?.data) {
-          const d = savedHh.data
-          if (typeof d.hhName === 'string') hhName = d.hhName
-          if (typeof d.hhCountry === 'string') hhCountry = d.hhCountry
-          if (typeof d.hhZip === 'string') hhZip = d.hhZip
-          if (typeof d.hhTimezone === 'string') hhTimezone = d.hhTimezone
-          if (typeof d.hhBudgetDollars === 'string') hhBudgetDollars = d.hhBudgetDollars
-          if (typeof d.hhRadius === 'number' && Number.isFinite(d.hhRadius)) hhRadius = d.hhRadius
-          if (Array.isArray(d.hhEquipment)) hhEquipment = d.hhEquipment
-          if (Array.isArray(d.hhDinnerware)) hhDinnerware = d.hhDinnerware
-          if (JSON.stringify(buildHouseholdDraft()) !== serverSnap) {
-            hhRestoredFromDraft = true
-          } else {
-            clearDraft(`family-household:${res.household.id}`)
-          }
-        }
-
-        // Restore in-progress member edit across reloads
-        if (!editingMemberId) {
-          const savedEdit = loadDraft<{ memberId: string; draft: typeof memberDraft }>(
-            `family-member-edit:${res.household.id}`,
-          )
-          if (savedEdit?.data?.memberId && savedEdit.data.draft) {
-            const target = res.members.find((m) => m.id === savedEdit.data.memberId)
-            if (target) {
-              const baseline = buildMemberDraftForMember(target)
-              const baselineJson = JSON.stringify(baseline)
-              const merged = { ...baseline, ...savedEdit.data.draft }
-              if (JSON.stringify(merged) !== baselineJson) {
-                editingMemberId = target.id
-                memberDraft = merged
-                memberEditBaselineJson = baselineJson
-                memberEditRestoredFromDraft = true
-              } else {
-                clearDraft(`family-member-edit:${res.household.id}`)
-              }
+        const uid = appState.user?.id
+        if (canEdit && uid) {
+          const hhKey = `family-household:${uid}:${res.household.id}`
+          const savedHh = loadDraft<HouseholdFormDraft>(hhKey, { userId: uid })
+          if (savedHh?.data) {
+            const d = savedHh.data
+            if (typeof d.hhName === 'string') hhName = d.hhName
+            if (typeof d.hhCountry === 'string') hhCountry = d.hhCountry
+            if (typeof d.hhZip === 'string') hhZip = d.hhZip
+            if (typeof d.hhTimezone === 'string') hhTimezone = d.hhTimezone
+            const normBudget = toDraftNumericString(d.hhBudgetDollars)
+            if (normBudget !== null) hhBudgetDollars = normBudget
+            if (typeof d.hhRadius === 'number' && Number.isFinite(d.hhRadius)) hhRadius = d.hhRadius
+            if (Array.isArray(d.hhEquipment)) hhEquipment = d.hhEquipment
+            if (Array.isArray(d.hhDinnerware)) hhDinnerware = d.hhDinnerware
+            if (JSON.stringify(buildHouseholdDraft()) !== serverSnap) {
+              hhRestoredFromDraft = true
             } else {
-              clearDraft(`family-member-edit:${res.household.id}`)
+              clearDraft(hhKey)
             }
           }
-        }
 
-        // Restore in-progress Add Family Member form across reloads
-        const savedNew = loadDraft<{
-          role: 'adult' | 'child'
-          name: string
-          email: string
-          birthYear: number
-          weightLbs: number
-          heightIn: number
-          activity: NonNullable<HouseholdMemberDTO['activityLevel']>
-          diabetesOpen: boolean
-          diabetes: DiabetesProfileDraft
-          customMacros: boolean
-          customCalories: string
-          customProteinG: string
-          customCarbsG: string
-          customFatG: string
-          customFiberG: string
-        }>(`family-new-member:${res.household.id}`)
-        if (savedNew?.data && (savedNew.data.name?.trim() || savedNew.data.email?.trim())) {
-          const n = savedNew.data
-          if (n.role === 'adult' || n.role === 'child') newMemberRole = n.role
-          if (typeof n.name === 'string') newMemberName = n.name
-          if (typeof n.email === 'string') newMemberEmail = n.email
-          if (typeof n.birthYear === 'number') newMemberBirthYear = n.birthYear
-          if (typeof n.weightLbs === 'number') newMemberWeightLbs = n.weightLbs
-          if (typeof n.heightIn === 'number') newMemberHeightIn = n.heightIn
-          if (n.activity) newMemberActivity = n.activity
-          if (typeof n.diabetesOpen === 'boolean') newMemberDiabetesOpen = n.diabetesOpen
-          if (n.diabetes) newMemberDiabetes = n.diabetes
-          if (typeof n.customMacros === 'boolean') newMemberCustomMacros = n.customMacros
-          if (typeof n.customCalories === 'string') newMemberCustomCalories = n.customCalories
-          if (typeof n.customProteinG === 'string') newMemberCustomProteinG = n.customProteinG
-          if (typeof n.customCarbsG === 'string') newMemberCustomCarbsG = n.customCarbsG
-          if (typeof n.customFatG === 'string') newMemberCustomFatG = n.customFatG
-          if (typeof n.customFiberG === 'string') newMemberCustomFiberG = n.customFiberG
+          // Restore in-progress member edit across reloads
+          if (!editingMemberId) {
+            const editKey = `family-member-edit:${uid}:${res.household.id}`
+            const savedEdit = loadDraft<{ memberId: string; draft: typeof memberDraft }>(editKey, {
+              userId: uid,
+            })
+            if (savedEdit?.data?.memberId && savedEdit.data.draft) {
+              const target = res.members.find((m) => m.id === savedEdit.data.memberId)
+              if (target) {
+                const baseline = buildMemberDraftForMember(target)
+                const baselineJson = serializeMemberDraftForCompare(baseline)
+                const merged: typeof memberDraft = {
+                  ...baseline,
+                  ...savedEdit.data.draft,
+                  dietary: savedEdit.data.draft.dietary
+                    ? rehydrateDietaryInstructionsDraft(savedEdit.data.draft.dietary)
+                    : baseline.dietary,
+                }
+                if (serializeMemberDraftForCompare(merged) !== baselineJson) {
+                  editingMemberId = target.id
+                  memberDraft = merged
+                  memberEditBaselineJson = baselineJson
+                  memberEditRestoredFromDraft = true
+                } else {
+                  clearDraft(editKey)
+                }
+              } else {
+                clearDraft(editKey)
+              }
+            }
+          }
+
+          // Restore in-progress Add Family Member form across reloads
+          const newKey = `family-new-member:${uid}:${res.household.id}`
+          const savedNew = loadDraft<{
+            role: 'adult' | 'child'
+            name: string
+            email: string
+            birthYear: number
+            weightLbs: number
+            heightIn: number
+            activity: NonNullable<HouseholdMemberDTO['activityLevel']>
+            diabetesOpen: boolean
+            diabetes: DiabetesProfileDraft
+            customMacros: boolean
+            customCalories: string | number | null
+            customProteinG: string | number | null
+            customCarbsG: string | number | null
+            customFatG: string | number | null
+            customFiberG: string | number | null
+          }>(newKey, { userId: uid })
+          if (savedNew?.data && (savedNew.data.name?.trim() || savedNew.data.email?.trim())) {
+            const n = savedNew.data
+            if (n.role === 'adult' || n.role === 'child') newMemberRole = n.role
+            if (typeof n.name === 'string') newMemberName = n.name
+            if (typeof n.email === 'string') newMemberEmail = n.email
+            if (typeof n.birthYear === 'number') newMemberBirthYear = n.birthYear
+            if (typeof n.weightLbs === 'number') newMemberWeightLbs = n.weightLbs
+            if (typeof n.heightIn === 'number') newMemberHeightIn = n.heightIn
+            if (n.activity) newMemberActivity = n.activity
+            if (typeof n.diabetesOpen === 'boolean') newMemberDiabetesOpen = n.diabetesOpen
+            if (n.diabetes) newMemberDiabetes = n.diabetes
+            if (typeof n.customMacros === 'boolean') newMemberCustomMacros = n.customMacros
+            const cCal = toDraftNumericString(n.customCalories)
+            if (cCal !== null) newMemberCustomCalories = cCal
+            const cPro = toDraftNumericString(n.customProteinG)
+            if (cPro !== null) newMemberCustomProteinG = cPro
+            const cCarb = toDraftNumericString(n.customCarbsG)
+            if (cCarb !== null) newMemberCustomCarbsG = cCarb
+            const cFat = toDraftNumericString(n.customFatG)
+            if (cFat !== null) newMemberCustomFatG = cFat
+            const cFib = toDraftNumericString(n.customFiberG)
+            if (cFib !== null) newMemberCustomFiberG = cFib
+          }
         }
       }
       void loadAiMemories()
@@ -635,11 +668,12 @@
 
   $effect(() => {
     const key = hhDraftKey
-    if (!key || !hhServerSnapshotJson) return
+    const uid = appState.user?.id
+    if (!key || !hhServerSnapshotJson || !uid || !canEdit) return
     const draft = currentHhDraft
     const json = currentHhDraftJson
     if (json !== hhServerSnapshotJson) {
-      saveDraft(key, draft)
+      saveDraft(key, draft, { userId: uid })
     } else {
       clearDraft(key)
       if (hhRestoredFromDraft) hhRestoredFromDraft = false
@@ -648,13 +682,18 @@
 
   $effect(() => {
     const key = memberEditDraftKey
-    if (!key || !editingMemberId || !memberEditBaselineJson) return
-    const currentJson = JSON.stringify(memberDraft)
-    if (currentJson !== memberEditBaselineJson) {
-      saveDraft(key, {
-        memberId: editingMemberId,
-        draft: JSON.parse(currentJson),
-      })
+    const uid = appState.user?.id
+    if (!key || !editingMemberId || !memberEditBaselineJson || !uid || !canEdit) return
+    const currentCompareJson = serializeMemberDraftForCompare(memberDraft)
+    if (currentCompareJson !== memberEditBaselineJson) {
+      saveDraft(
+        key,
+        {
+          memberId: editingMemberId,
+          draft: JSON.parse(JSON.stringify(memberDraft)),
+        },
+        { userId: uid },
+      )
     } else {
       clearDraft(key)
       if (memberEditRestoredFromDraft) memberEditRestoredFromDraft = false
@@ -663,25 +702,30 @@
 
   $effect(() => {
     const key = newMemberDraftKey
-    if (!key) return
+    const uid = appState.user?.id
+    if (!key || !uid || !canEdit) return
     if (newMemberName.trim() || newMemberEmail.trim()) {
-      saveDraft(key, {
-        role: newMemberRole,
-        name: newMemberName,
-        email: newMemberEmail,
-        birthYear: newMemberBirthYear,
-        weightLbs: newMemberWeightLbs,
-        heightIn: newMemberHeightIn,
-        activity: newMemberActivity,
-        diabetesOpen: newMemberDiabetesOpen,
-        diabetes: newMemberDiabetes,
-        customMacros: newMemberCustomMacros,
-        customCalories: newMemberCustomCalories,
-        customProteinG: newMemberCustomProteinG,
-        customCarbsG: newMemberCustomCarbsG,
-        customFatG: newMemberCustomFatG,
-        customFiberG: newMemberCustomFiberG,
-      })
+      saveDraft(
+        key,
+        {
+          role: newMemberRole,
+          name: newMemberName,
+          email: newMemberEmail,
+          birthYear: newMemberBirthYear,
+          weightLbs: newMemberWeightLbs,
+          heightIn: newMemberHeightIn,
+          activity: newMemberActivity,
+          diabetesOpen: newMemberDiabetesOpen,
+          diabetes: newMemberDiabetes,
+          customMacros: newMemberCustomMacros,
+          customCalories: toDraftNumericString(newMemberCustomCalories) ?? '',
+          customProteinG: toDraftNumericString(newMemberCustomProteinG) ?? '',
+          customCarbsG: toDraftNumericString(newMemberCustomCarbsG) ?? '',
+          customFatG: toDraftNumericString(newMemberCustomFatG) ?? '',
+          customFiberG: toDraftNumericString(newMemberCustomFiberG) ?? '',
+        },
+        { userId: uid },
+      )
     } else {
       clearDraft(key)
     }
@@ -890,7 +934,7 @@
     editingMemberId = m.id
     memberEditRestoredFromDraft = false
     memberDraft = initial
-    memberEditBaselineJson = JSON.stringify(initial)
+    memberEditBaselineJson = serializeMemberDraftForCompare(initial)
   }
 
   async function regenerateMemberDietary(id: string) {
@@ -909,7 +953,7 @@
         if (editingMemberId === id && memberEditBaselineJson) {
           try {
             const parsed = JSON.parse(memberEditBaselineJson) as typeof memberDraft
-            memberEditBaselineJson = JSON.stringify({
+            memberEditBaselineJson = serializeMemberDraftForCompare({
               ...parsed,
               dietary: nextDietary,
               dietaryDirty: false,
@@ -1507,7 +1551,7 @@
                 <Button
                   size="sm"
                   variant="secondary"
-                  onclick={() => (editingMemberId === member.id ? (editingMemberId = null) : startEditMember(member))}
+                  onclick={() => (editingMemberId === member.id ? cancelEditMember() : startEditMember(member))}
                 >
                   <UserPlus class="h-3.5 w-3.5" /> {editingMemberId === member.id ? 'Close' : 'Edit Profile'}
                 </Button>

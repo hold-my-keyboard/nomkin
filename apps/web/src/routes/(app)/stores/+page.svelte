@@ -266,7 +266,7 @@
     focusPoint = { lat, lng, zoom, seq: focusSeq }
   }
 
-  let lastHydratedGeoKey = ''
+  let lastHydratedGeoKey = $state('')
   let geoMutationSeq = 0
   let restoredGeoDraft = $state(false)
 
@@ -281,7 +281,11 @@
     polygon: GeoPoint[]
   }
 
-  const geoDraftKey = $derived(appState.household ? `stores-geo:${appState.household.id}` : null)
+  const geoDraftKey = $derived(
+    appState.user && appState.household
+      ? `stores-geo:${appState.user.id}:${appState.household.id}`
+      : null,
+  )
 
   function householdGeoKey(hh: HouseholdDTO): string {
     return JSON.stringify([
@@ -320,21 +324,25 @@
       }
     }
 
-    const savedDraft = loadDraft<StoresGeoDraft>(`stores-geo:${hh.id}`)
-    if (savedDraft?.data) {
-      const d = savedDraft.data
-      if (d.baseGeoKey === nextKey) {
-        if (typeof d.zipCode === 'string') zipCode = d.zipCode
-        if (d.countryCode === null || typeof d.countryCode === 'string') countryCode = d.countryCode
-        if (d.homeAddress === null || typeof d.homeAddress === 'string') homeAddress = d.homeAddress
-        if (d.home && typeof d.home.lat === 'number' && typeof d.home.lng === 'number') home = d.home
-        if (d.boundaryMode === 'circle' || d.boundaryMode === 'polygon') boundaryMode = d.boundaryMode
-        if (typeof d.radiusMiles === 'number' && Number.isFinite(d.radiusMiles)) radiusMiles = d.radiusMiles
-        if (Array.isArray(d.polygon)) polygon = d.polygon
-        geoDirty = true
-        restoredGeoDraft = true
-      } else {
-        clearDraft(`stores-geo:${hh.id}`)
+    const uid = appState.user?.id
+    if (appState.isHouseholdAdmin && uid) {
+      const key = `stores-geo:${uid}:${hh.id}`
+      const savedDraft = loadDraft<StoresGeoDraft>(key, { userId: uid })
+      if (savedDraft?.data) {
+        const d = savedDraft.data
+        if (d.baseGeoKey === nextKey) {
+          if (typeof d.zipCode === 'string') zipCode = d.zipCode
+          if (d.countryCode === null || typeof d.countryCode === 'string') countryCode = d.countryCode
+          if (d.homeAddress === null || typeof d.homeAddress === 'string') homeAddress = d.homeAddress
+          if (d.home && typeof d.home.lat === 'number' && typeof d.home.lng === 'number') home = d.home
+          if (d.boundaryMode === 'circle' || d.boundaryMode === 'polygon') boundaryMode = d.boundaryMode
+          if (typeof d.radiusMiles === 'number' && Number.isFinite(d.radiusMiles)) radiusMiles = d.radiusMiles
+          if (Array.isArray(d.polygon)) polygon = d.polygon
+          geoDirty = true
+          restoredGeoDraft = true
+        } else {
+          clearDraft(key)
+        }
       }
     }
   }
@@ -347,19 +355,24 @@
 
   $effect(() => {
     const key = geoDraftKey
-    if (!key) return
+    const uid = appState.user?.id
+    if (!key || !uid || !appState.isHouseholdAdmin) return
     if (geoDirty) {
       if (!lastHydratedGeoKey) return
-      saveDraft<StoresGeoDraft>(key, {
-        baseGeoKey: lastHydratedGeoKey,
-        zipCode,
-        countryCode,
-        homeAddress,
-        home,
-        boundaryMode,
-        radiusMiles,
-        polygon: [...polygon],
-      })
+      saveDraft<StoresGeoDraft>(
+        key,
+        {
+          baseGeoKey: lastHydratedGeoKey,
+          zipCode,
+          countryCode,
+          homeAddress,
+          home,
+          boundaryMode,
+          radiusMiles,
+          polygon: [...polygon],
+        },
+        { userId: uid },
+      )
     } else {
       clearDraft(key)
       if (restoredGeoDraft) restoredGeoDraft = false

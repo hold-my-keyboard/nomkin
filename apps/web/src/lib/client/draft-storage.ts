@@ -4,7 +4,15 @@ const DEFAULT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 export interface StoredDraft<T> {
   v: 1
   savedAt: number
+  userId?: string | null
   data: T
+}
+
+export function toDraftNumericString(value: unknown): string | null {
+  if (typeof value === 'string') return value
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  if (value === null) return ''
+  return null
 }
 
 function getStorage(storage?: Storage | null): Storage | null {
@@ -19,7 +27,7 @@ function getStorage(storage?: Storage | null): Storage | null {
 
 export function loadDraft<T>(
   key: string,
-  options?: { maxAgeMs?: number; now?: number; storage?: Storage | null },
+  options?: { maxAgeMs?: number; now?: number; userId?: string | null; storage?: Storage | null },
 ): { data: T; savedAt: number } | null {
   const store = getStorage(options?.storage)
   if (!store) return null
@@ -29,6 +37,10 @@ export function loadDraft<T>(
     if (!raw) return null
     const parsed = JSON.parse(raw) as Partial<StoredDraft<T>> | null
     if (!parsed || parsed.v !== 1 || typeof parsed.savedAt !== 'number' || !('data' in parsed)) {
+      store.removeItem(fullKey)
+      return null
+    }
+    if (options?.userId !== undefined && parsed.userId !== options.userId) {
       store.removeItem(fullKey)
       return null
     }
@@ -52,7 +64,7 @@ export function loadDraft<T>(
 export function saveDraft<T>(
   key: string,
   data: T,
-  options?: { now?: number; storage?: Storage | null },
+  options?: { now?: number; userId?: string | null; storage?: Storage | null },
 ): void {
   const store = getStorage(options?.storage)
   if (!store) return
@@ -60,11 +72,41 @@ export function saveDraft<T>(
     const payload: StoredDraft<T> = {
       v: 1,
       savedAt: options?.now ?? Date.now(),
+      ...(options?.userId !== undefined ? { userId: options.userId } : {}),
       data,
     }
     store.setItem(`${DRAFT_PREFIX}${key}`, JSON.stringify(payload))
   } catch {
     // ignore quota / private mode errors
+  }
+}
+
+export function clearDraftsForOtherUsers(
+  currentUserId: string,
+  options?: { storage?: Storage | null },
+): void {
+  const store = getStorage(options?.storage)
+  if (!store) return
+  try {
+    const keysToRemove: string[] = []
+    for (let i = 0; i < store.length; i++) {
+      const k = store.key(i)
+      if (!k || !k.startsWith(DRAFT_PREFIX)) continue
+      try {
+        const raw = store.getItem(k)
+        const parsed = raw ? (JSON.parse(raw) as Partial<StoredDraft<unknown>> | null) : null
+        if (!parsed || parsed.userId !== currentUserId) {
+          keysToRemove.push(k)
+        }
+      } catch {
+        keysToRemove.push(k)
+      }
+    }
+    for (const k of keysToRemove) {
+      store.removeItem(k)
+    }
+  } catch {
+    // ignore storage errors
   }
 }
 

@@ -76,6 +76,7 @@
       const res = await api.acceptInvite(token)
       if (!res.ok) throw new Error(res.error ?? 'Could not accept invitation')
       accepted = true
+      clearAllDrafts()
       await appState.refreshSession()
       appState.pushToast('Joined household successfully!', 'success')
       setTimeout(() => {
@@ -119,6 +120,7 @@
         if (!reg.ok) throw new Error(reg.error ?? 'Registration failed')
         // POST /api/auth/register atomically claims the invite and joins the household
         accepted = true
+        clearAllDrafts()
         await appState.refreshSession()
         appState.pushToast('Account created and joined household!', 'success')
         setTimeout(() => {
@@ -127,6 +129,7 @@
       } else {
         const log = await api.login({ email: targetEmail, password })
         if (!log.ok) throw new Error(log.error ?? 'Sign in failed')
+        clearAllDrafts()
         await appState.refreshSession()
         await acceptNow()
       }

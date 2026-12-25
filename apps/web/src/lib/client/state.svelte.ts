@@ -1,5 +1,5 @@
 import { createDefaultAiCapabilities } from '@meal-plan/ai'
-import { clearAllDrafts } from './draft-storage'
+import { clearAllDrafts, clearDraftsForOtherUsers } from './draft-storage'
 import {
   api,
   type AiCapabilitiesDTO,
@@ -178,6 +178,7 @@ class AppClientState {
   async refreshSession() {
     this.loadingSession = true
     this.sessionError = null
+    const prevUserId = this.user?.id ?? null
     try {
       const me = await api.getMe()
       this.user = me.user
@@ -197,6 +198,11 @@ class AppClientState {
       }
 
       if (me.user) {
+        if (prevUserId && prevUserId !== me.user.id) {
+          clearAllDrafts()
+        } else {
+          clearDraftsForOtherUsers(me.user.id)
+        }
         await this.refreshCapabilities()
       } else {
         clearAllDrafts()

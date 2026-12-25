@@ -1,5 +1,12 @@
 import { describe, expect, test } from 'bun:test'
-import { clearAllDrafts, clearDraft, loadDraft, saveDraft } from '../src/lib/client/draft-storage'
+import {
+  clearAllDrafts,
+  clearDraft,
+  clearDraftsForOtherUsers,
+  loadDraft,
+  saveDraft,
+  toDraftNumericString,
+} from '../src/lib/client/draft-storage'
 
 function createMemoryStorage(): Storage {
   const map = new Map<string, string>()
@@ -98,5 +105,31 @@ describe('draft-storage client persistence', () => {
         ;(globalThis as { window?: unknown }).window = prevWindow
       }
     }
+  })
+
+  test('isolates drafts by userId and purges drafts owned by other users', () => {
+    const storage = createMemoryStorage()
+    saveDraft('profile:user-a:m-1', { displayName: 'Dad' }, { userId: 'user-a', storage })
+    saveDraft('family-household:user-b:hh-1', { hhName: 'Mom Edit' }, { userId: 'user-b', storage })
+    saveDraft('legacy:no-owner', { foo: 'bar' }, { storage })
+
+    expect(loadDraft('profile:user-a:m-1', { userId: 'user-b', storage })).toBeNull()
+
+    saveDraft('profile:user-a:m-1', { displayName: 'Dad' }, { userId: 'user-a', storage })
+    clearDraftsForOtherUsers('user-a', { storage })
+    expect(loadDraft('profile:user-a:m-1', { userId: 'user-a', storage })?.data).toEqual({
+      displayName: 'Dad',
+    })
+    expect(loadDraft('family-household:user-b:hh-1', { storage })).toBeNull()
+    expect(loadDraft('legacy:no-owner', { storage })).toBeNull()
+  })
+
+  test('toDraftNumericString normalizes Svelte 5 number/null/string inputs', () => {
+    expect(toDraftNumericString(220)).toBe('220')
+    expect(toDraftNumericString(18.5)).toBe('18.5')
+    expect(toDraftNumericString(null)).toBe('')
+    expect(toDraftNumericString('250')).toBe('250')
+    expect(toDraftNumericString(Number.NaN)).toBeNull()
+    expect(toDraftNumericString(undefined)).toBeNull()
   })
 })
