@@ -1,7 +1,7 @@
 import { describe, expect, spyOn, test } from 'bun:test'
 import * as dbModule from '../src/lib/server/db'
 import * as storesModule from '../src/lib/server/stores'
-import { PATCH as updateHousehold } from '../src/routes/api/household/+server'
+import { GET as getHousehold, PATCH as updateHousehold } from '../src/routes/api/household/+server'
 import { POST as discoverStores } from '../src/routes/api/stores/discover/+server'
 
 const HOUSEHOLD_ID = '11111111-1111-4111-8111-111111111111'
@@ -473,6 +473,85 @@ describe('PATCH /api/household home pin preservation', () => {
     } finally {
       dbSpy.mockRestore()
       overpassSpy.mockRestore()
+    }
+  })
+
+  test('GET /api/household omits active invite tokens for non-admin members', async () => {
+    let queriedInvites = false
+    const fakeHousehold = {
+      id: HOUSEHOLD_ID,
+      name: 'Family Kitchen',
+      zipCode: '45920',
+      countryCode: 'MX',
+      timezone: 'America/Mexico_City',
+      latitude: 20.300059,
+      longitude: -103.254568,
+    }
+    const fakeInvite = {
+      id: 'inv-1',
+      householdId: HOUSEHOLD_ID,
+      token: 'secret-invite-token',
+      email: null,
+      memberId: null,
+      acceptedAt: null,
+      expiresAt: new Date(Date.now() + 86_400_000),
+      createdAt: new Date(),
+    }
+    let selectCall = 0
+    const fakeDb = {
+      select() {
+        const callIndex = selectCall++
+        return {
+          from() {
+            return {
+              where() {
+                if (callIndex === 0) {
+                  return { limit: async () => [fakeHousehold] }
+                }
+                if (callIndex === 1) {
+                  return { orderBy: async () => [] }
+                }
+                queriedInvites = true
+                return { orderBy: async () => [fakeInvite] }
+              },
+            }
+          },
+        }
+      },
+    }
+
+    const childLocals: App.Locals = {
+      ...adminLocals,
+      householdRole: 'child',
+      isManagedProfile: true,
+    }
+    const dbSpy = spyOn(dbModule, 'getDb').mockReturnValue(fakeDb as never)
+
+    try {
+      const nonAdminRes = await getHousehold({
+        locals: childLocals,
+        request: new Request('http://localhost:5173/api/household'),
+      } as never)
+      expect(nonAdminRes.status).toBe(200)
+      const nonAdminJson = (await nonAdminRes.json()) as { invites: unknown[] }
+      expect(nonAdminJson.invites).toEqual([])
+      expect(queriedInvites).toBe(false)
+
+      selectCall = 0
+      const adminRes = await getHousehold({
+        locals: adminLocals,
+        request: new Request('http://localhost:5173/api/household'),
+      } as never)
+      expect(adminRes.status).toBe(200)
+      const adminJson = (await adminRes.json()) as {
+        invites: Array<{ token: string; inviteUrl: string }>
+      }
+      expect(queriedInvites).toBe(true)
+      expect(adminJson.invites).toHaveLength(1)
+      expect(adminJson.invites[0]?.token).toBe('secret-invite-token')
+      expect(adminJson.invites[0]?.inviteUrl).toContain('/invite/secret-invite-token')
+    } finally {
+      dbSpy.mockRestore()
     }
   })
 })
