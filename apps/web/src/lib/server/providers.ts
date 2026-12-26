@@ -417,7 +417,7 @@ function mergeModelLists(params: {
 export function sanitizeProviderRecord(
   builtin: BuiltinProviderDef | undefined,
   row: DbProviderRow | undefined,
-  opts?: { scope?: SecretScope; allowEnvFallback?: boolean },
+  opts?: { scope?: SecretScope; allowEnvFallback?: boolean; siteRow?: DbProviderRow },
 ): SanitizedProvider {
   const scope = normalizeSecretScope(opts?.scope ?? 'site')
   const allowEnvFallback = opts?.allowEnvFallback ?? scope === 'site'
@@ -517,7 +517,9 @@ export function sanitizeProviderRecord(
     supportsOAuth: Boolean(builtin?.lane === 'chat' && builtin.signIn),
     signIn: builtin?.lane === 'chat' ? (builtin.signIn ?? null) : null,
     authModes: chatBuiltin ? chatProviderAuthModes(chatBuiltin) : undefined,
-    oauthClient: chatBuiltin?.signIn?.requiresClientCredentials ? describeOAuthClient(id, config) : undefined,
+    oauthClient: chatBuiltin?.signIn?.requiresClientCredentials
+      ? describeOAuthClient(id, config, { scope, siteConfig: opts?.siteRow?.configJson })
+      : undefined,
     models,
     modelIds: models.map((m) => m.id),
     fallbackVoices: builtin?.lane === 'voice' ? [...builtin.fallbackVoices] : undefined,
@@ -529,9 +531,19 @@ export function sanitizeProviderRecord(
     serviceTiers: computedServiceTiers.length > 0 ? computedServiceTiers : undefined,
     visionCapable:
       config.visionCapable ?? (builtin?.lane === 'chat' ? builtin.visionCapable : undefined),
-    configJson: stripOAuthClientSecret(config),
+    configJson: sanitizeProviderConfigJson(config, scope),
     updatedAt: row?.updatedAt ? row.updatedAt.toISOString() : null,
   }
+}
+
+function sanitizeProviderConfigJson(
+  config: NonNullable<DbProviderRow['configJson']>,
+  scope: SecretScope,
+): NonNullable<DbProviderRow['configJson']> {
+  const stripped = stripOAuthClientSecret(config)
+  if (scope === 'site') return stripped
+  const { oauthClientId: _id, oauthClientSecretMask: _mask, ...rest } = stripped
+  return rest
 }
 
 /** Env fallback for the app's own Google AI Ultra Desktop-app OAuth client. */
@@ -542,9 +554,24 @@ export function getEnvOAuthClient(providerId: string): { clientId: string; clien
   return clientId && clientSecret ? { clientId, clientSecret } : null
 }
 
-function describeOAuthClient(providerId: string, config: unknown): NonNullable<SanitizedProvider['oauthClient']> {
-  const cfg = readOAuthClientConfig(config)
+function describeOAuthClient(
+  providerId: string,
+  config: unknown,
+  opts?: { scope?: SecretScope; siteConfig?: unknown },
+): NonNullable<SanitizedProvider['oauthClient']> {
   const envConfigured = Boolean(getEnvOAuthClient(providerId))
+  if (opts?.scope && opts.scope !== 'site') {
+    const siteCfg = readOAuthClientConfig(opts.siteConfig)
+    const siteReady = Boolean(siteCfg.oauthClientId && siteCfg.oauthClientSecretEncrypted)
+    return {
+      clientId: null,
+      hasClientSecret: false,
+      clientSecretMask: null,
+      envConfigured,
+      ready: siteReady || envConfigured,
+    }
+  }
+  const cfg = readOAuthClientConfig(config)
   const hasClientSecret = Boolean(cfg.oauthClientSecretEncrypted)
   return {
     clientId: cfg.oauthClientId ?? null,
@@ -557,6 +584,7 @@ function describeOAuthClient(providerId: string, config: unknown): NonNullable<S
 
 export async function listSanitizedProviders(deps?: {
   db?: ProviderDbAdapter
+  siteDb?: ProviderDbAdapter
   scope?: SecretScope
   allowEnvFallback?: boolean
 }): Promise<SanitizedProvider[]> {
@@ -571,6 +599,19 @@ export async function listSanitizedProviders(deps?: {
     dbRows = []
   }
 
+  const siteById = new Map<string, DbProviderRow>()
+  if (scope !== 'site') {
+    const siteDbAdapter = deps?.siteDb ?? (deps?.db ? undefined : createDrizzleProviderDbAdapterForScope('site'))
+    if (siteDbAdapter) {
+      try {
+        const siteRows = await siteDbAdapter.listRows()
+        for (const r of siteRows) siteById.set(r.id, r)
+      } catch {
+        // Graceful offline fallback
+      }
+    }
+  }
+
   const filteredRows =
     scope === 'site' ? dbRows : dbRows.filter((r) => !isResearchProviderId(r.id))
 
@@ -583,12 +624,22 @@ export async function listSanitizedProviders(deps?: {
   const builtinIds = new Set(builtins.map((b) => b.id))
 
   const merged: SanitizedProvider[] = builtins.map((def) =>
-    sanitizeProviderRecord(def, byId.get(def.id), { scope, allowEnvFallback }),
+    sanitizeProviderRecord(def, byId.get(def.id), {
+      scope,
+      allowEnvFallback,
+      siteRow: siteById.get(def.id),
+    }),
   )
 
   for (const row of filteredRows) {
     if (!builtinIds.has(row.id)) {
-      merged.push(sanitizeProviderRecord(undefined, row, { scope, allowEnvFallback }))
+      merged.push(
+        sanitizeProviderRecord(undefined, row, {
+          scope,
+          allowEnvFallback,
+          siteRow: siteById.get(row.id),
+        }),
+      )
     }
   }
 

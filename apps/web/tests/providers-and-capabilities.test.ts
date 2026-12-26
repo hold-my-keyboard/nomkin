@@ -2448,17 +2448,17 @@ describe('Google AI (Gemini API) + Google AI Ultra OAuth providers & 403-proof v
     })
   })
 
-  test('PUT google-ai-ultra saves Client ID + encrypted Client Secret, forces oauth mode, never echoes the secret, and supports clearing', async () => {
+  test('PUT google-ai-ultra in Site Admin saves Client ID + encrypted Client Secret, forces oauth mode, never echoes the secret, and supports clearing', async () => {
     const { adapter, rows } = createFakeProviderDb()
     const deps: ProviderRouteDeps = { db: adapter }
 
-    const res = await handlePutHouseholdProvider(
-      famOwnerLocals,
+    const res = await handlePutAdminProvider(
+      adminLocals,
       'google-ai-ultra',
-      jsonPut('http://localhost/api/household/providers/google-ai-ultra', {
+      jsonPut('http://localhost/api/admin/providers/google-ai-ultra', {
         authMode: 'api-key',
-        oauthClientId: 'fam-c.apps.googleusercontent.com',
-        oauthClientSecret: 'GOCSPX-family-c-secret',
+        oauthClientId: 'site-c.apps.googleusercontent.com',
+        oauthClientSecret: 'GOCSPX-site-c-secret',
         configJson: { oauthClientSecretEncrypted: 'v2:smuggled', defaultModel: 'gemini-4-carbon' },
       }),
       deps,
@@ -2472,44 +2472,111 @@ describe('Google AI (Gemini API) + Google AI Ultra OAuth providers & 403-proof v
       }
     }
     expect(body.provider.authMode).toBe('oauth')
-    expect(body.provider.oauthClient.clientId).toBe('fam-c.apps.googleusercontent.com')
+    expect(body.provider.oauthClient.clientId).toBe('site-c.apps.googleusercontent.com')
     expect(body.provider.oauthClient.hasClientSecret).toBe(true)
     expect(body.provider.oauthClient.ready).toBe(true)
-    expect(body.provider.oauthClient.clientSecretMask).not.toContain('family-c-secret')
+    expect(body.provider.oauthClient.clientSecretMask).not.toContain('site-c-secret')
     expect(body.provider.configJson.oauthClientSecretEncrypted).toBeUndefined()
-    expect(JSON.stringify(body)).not.toContain('GOCSPX-family-c-secret')
+    expect(JSON.stringify(body)).not.toContain('GOCSPX-site-c-secret')
 
     const row = rows.get('google-ai-ultra')!
     const cfg = row.configJson as Record<string, string>
     expect(row.authMode).toBe('oauth')
-    expect(cfg.oauthClientId).toBe('fam-c.apps.googleusercontent.com')
+    expect(cfg.oauthClientId).toBe('site-c.apps.googleusercontent.com')
     expect(cfg.oauthClientSecretEncrypted).not.toBe('v2:smuggled')
     expect(cfg.oauthClientSecretEncrypted).not.toContain('GOCSPX')
     const { decryptSecret } = await import('@meal-plan/ai/secrets')
     const { getSecretsMasterKey } = await import('../src/lib/server/env')
-    expect(decryptSecret(cfg.oauthClientSecretEncrypted!, getSecretsMasterKey(), famScope)).toBe('GOCSPX-family-c-secret')
+    expect(decryptSecret(cfg.oauthClientSecretEncrypted!, getSecretsMasterKey(), 'site')).toBe('GOCSPX-site-c-secret')
 
     // Partial update (Client ID only) keeps the encrypted secret
-    await handlePutHouseholdProvider(
-      famOwnerLocals,
+    await handlePutAdminProvider(
+      adminLocals,
       'google-ai-ultra',
-      jsonPut('http://localhost/api/household/providers/google-ai-ultra', { oauthClientId: 'fam-c-2.apps.googleusercontent.com' }),
+      jsonPut('http://localhost/api/admin/providers/google-ai-ultra', { oauthClientId: 'site-c-2.apps.googleusercontent.com' }),
       deps,
     )
     const cfg2 = rows.get('google-ai-ultra')!.configJson as Record<string, string>
-    expect(cfg2.oauthClientId).toBe('fam-c-2.apps.googleusercontent.com')
+    expect(cfg2.oauthClientId).toBe('site-c-2.apps.googleusercontent.com')
     expect(cfg2.oauthClientSecretEncrypted).toBe(cfg.oauthClientSecretEncrypted)
 
     // Clear the client
-    await handlePutHouseholdProvider(
-      famOwnerLocals,
+    await handlePutAdminProvider(
+      adminLocals,
       'google-ai-ultra',
-      jsonPut('http://localhost/api/household/providers/google-ai-ultra', { clearOAuthClient: true }),
+      jsonPut('http://localhost/api/admin/providers/google-ai-ultra', { clearOAuthClient: true }),
       deps,
     )
     const cfg3 = rows.get('google-ai-ultra')!.configJson as Record<string, string>
     expect(cfg3.oauthClientId).toBeUndefined()
     expect(cfg3.oauthClientSecretEncrypted).toBeUndefined()
+  })
+
+  test('household PUT blocks OAuth client credential writes (403) and household GET inherits ready from site row without leaking credentials', async () => {
+    const siteDb = createFakeProviderDb()
+    const hhDb = createFakeProviderDb()
+    const hhDeps: ProviderRouteDeps = { db: hhDb.adapter, siteDb: siteDb.adapter }
+
+    // Household PUT cannot write oauthClientId, oauthClientSecret, clearOAuthClient, or configJson.oauthClientId
+    for (const payload of [
+      { oauthClientId: 'hh-client.apps.googleusercontent.com' },
+      { oauthClientSecret: 'GOCSPX-hh-secret' },
+      { clearOAuthClient: true },
+      { configJson: { oauthClientId: 'hh-smuggled.apps.googleusercontent.com' } },
+    ]) {
+      const blocked = await handlePutHouseholdProvider(
+        famOwnerLocals,
+        'google-ai-ultra',
+        jsonPut('http://localhost/api/household/providers/google-ai-ultra', payload),
+        hhDeps,
+      )
+      expect(blocked.status).toBe(403)
+    }
+
+    // Before site config: household sees ready = false
+    const beforeList = await handleListHouseholdProviders(famOwnerLocals, hhDeps)
+    expect(beforeList.status).toBe(200)
+    const beforeBody = (await beforeList.json()) as {
+      providers: Array<{ id: string; oauthClient?: { clientId: string | null; hasClientSecret: boolean; clientSecretMask: string | null; ready: boolean } }>
+    }
+    const beforeUltra = beforeBody.providers.find((p) => p.id === 'google-ai-ultra')
+    expect(beforeUltra?.oauthClient?.ready).toBe(false)
+
+    // Configure OAuth client at Site Admin scope
+    const siteRes = await handlePutAdminProvider(
+      adminLocals,
+      'google-ai-ultra',
+      jsonPut('http://localhost/api/admin/providers/google-ai-ultra', {
+        oauthClientId: 'global-app.apps.googleusercontent.com',
+        oauthClientSecret: 'GOCSPX-global-secret',
+      }),
+      { db: siteDb.adapter },
+    )
+    expect(siteRes.status).toBe(200)
+
+    // After site config: household list and single GET both see ready = true, with no credential leakage
+    const afterList = await handleListHouseholdProviders(famOwnerLocals, hhDeps)
+    const afterListBody = (await afterList.json()) as {
+      providers: Array<{ id: string; oauthClient?: { clientId: string | null; hasClientSecret: boolean; clientSecretMask: string | null; envConfigured: boolean; ready: boolean } }>
+    }
+    const afterUltra = afterListBody.providers.find((p) => p.id === 'google-ai-ultra')
+    expect(afterUltra?.oauthClient).toEqual({
+      clientId: null,
+      hasClientSecret: false,
+      clientSecretMask: null,
+      envConfigured: false,
+      ready: true,
+    })
+    expect(JSON.stringify(afterListBody)).not.toContain('global-app.apps.googleusercontent.com')
+    expect(JSON.stringify(afterListBody)).not.toContain('GOCSPX')
+
+    const singleGet = await handleGetHouseholdProvider(famOwnerLocals, 'google-ai-ultra', hhDeps)
+    expect(singleGet.status).toBe(200)
+    const singleBody = (await singleGet.json()) as {
+      provider: { oauthClient?: { clientId: string | null; hasClientSecret: boolean; clientSecretMask: string | null; ready: boolean } }
+    }
+    expect(singleBody.provider.oauthClient?.ready).toBe(true)
+    expect(singleBody.provider.oauthClient?.clientId).toBeNull()
   })
 
   test('household OAuth proxy forwards start + pasted callback input (and rejects empty input) with household scope', async () => {

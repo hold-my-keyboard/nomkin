@@ -157,12 +157,22 @@
       })),
   )
 
-  const chatSelectItems = $derived<SelectOption[]>(
-    chatProviderOptions.map((p) => ({
+  const NONE_PROVIDER_VALUE = '__disabled__'
+
+  const chatSelectItems = $derived<SelectOption[]>([
+    { value: NONE_PROVIDER_VALUE, label: 'Disabled (Unassigned)', description: 'Agent has no default provider' },
+    ...chatProviderOptions.map((p) => ({
       value: p.id,
       label: p.label,
       description: p.isCustom ? 'Custom endpoint' : 'Built-in provider',
     })),
+  ])
+
+  const configuredAgentCount = $derived(
+    AGENT_ROSTER.filter((role) => {
+      const draft = agentDrafts[role.id]
+      return Boolean(draft?.providerId && chatProviderOptions.some((p) => p.id === draft.providerId))
+    }).length,
   )
 
   const NONE_DECISION_VALUE = '__none__'
@@ -309,6 +319,11 @@
   function handleProviderChange(agentId: string, nextProviderId: string) {
     const draft = agentDrafts[agentId]
     if (!draft) return
+    if (!nextProviderId || nextProviderId === NONE_PROVIDER_VALUE) {
+      draft.providerId = ''
+      draft.modelId = ''
+      return
+    }
     draft.providerId = nextProviderId
     const models = modelsForProvider(nextProviderId)
     if (models.length > 0 && !models.some((m) => m.id === draft.modelId)) {
@@ -340,9 +355,9 @@
   async function saveAgentConfig(agentId: string) {
     const draft = agentDrafts[agentId]
     if (!draft) return
-    if (!chatProviderOptions.some((p) => p.id === draft.providerId)) {
+    if (draft.providerId && !chatProviderOptions.some((p) => p.id === draft.providerId)) {
       appState.pushToast(
-        'Select an enabled and configured provider from Site Providers before saving.',
+        'Select an enabled and configured provider from Site Providers (or Disabled) before saving.',
         'warning',
       )
       return
@@ -803,7 +818,7 @@
           Configure site-wide agent model defaults and Layer-2 Markdown prompt overrides. Only enabled and configured providers appear in pickers.
         </p>
       </div>
-      <Badge tone="primary"><Bot class="h-3 w-3" /> {AGENT_ROSTER.length} Active Agents</Badge>
+      <Badge tone="primary"><Bot class="h-3 w-3" /> {configuredAgentCount} / {AGENT_ROSTER.length} Configured</Badge>
     </div>
 
     {#if !loadingAgents && chatProviderOptions.length === 0}
@@ -830,7 +845,8 @@
         {#each AGENT_ROSTER as role (role.id)}
           {@const draft = agentDrafts[role.id]}
           {#if draft}
-            {@const providerValid = chatProviderOptions.some((p) => p.id === draft.providerId)}
+            {@const isUnassigned = !draft.providerId}
+            {@const providerValid = Boolean(draft.providerId) && chatProviderOptions.some((p) => p.id === draft.providerId)}
             {@const decisionValid =
               !draft.decisionProviderId ||
               decisionProviderOptions.some((p) => p.id === draft.decisionProviderId)}
@@ -849,8 +865,10 @@
                       {visionMismatch ? 'Vision Required · Model Text-Only' : 'Vision'}
                     </Badge>
                   {/if}
-                  {#if !providerValid}
-                    <Badge tone="warning">Provider Unavailable</Badge>
+                  {#if isUnassigned}
+                    <Badge tone="neutral">Disabled</Badge>
+                  {:else if !providerValid}
+                    <Badge tone="warning">Disabled · Provider Unavailable</Badge>
                   {/if}
                   <Button
                     size="sm"
@@ -869,12 +887,14 @@
                     <span class="block text-muted">Provider</span>
                     <Select
                       ariaLabel={`${role.label} provider`}
-                      value={providerValid ? draft.providerId : ''}
+                      value={isUnassigned ? NONE_PROVIDER_VALUE : providerValid ? draft.providerId : ''}
                       items={chatSelectItems}
-                      disabled={chatSelectItems.length === 0}
-                      placeholder={chatSelectItems.length === 0
-                        ? 'No enabled & configured providers'
-                        : `Unavailable (${draft.providerId}) — select provider`}
+                      disabled={isUnassigned && chatProviderOptions.length === 0}
+                      placeholder={isUnassigned
+                        ? 'Disabled — select provider'
+                        : chatProviderOptions.length === 0
+                          ? `Disabled (${draft.providerId} not configured)`
+                          : `Disabled (${draft.providerId} not configured) — select provider`}
                       onchange={(val) => handleProviderChange(role.id, val)}
                       class="text-xs"
                     />
@@ -887,7 +907,7 @@
                       value={providerValid ? draft.modelId : ''}
                       items={modelItems}
                       disabled={!providerValid || modelItems.length === 0}
-                      placeholder={providerValid ? 'Select model...' : 'Select an active provider first'}
+                      placeholder={providerValid ? 'Select model...' : 'Disabled — select a provider first'}
                       onchange={(val) => handleModelChange(role.id, val)}
                       class="text-xs"
                     />
@@ -989,7 +1009,7 @@
                   <Button
                     size="sm"
                     variant="primary"
-                    disabled={savingAgentId === role.id || !providerValid || !decisionValid}
+                    disabled={savingAgentId === role.id || (!isUnassigned && !providerValid) || !decisionValid}
                     onclick={() => saveAgentConfig(role.id)}
                   >
                     {#if savingAgentId === role.id}

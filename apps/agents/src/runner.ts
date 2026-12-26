@@ -1043,8 +1043,8 @@ export function createAgentRunner(params: {
         conversationId,
         response: '',
         reasoning: '',
-        provider: 'xai',
-        model: 'grok-4',
+        provider: '',
+        model: '',
         effort: null,
         speed: 'standard',
         trace: [],
@@ -1203,7 +1203,7 @@ export function createAgentRunner(params: {
             : 'site'
 
     let effectiveModelId = modelId
-    if (!overrides.modelId) {
+    if (!overrides.modelId && providerId) {
       const providerRow = await providers.getProviderRecord(providerId, scope)
       const cachedIds = providerRow?.configJson?.modelIds?.filter(Boolean) ?? []
       const providerChanged = Boolean(overrides.providerId && overrides.providerId !== agentConfig.providerId)

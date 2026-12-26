@@ -1085,6 +1085,36 @@ export function createProviderManager(
     rawScope: SecretScope = 'site',
   ): Promise<ResolvedChatExecution> {
     const scope = parseProviderScope(rawScope)
+    if (!providerId.trim()) {
+      const piModel: Model<Api> = {
+        id: '',
+        name: '',
+        api: 'openai-completions',
+        provider: runtimeProviderIdForScope(scope, 'unassigned'),
+        baseUrl: '',
+        reasoning: false,
+        input: ['text'],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 128_000,
+        maxTokens: 8192,
+      }
+      return {
+        ok: false,
+        providerId: '',
+        providerLabel: 'Unassigned',
+        modelId: '',
+        runtimeApi: 'openai-completions',
+        baseUrl: '',
+        apiKey: null,
+        authSource: 'unconfigured',
+        piModel,
+        supportedEfforts: [],
+        contextWindow: 128_000,
+        visionCapable: false,
+        verified: false,
+        error: 'No AI provider is assigned to this agent.',
+      }
+    }
     const allowEnv = scope === 'site'
     const runtimeProviderId = runtimeProviderIdForScope(scope, providerId)
 

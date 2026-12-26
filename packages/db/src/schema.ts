@@ -357,8 +357,8 @@ export const householdAiProviders = pgTable(
 
 export const agentConfigs = pgTable('agent_configs', {
   agentId: text('agent_id').primaryKey(),
-  providerId: text('provider_id').notNull().default('xai'),
-  modelId: text('model_id').notNull().default('grok-4'),
+  providerId: text('provider_id').notNull().default(''),
+  modelId: text('model_id').notNull().default(''),
   effort: text('effort').$type<'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'>().notNull().default('medium'),
   speed: text('speed').$type<'standard' | 'flex' | 'priority'>().notNull().default('standard'),
   decisionProviderId: text('decision_provider_id'),

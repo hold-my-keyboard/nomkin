@@ -42,6 +42,7 @@ import {
 
 export interface ProviderRouteDeps {
   db?: ProviderDbAdapter
+  siteDb?: ProviderDbAdapter
   scope?: SecretScope
   callAgentsJson?: typeof callAgentsJson
   fetchImpl?: typeof fetch
@@ -288,13 +289,29 @@ function canonicalizeCustomHeaders(headers?: Record<string, string> | null): str
   return JSON.stringify(Object.fromEntries(entries))
 }
 
+async function loadSiteProviderRow(
+  scope: SecretScope,
+  providerId: string,
+  deps?: ProviderRouteDeps,
+) {
+  if (scope === 'site') return undefined
+  const siteDbAdapter = deps?.siteDb ?? (deps?.db ? undefined : createDrizzleProviderDbAdapterForScope('site'))
+  if (!siteDbAdapter) return undefined
+  try {
+    return await siteDbAdapter.getRow(providerId)
+  } catch {
+    return undefined
+  }
+}
+
 function buildSanitizedForResolved(
   resolved: NonNullable<Awaited<ReturnType<typeof resolveProviderCredentials>>>,
   scope: SecretScope,
+  siteRow?: Awaited<ReturnType<typeof loadSiteProviderRow>>,
 ): SanitizedProvider {
   const allowEnvFallback = scope === 'site'
   if (resolved.builtin || resolved.row) {
-    return sanitizeProviderRecord(resolved.builtin, resolved.row, { scope, allowEnvFallback })
+    return sanitizeProviderRecord(resolved.builtin, resolved.row, { scope, allowEnvFallback, siteRow })
   }
   return {
     scope: scope === 'site' ? 'site' : 'household',
@@ -344,6 +361,7 @@ async function handleListScopedProviders(
   const allowEnvFallback = scope === 'site'
   const allProviders = await listSanitizedProviders({
     db: deps?.db,
+    siteDb: deps?.siteDb,
     scope,
     allowEnvFallback,
   })
@@ -381,8 +399,10 @@ async function handleGetScopedProvider(
     throw new ApiError(404, `Unknown AI provider: ${id}`)
   }
 
+  const siteRow = await loadSiteProviderRow(scope, id, deps)
+
   return apiOk({
-    provider: sanitizeProviderRecord(builtin, row, { scope, allowEnvFallback }),
+    provider: sanitizeProviderRecord(builtin, row, { scope, allowEnvFallback, siteRow }),
   })
 }
 
@@ -474,36 +494,50 @@ async function handlePutScopedProvider(
   if (body.customHeaders !== undefined) mergedConfig.customHeaders = body.customHeaders
   if (body.customCaPem !== undefined) mergedConfig.customCaPem = body.customCaPem
 
-  // App OAuth client (Google AI Ultra Desktop-app client): Client ID in config, Client Secret encrypted.
+  // App OAuth client (Google AI Ultra Desktop-app client): Site Admin only.
   const oauthCfg = mergedConfig as typeof mergedConfig & OAuthClientConfigFields
-  // Never let a raw configJson payload smuggle in ciphertext/mask fields.
-  const previousClient = readOAuthClientConfig(existing?.configJson)
-  oauthCfg.oauthClientSecretEncrypted = previousClient.oauthClientSecretEncrypted
-  oauthCfg.oauthClientSecretMask = previousClient.oauthClientSecretMask
-  if (body.clearOAuthClient) {
+  if (scope !== 'site') {
+    if (
+      body.oauthClientId !== undefined ||
+      body.oauthClientSecret !== undefined ||
+      body.clearOAuthClient ||
+      body.configJson?.oauthClientId !== undefined
+    ) {
+      throw new ApiError(403, 'OAuth app client credentials can only be configured in Site Admin › AI Providers.')
+    }
     delete oauthCfg.oauthClientId
     delete oauthCfg.oauthClientSecretEncrypted
     delete oauthCfg.oauthClientSecretMask
-  }
-  if (body.oauthClientId !== undefined) {
-    const nextId = body.oauthClientId?.trim()
-    if (nextId) oauthCfg.oauthClientId = nextId
-    else delete oauthCfg.oauthClientId
-  }
-  if (body.oauthClientSecret !== undefined) {
-    const nextSecret = body.oauthClientSecret?.trim()
-    if (nextSecret) {
-      const enc = encryptProviderSecret(nextSecret, scope)
-      oauthCfg.oauthClientSecretEncrypted = enc.encryptedSecret
-      oauthCfg.oauthClientSecretMask = enc.secretMask
-    } else {
+  } else {
+    // Never let a raw configJson payload smuggle in ciphertext/mask fields.
+    const previousClient = readOAuthClientConfig(existing?.configJson)
+    oauthCfg.oauthClientSecretEncrypted = previousClient.oauthClientSecretEncrypted
+    oauthCfg.oauthClientSecretMask = previousClient.oauthClientSecretMask
+    if (body.clearOAuthClient) {
+      delete oauthCfg.oauthClientId
       delete oauthCfg.oauthClientSecretEncrypted
       delete oauthCfg.oauthClientSecretMask
     }
-  }
-  if (!oauthCfg.oauthClientSecretEncrypted) {
-    delete oauthCfg.oauthClientSecretEncrypted
-    delete oauthCfg.oauthClientSecretMask
+    if (body.oauthClientId !== undefined) {
+      const nextId = body.oauthClientId?.trim()
+      if (nextId) oauthCfg.oauthClientId = nextId
+      else delete oauthCfg.oauthClientId
+    }
+    if (body.oauthClientSecret !== undefined) {
+      const nextSecret = body.oauthClientSecret?.trim()
+      if (nextSecret) {
+        const enc = encryptProviderSecret(nextSecret, scope)
+        oauthCfg.oauthClientSecretEncrypted = enc.encryptedSecret
+        oauthCfg.oauthClientSecretMask = enc.secretMask
+      } else {
+        delete oauthCfg.oauthClientSecretEncrypted
+        delete oauthCfg.oauthClientSecretMask
+      }
+    }
+    if (!oauthCfg.oauthClientSecretEncrypted) {
+      delete oauthCfg.oauthClientSecretEncrypted
+      delete oauthCfg.oauthClientSecretMask
+    }
   }
 
   const customHeadersChanged =
@@ -550,12 +584,13 @@ async function handlePutScopedProvider(
     updatedAt: new Date(),
   })
 
+  const siteRow = await loadSiteProviderRow(scope, id, deps)
   const capabilities = computeAiCapabilities(
-    await listSanitizedProviders({ db: dbAdapter, scope, allowEnvFallback }),
+    await listSanitizedProviders({ db: dbAdapter, siteDb: deps?.siteDb, scope, allowEnvFallback }),
   )
 
   return apiOk({
-    provider: sanitizeProviderRecord(builtin, saved, { scope, allowEnvFallback }),
+    provider: sanitizeProviderRecord(builtin, saved, { scope, allowEnvFallback, siteRow }),
     capabilities,
   })
 }
@@ -577,7 +612,7 @@ async function handleDeleteScopedProvider(
   }
 
   const capabilities = computeAiCapabilities(
-    await listSanitizedProviders({ db: dbAdapter, scope, allowEnvFallback }),
+    await listSanitizedProviders({ db: dbAdapter, siteDb: deps?.siteDb, scope, allowEnvFallback }),
   )
 
   return apiOk({
@@ -638,7 +673,8 @@ async function handleTestScopedProvider(
     }
   }
 
-  const sanitized = buildSanitizedForResolved(resolved, scope)
+  const siteRow = await loadSiteProviderRow(scope, id, deps)
+  const sanitized = buildSanitizedForResolved(resolved, scope, siteRow)
   const result = await verifyProviderConnection({
     id,
     lane: resolved.lane,
@@ -718,11 +754,11 @@ async function handleTestScopedProvider(
     })
 
     persisted = true
-    updatedProvider = sanitizeProviderRecord(resolved.builtin, savedRow, { scope, allowEnvFallback })
+    updatedProvider = sanitizeProviderRecord(resolved.builtin, savedRow, { scope, allowEnvFallback, siteRow })
   }
 
   const capabilities = computeAiCapabilities(
-    await listSanitizedProviders({ db: dbAdapter, scope, allowEnvFallback }),
+    await listSanitizedProviders({ db: dbAdapter, siteDb: deps?.siteDb, scope, allowEnvFallback }),
   )
 
   return apiOk({
