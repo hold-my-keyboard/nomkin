@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte'
   import {
     COUNTRY_OPTIONS,
     DIABETES_TYPE_LABELS,
@@ -33,6 +34,8 @@
     Home,
     Link2,
     Loader2,
+    MapPin,
+    Navigation,
     Plus,
     RotateCcw,
     Ruler,
@@ -43,8 +46,9 @@
     UserPlus,
     Utensils,
     Wrench,
+    X,
   } from '@lucide/svelte'
-  import { api, type HouseholdDTO, type HouseholdMemberDTO } from '$lib/client/api'
+  import { api, type HouseholdDTO, type HouseholdMemberDTO, type LocationSuggestionDTO } from '$lib/client/api'
   import { appState, isMemberChild } from '$lib/client/state.svelte'
   import DiabetesProfileEditor, {
     buildDiabetesProfilePayload,
@@ -118,6 +122,111 @@
   let hhZip = $state('')
   let hhTimezone = $state('America/New_York')
   let hhBudgetDollars = $state('220')
+
+  // State for the Kitchen Home Base address search and GPS lookup.
+  let homeLocationQuery = $state('')
+  let homeLocationResults = $state<LocationSuggestionDTO[]>([])
+  let homeLocationSearching = $state(false)
+  let homeLocationDropdownOpen = $state(false)
+  let homeLocationTimer: ReturnType<typeof setTimeout> | null = null
+  let savingHomeBase = $state(false)
+  let locatingHomeGps = $state(false)
+
+  onDestroy(() => {
+    if (homeLocationTimer) clearTimeout(homeLocationTimer)
+  })
+
+  function handleHomeLocationInput(val: string) {
+    homeLocationQuery = val
+    if (homeLocationTimer) clearTimeout(homeLocationTimer)
+    const trimmed = val.trim()
+    if (trimmed.length < 2) {
+      homeLocationResults = []
+      homeLocationDropdownOpen = false
+      return
+    }
+    homeLocationDropdownOpen = true
+    homeLocationTimer = setTimeout(async () => {
+      homeLocationSearching = true
+      try {
+        homeLocationResults = await api.searchLocations(trimmed)
+      } catch {
+        homeLocationResults = []
+      } finally {
+        homeLocationSearching = false
+      }
+    }, 240)
+  }
+
+  async function saveHomeBaseCoords(params: {
+    lat: number
+    lng: number
+    zipCode?: string | null
+    countryCode?: string | null
+    homeAddress: string | null
+  }) {
+    if (!canEdit) return
+    savingHomeBase = true
+    try {
+      const nextZip = params.zipCode?.trim() || null
+      const nextCountry = params.countryCode?.trim() || null
+      const nextAddress = params.homeAddress?.trim().slice(0, 240) || null
+      const res = await api.updateHousehold({
+        latitude: params.lat,
+        longitude: params.lng,
+        homeAddress: nextAddress,
+        ...(nextZip ? { zipCode: nextZip } : {}),
+        ...(nextCountry ? { countryCode: nextCountry } : {}),
+      })
+      if (res.household) {
+        household = res.household
+        if (nextZip) hhZip = nextZip
+        if (nextCountry) hhCountry = nextCountry
+      }
+      homeLocationQuery = params.homeAddress ?? ''
+      homeLocationDropdownOpen = false
+      await appState.refreshSession()
+      appState.pushToast('Updated kitchen Home Base location', 'success')
+    } catch (err) {
+      appState.pushToast(err instanceof Error ? err.message : 'Could not update Home Base', 'danger')
+    } finally {
+      savingHomeBase = false
+    }
+  }
+
+  async function pickHomeLocation(loc: LocationSuggestionDTO) {
+    await saveHomeBaseCoords({
+      lat: loc.lat,
+      lng: loc.lng,
+      zipCode: loc.zipCode,
+      countryCode: loc.countryCode,
+      homeAddress: loc.label,
+    })
+  }
+
+  function handleUseMyHomeGps() {
+    if (!canEdit) return
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      appState.pushToast('Browser geolocation is unavailable', 'warning')
+      return
+    }
+    locatingHomeGps = true
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        locatingHomeGps = false
+        await saveHomeBaseCoords({
+          lat: Number(pos.coords.latitude.toFixed(6)),
+          lng: Number(pos.coords.longitude.toFixed(6)),
+          homeAddress: null,
+        })
+      },
+      () => {
+        locatingHomeGps = false
+        appState.pushToast('Could not read browser location — search an address/postal code or use Drop Home Pin on the map', 'warning')
+      },
+      { timeout: 8000 },
+    )
+  }
 
   const browserTimeZone =
     typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone || null : null
@@ -394,7 +503,7 @@
     if (!canEdit) return
     savingHousehold = true
     try {
-      await api.updateHousehold({
+      const res = await api.updateHousehold({
         name: hhName.trim() || 'My Family Kitchen',
         countryCode: hhCountry || null,
         zipCode: hhZip.trim() || null,
@@ -404,6 +513,9 @@
         kitchenEquipment: hhEquipment,
         dinnerwareProfiles: hhDinnerware,
       })
+      if (res.household) {
+        household = res.household
+      }
       await appState.refreshSession()
       appState.pushToast('Saved household, equipment & dinnerware calibration!', 'success')
     } catch (err) {
@@ -804,6 +916,93 @@
             }
           }}
         />
+      </div>
+
+      <!-- Kitchen Home Base Location (Shared across all accounts in this kitchen) -->
+      <div class="sm:col-span-4 border-t border-border pt-3 space-y-1.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="text-muted flex items-center gap-1 font-medium">
+            <MapPin class="h-3.5 w-3.5 text-primary" /> Kitchen Home Base (Shared Pin for Local Stores)
+          </span>
+          {#if household?.homeAddress}
+            <span class="text-[11px] text-muted">
+              {household.homeAddress}
+              · <a href="/stores" class="text-primary hover:underline">Fine-tune on Map →</a>
+            </span>
+          {:else if typeof household?.latitude === 'number' && typeof household?.longitude === 'number'}
+            <span class="text-[11px] text-muted tabular-nums">
+              Pinned at {household.latitude.toFixed(5)}, {household.longitude.toFixed(5)}
+              · <a href="/stores" class="text-primary hover:underline">Fine-tune on Map →</a>
+            </span>
+          {:else}
+            <span class="text-[11px] text-warning">No home pin set yet</span>
+          {/if}
+        </div>
+        <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+          <div class="relative flex-1 min-w-0">
+            <div class="relative flex items-center">
+              <MapPin class="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-primary" />
+              <input
+                type="text"
+                value={homeLocationQuery}
+                disabled={!canEdit || savingHomeBase}
+                oninput={(e) => handleHomeLocationInput((e.currentTarget as HTMLInputElement).value)}
+                onfocus={() => {
+                  if (homeLocationResults.length > 0) homeLocationDropdownOpen = true
+                }}
+                placeholder="Search home address, city, or postal code to move the kitchen Home Pin..."
+                aria-label="Kitchen Home Base search"
+                class="h-9 w-full rounded-lg border border-input bg-surface-raised pl-8 pr-8 text-fg disabled:opacity-60 focus:border-primary focus:outline-none"
+              />
+              {#if homeLocationSearching || savingHomeBase}
+                <Loader2 class="absolute right-2.5 h-3.5 w-3.5 animate-spin text-muted" />
+              {:else if homeLocationQuery}
+                <button
+                  type="button"
+                  onclick={() => {
+                    homeLocationQuery = ''
+                    homeLocationResults = []
+                    homeLocationDropdownOpen = false
+                  }}
+                  class="absolute right-2 text-muted hover:text-fg cursor-pointer"
+                  aria-label="Clear Home Base search"
+                >
+                  <X class="h-3.5 w-3.5" />
+                </button>
+              {/if}
+            </div>
+          </div>
+
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            class="h-9 shrink-0"
+            disabled={!canEdit || locatingHomeGps || savingHomeBase}
+            onclick={handleUseMyHomeGps}
+          >
+            {#if locatingHomeGps}<Loader2 class="h-3.5 w-3.5 animate-spin" />{:else}<Navigation class="h-3.5 w-3.5 text-primary" />{/if}
+            Use My GPS
+          </Button>
+        </div>
+
+        {#if homeLocationDropdownOpen && homeLocationResults.length > 0}
+          <div class="mt-1.5 max-h-60 overflow-y-auto rounded-xl border border-border bg-surface shadow-lg divide-y divide-border">
+            {#each homeLocationResults as loc (`${loc.lat},${loc.lng},${loc.label}`)}
+              <button
+                type="button"
+                onclick={() => pickHomeLocation(loc)}
+                class="flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-hover cursor-pointer"
+              >
+                <MapPin class="h-3.5 w-3.5 text-primary shrink-0" />
+                <span class="min-w-0 flex-1 truncate font-medium text-fg">{loc.label}</span>
+                {#if loc.zipCode}
+                  <Badge tone="neutral">{loc.zipCode}</Badge>
+                {/if}
+              </button>
+            {/each}
+          </div>
+        {/if}
       </div>
     </div>
   </Card>

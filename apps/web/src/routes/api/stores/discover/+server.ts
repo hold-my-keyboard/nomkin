@@ -5,7 +5,7 @@ import { getSeasonalProduceForMonth, polygonCentroid } from '@meal-plan/stores'
 import { eq } from 'drizzle-orm'
 import { z } from 'zod'
 import { callAgentsJson } from '$lib/server/agents-proxy'
-import { requireHousehold } from '$lib/server/auth'
+import { requireHousehold, requireHouseholdAdmin } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
 import { ApiError, apiOk, handleApiError, parseOptionalJsonBody } from '$lib/server/http'
 import { householdScope } from '$lib/server/providers'
@@ -40,6 +40,13 @@ const DiscoverStoresSchema = z.object({
 export const POST: RequestHandler = async ({ locals, request }) => {
   try {
     const { householdId } = await requireHousehold(locals)
+    let isHouseholdAdmin = false
+    try {
+      await requireHouseholdAdmin(locals)
+      isHouseholdAdmin = true
+    } catch (err) {
+      if (!(err instanceof ApiError) || err.status !== 403) throw err
+    }
     const body = await parseOptionalJsonBody(request, DiscoverStoresSchema)
     const db = getDb()
 
@@ -51,12 +58,14 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 
     if (!household) throw new ApiError(404, 'Household not found')
 
-    const zipCode = body.zipCode || household.zipCode || null
-    const maxTravelMiles = body.maxTravelMiles ?? household.maxTravelMiles ?? 15
-    const boundary = body.boundary !== undefined ? body.boundary : (household.shoppingBoundary ?? null)
+    const zipCode = (isHouseholdAdmin ? body.zipCode : null) || household.zipCode || null
+    const maxTravelMiles = (isHouseholdAdmin ? body.maxTravelMiles : undefined) ?? household.maxTravelMiles ?? 15
+    const boundary =
+      isHouseholdAdmin && body.boundary !== undefined ? body.boundary : (household.shoppingBoundary ?? null)
 
-    let lat = body.latitude ?? household.latitude ?? null
-    let lng = body.longitude ?? household.longitude ?? null
+    let lat = (isHouseholdAdmin ? body.latitude : null) ?? household.latitude ?? null
+    let lng = (isHouseholdAdmin ? body.longitude : null) ?? household.longitude ?? null
+    let geocodedAddress: string | null | undefined
 
     if ((lat === null || lng === null) && boundary?.mode === 'polygon' && boundary.polygon?.length) {
       const center = polygonCentroid(boundary.polygon)
@@ -73,24 +82,30 @@ export const POST: RequestHandler = async ({ locals, request }) => {
       if (geo) {
         lat = geo.lat
         lng = geo.lng
-        await db
-          .update(households)
-          .set({
-            zipCode,
-            latitude: lat,
-            longitude: lng,
-            maxTravelMiles,
-            ...(body.boundary !== undefined ? { shoppingBoundary: boundary } : {}),
-            updatedAt: new Date(),
-          })
-          .where(eq(households.id, householdId))
+        geocodedAddress = geo.displayName?.trim().slice(0, 240) || null
+        if (isHouseholdAdmin) {
+          await db
+            .update(households)
+            .set({
+              zipCode,
+              homeAddress: geocodedAddress,
+              latitude: lat,
+              longitude: lng,
+              maxTravelMiles,
+              ...(body.boundary !== undefined ? { shoppingBoundary: boundary } : {}),
+              updatedAt: new Date(),
+            })
+            .where(eq(households.id, householdId))
+        }
       }
-    } else if (body.boundary !== undefined && lat !== null && lng !== null) {
+    } else if (isHouseholdAdmin && body.boundary !== undefined && lat !== null && lng !== null) {
+      const coordsChanged = lat !== household.latitude || lng !== household.longitude
       await db
         .update(households)
         .set({
           latitude: lat,
           longitude: lng,
+          ...(coordsChanged ? { homeAddress: null } : {}),
           maxTravelMiles,
           shoppingBoundary: boundary,
           updatedAt: new Date(),

@@ -87,6 +87,7 @@ export interface HouseholdDTO {
   name: string
   countryCode?: string | null
   zipCode: string | null
+  homeAddress?: string | null
   timezone?: string | null
   latitude: number | null
   longitude: number | null
