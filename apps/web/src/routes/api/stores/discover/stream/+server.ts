@@ -432,6 +432,13 @@ export const POST: RequestHandler = async ({ locals, request }) => {
               }
               let rejectedInside = 0
               for (const r of res.rejected) {
+                if (
+                  typeof r.latitude === 'number' &&
+                  typeof r.longitude === 'number' &&
+                  !isWithinShoppingBoundary(home, { lat: r.latitude, lng: r.longitude }, maxTravelMiles, boundary)
+                ) {
+                  continue
+                }
                 emitFiltered(r)
                 rejectedInside += 1
               }
@@ -441,7 +448,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
                   `${label}: +${addedHere} store${addedHere === 1 ? '' : 's'}`,
                   addedNames.slice(0, 5).join(', ') + (addedNames.length > 5 ? ` +${addedNames.length - 5} more` : ''),
                   rejectedInside > 0
-                    ? [{ label: `Filtered ${rejectedInside} non-grocery listings automatically` }]
+                    ? [{ label: `Skipped ${rejectedInside} non-grocery places inside your zone` }]
                     : undefined,
                 )
               }
@@ -451,7 +458,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
               id: 'chains',
               label: 'Scanning Supermarkets, Groceries & Warehouse Clubs',
               status: 'done',
-              detail: `Found ${chainsAdded} supermarkets, grocers & warehouse clubs (${filteredCount} non-grocery filtered)`,
+              detail: `Found ${chainsAdded} supermarkets, grocers & warehouse clubs (${filteredCount} non-grocery skipped)`,
               elapsedMs: Date.now() - scanStart,
             })
           })
@@ -473,7 +480,16 @@ export const POST: RequestHandler = async ({ locals, request }) => {
                   addedNames.push(item.name)
                 }
               }
-              for (const r of res.rejected) emitFiltered(r)
+              for (const r of res.rejected) {
+                if (
+                  typeof r.latitude === 'number' &&
+                  typeof r.longitude === 'number' &&
+                  !isWithinShoppingBoundary(home, { lat: r.latitude, lng: r.longitude }, maxTravelMiles, boundary)
+                ) {
+                  continue
+                }
+                emitFiltered(r)
+              }
               if (addedHere > 0) {
                 emitActivity(
                   'scan',
