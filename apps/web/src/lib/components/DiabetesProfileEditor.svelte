@@ -7,6 +7,7 @@
     type GlucoseUnit,
     type InsulinDeliveryMethod,
   } from '@meal-plan/domain'
+  import { toDraftNumericString } from '$lib/client/draft-storage'
 
   export interface DiabetesProfileDraft {
     diabetesType: DiabetesType
@@ -53,14 +54,56 @@
     }
   }
 
-  function clampInt(raw: string, fallback: number, min: number, max: number): number {
-    const n = Math.round(Number(raw))
+  export function rehydrateDiabetesDraft(
+    raw?: Partial<Record<keyof DiabetesProfileDraft, unknown>> | null,
+  ): DiabetesProfileDraft {
+    const base = createDiabetesDraft()
+    if (!raw || typeof raw !== 'object') return base
+    return {
+      diabetesType:
+        typeof raw.diabetesType === 'string'
+          ? (raw.diabetesType as DiabetesType)
+          : base.diabetesType,
+      glucoseUnit:
+        raw.glucoseUnit === 'mg/dL' || raw.glucoseUnit === 'mmol/L'
+          ? raw.glucoseUnit
+          : base.glucoseUnit,
+      targetLowMgDl: toDraftNumericString(raw.targetLowMgDl) ?? base.targetLowMgDl,
+      targetHighMgDl: toDraftNumericString(raw.targetHighMgDl) ?? base.targetHighMgDl,
+      preMealTargetHighMgDl:
+        toDraftNumericString(raw.preMealTargetHighMgDl) ?? base.preMealTargetHighMgDl,
+      urgentLowMgDl: toDraftNumericString(raw.urgentLowMgDl) ?? base.urgentLowMgDl,
+      veryHighMgDl: toDraftNumericString(raw.veryHighMgDl) ?? base.veryHighMgDl,
+      perMealCarbTargetG: toDraftNumericString(raw.perMealCarbTargetG) ?? base.perMealCarbTargetG,
+      snackCarbTargetG: toDraftNumericString(raw.snackCarbTargetG) ?? base.snackCarbTargetG,
+      maxAddedSugarG: toDraftNumericString(raw.maxAddedSugarG) ?? base.maxAddedSugarG,
+      carbChoiceGrams: toDraftNumericString(raw.carbChoiceGrams) ?? base.carbChoiceGrams,
+      showNetCarbs: typeof raw.showNetCarbs === 'boolean' ? raw.showNetCarbs : base.showNetCarbs,
+      deliveryMethod:
+        typeof raw.deliveryMethod === 'string'
+          ? (raw.deliveryMethod as InsulinDeliveryMethod | '')
+          : base.deliveryMethod,
+      rapidInsulinName:
+        typeof raw.rapidInsulinName === 'string' ? raw.rapidInsulinName : base.rapidInsulinName,
+      basalInsulinName:
+        typeof raw.basalInsulinName === 'string' ? raw.basalInsulinName : base.basalInsulinName,
+      careTeamRefNotes:
+        typeof raw.careTeamRefNotes === 'string' ? raw.careTeamRefNotes : base.careTeamRefNotes,
+      emergencyNotes:
+        typeof raw.emergencyNotes === 'string' ? raw.emergencyNotes : base.emergencyNotes,
+    }
+  }
+
+  function clampInt(raw: string | number | null | undefined, fallback: number, min: number, max: number): number {
+    const trimmed = (toDraftNumericString(raw) ?? '').trim()
+    if (!trimmed) return fallback
+    const n = Math.round(Number(trimmed))
     if (!Number.isFinite(n)) return fallback
     return Math.max(min, Math.min(max, n))
   }
 
-  function parseOptionalNumber(raw: string, min: number, max: number): number | null {
-    const trimmed = raw.trim()
+  function parseOptionalNumber(raw: string | number | null | undefined, min: number, max: number): number | null {
+    const trimmed = (toDraftNumericString(raw) ?? '').trim()
     if (!trimmed) return null
     const n = Number(trimmed)
     if (!Number.isFinite(n)) return null

@@ -46,6 +46,56 @@
     }
   }
 
+  export function rehydrateDietaryInstructionsDraft(
+    raw?: Partial<DietaryInstructionsDraft> | null,
+  ): DietaryInstructionsDraft {
+    const exclusions = Array.isArray(raw?.exclusions)
+      ? raw.exclusions.filter((x): x is string => typeof x === 'string')
+      : []
+    const preferences = Array.isArray(raw?.preferences)
+      ? raw.preferences.filter((x): x is string => typeof x === 'string')
+      : []
+    const limits: DietaryLimitRow[] = Array.isArray(raw?.limits)
+      ? raw.limits
+          .filter((row): row is DietaryLimitRow => Boolean(row && typeof row === 'object'))
+          .map((row) => ({
+            id: makeLimitRowId(),
+            nutrient: typeof row.nutrient === 'string' ? row.nutrient : '',
+            direction: row.direction,
+            amount:
+              typeof row.amount === 'number' && Number.isFinite(row.amount)
+                ? String(row.amount)
+                : typeof row.amount === 'string'
+                  ? row.amount
+                  : '',
+            unit: row.unit,
+            period: row.period,
+          }))
+      : []
+    return { exclusions, limits, preferences }
+  }
+
+  export function normalizeDietaryDraftForCompare(draft?: Partial<DietaryInstructionsDraft> | null) {
+    return {
+      exclusions: Array.isArray(draft?.exclusions) ? draft.exclusions : [],
+      limits: Array.isArray(draft?.limits)
+        ? draft.limits.map((row) => ({
+            nutrient: typeof row.nutrient === 'string' ? row.nutrient : '',
+            direction: row.direction,
+            amount:
+              typeof row.amount === 'number' && Number.isFinite(row.amount)
+                ? String(row.amount)
+                : typeof row.amount === 'string'
+                  ? row.amount
+                  : '',
+            unit: row.unit,
+            period: row.period,
+          }))
+        : [],
+      preferences: Array.isArray(draft?.preferences) ? draft.preferences : [],
+    }
+  }
+
   export function buildDietaryInstructionsPayload(
     draft: DietaryInstructionsDraft,
   ): DietaryInstructions {

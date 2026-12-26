@@ -5,6 +5,7 @@
     DIABETES_TYPE_LABELS,
     calculateDailyTargets,
     cmToFeetInches,
+    computeAgeYearsFromBirthDate,
     feetInchesToCm,
     formatGlucoseValue,
     hasDiabetesManagement,
@@ -53,16 +54,20 @@
     Users,
   } from '@lucide/svelte'
   import { api, type HouseholdMemberDTO } from '$lib/client/api'
+  import { clearDraft, loadDraft, saveDraft, toDraftNumericString } from '$lib/client/draft-storage'
   import { isSfxEnabled, playSfx, setSfxEnabled } from '$lib/client/nomkin-sfx'
   import { appState, isMemberChild } from '$lib/client/state.svelte'
   import DiabetesProfileEditor, {
     buildDiabetesProfilePayload,
     createDiabetesDraft,
+    rehydrateDiabetesDraft,
     type DiabetesProfileDraft,
   } from '$lib/components/DiabetesProfileEditor.svelte'
   import DietaryInstructionsEditor, {
     buildDietaryInstructionsPayload,
     createDietaryInstructionsDraft,
+    normalizeDietaryDraftForCompare,
+    rehydrateDietaryInstructionsDraft,
     type DietaryInstructionsDraft,
   } from '$lib/components/DietaryInstructionsEditor.svelte'
 
@@ -221,6 +226,128 @@
   let hydratedMemberId = $state<string | null>(null)
   let birthDate = $state('')
   let sfxEnabled = $state(false)
+  let serverSnapshotJson = $state('')
+  let restoredFromDraft = $state(false)
+
+  interface ProfileFormDraft {
+    displayName: string
+    birthYear: number
+    birthDate: string
+    sex: 'male' | 'female' | 'unspecified'
+    heightCm: number
+    weightKg: number
+    bodyFatPctStr: string
+    activityLevel: ActivityLevel
+    goalKind: GoalKind
+    useCustomOverride: boolean
+    customCalories: number
+    customProteinG: number
+    customCarbsG: number
+    customFatG: number
+    customFiberG: number
+    diabetesDraft: DiabetesProfileDraft
+    dietaryDraft: DietaryInstructionsDraft
+  }
+
+  function buildProfileDraft(): ProfileFormDraft {
+    return {
+      displayName,
+      birthYear,
+      birthDate,
+      sex,
+      heightCm,
+      weightKg,
+      bodyFatPctStr: toDraftNumericString(bodyFatPctStr) ?? '',
+      activityLevel,
+      goalKind,
+      useCustomOverride,
+      customCalories,
+      customProteinG,
+      customCarbsG,
+      customFatG,
+      customFiberG,
+      diabetesDraft,
+      dietaryDraft,
+    }
+  }
+
+  function serializeProfileForCompare(draft: ProfileFormDraft): string {
+    return JSON.stringify({
+      ...draft,
+      bodyFatPctStr: toDraftNumericString(draft.bodyFatPctStr) ?? '',
+      customCalories: draft.useCustomOverride ? draft.customCalories : null,
+      customProteinG: draft.useCustomOverride ? draft.customProteinG : null,
+      customCarbsG: draft.useCustomOverride ? draft.customCarbsG : null,
+      customFatG: draft.useCustomOverride ? draft.customFatG : null,
+      customFiberG: draft.useCustomOverride ? draft.customFiberG : null,
+      diabetesDraft: rehydrateDiabetesDraft(draft.diabetesDraft),
+      dietaryDraft: normalizeDietaryDraftForCompare(draft.dietaryDraft),
+    })
+  }
+
+  function applyProfileDraft(d: Partial<ProfileFormDraft>) {
+    if (typeof d.displayName === 'string') displayName = d.displayName
+    if (typeof d.birthYear === 'number' && Number.isFinite(d.birthYear)) birthYear = d.birthYear
+    if (typeof d.birthDate === 'string') birthDate = d.birthDate
+    if (d.sex === 'male' || d.sex === 'female' || d.sex === 'unspecified') sex = d.sex
+    if (typeof d.heightCm === 'number' && Number.isFinite(d.heightCm)) heightCm = d.heightCm
+    if (typeof d.weightKg === 'number' && Number.isFinite(d.weightKg)) weightKg = d.weightKg
+    const normBodyFat = toDraftNumericString(d.bodyFatPctStr)
+    if (normBodyFat !== null) bodyFatPctStr = normBodyFat
+    if (
+      d.activityLevel === 'sedentary' ||
+      d.activityLevel === 'light' ||
+      d.activityLevel === 'moderate' ||
+      d.activityLevel === 'active' ||
+      d.activityLevel === 'very_active'
+    ) {
+      activityLevel = d.activityLevel
+    }
+    if (
+      d.goalKind === 'lose_slow' ||
+      d.goalKind === 'lose_moderate' ||
+      d.goalKind === 'maintain' ||
+      d.goalKind === 'lean_gain' ||
+      d.goalKind === 'child_growth'
+    ) {
+      goalKind = d.goalKind
+    }
+    if (typeof d.useCustomOverride === 'boolean') useCustomOverride = d.useCustomOverride
+    if (typeof d.customCalories === 'number' && Number.isFinite(d.customCalories)) customCalories = d.customCalories
+    if (typeof d.customProteinG === 'number' && Number.isFinite(d.customProteinG)) customProteinG = d.customProteinG
+    if (typeof d.customCarbsG === 'number' && Number.isFinite(d.customCarbsG)) customCarbsG = d.customCarbsG
+    if (typeof d.customFatG === 'number' && Number.isFinite(d.customFatG)) customFatG = d.customFatG
+    if (typeof d.customFiberG === 'number' && Number.isFinite(d.customFiberG)) customFiberG = d.customFiberG
+    if (d.diabetesDraft && typeof d.diabetesDraft === 'object') {
+      diabetesDraft = rehydrateDiabetesDraft(d.diabetesDraft)
+    }
+    if (d.dietaryDraft && typeof d.dietaryDraft === 'object') {
+      dietaryDraft = rehydrateDietaryInstructionsDraft(d.dietaryDraft)
+    }
+    syncDisplayFromCanonical()
+  }
+
+  function updateServerSnapshotFields(patch: Partial<ProfileFormDraft>) {
+    if (!serverSnapshotJson) return
+    try {
+      const parsed = JSON.parse(serverSnapshotJson) as ProfileFormDraft
+      const next = { ...parsed, ...patch }
+      serverSnapshotJson = serializeProfileForCompare(next)
+    } catch {
+      serverSnapshotJson = serializeProfileForCompare(buildProfileDraft())
+    }
+  }
+
+  const profileDraftKey = $derived(
+    appState.user && myMember ? `profile:${appState.user.id}:${myMember.id}` : null,
+  )
+  const currentProfileDraft = $derived<ProfileFormDraft>(buildProfileDraft())
+  const currentProfileDraftJson = $derived(serializeProfileForCompare(currentProfileDraft))
+  const hasUnsavedChanges = $derived(
+    Boolean(
+      canEditProfile && hydratedMemberId && serverSnapshotJson && currentProfileDraftJson !== serverSnapshotJson,
+    ),
+  )
 
   const DELIVERY_LABELS: Record<string, string> = {
     mdi: 'MDI / Pens',
@@ -252,7 +379,49 @@
         : String(Math.round(weightKg * 10) / 10)
   }
 
-  function hydrateFromMember(m: HouseholdMemberDTO) {
+  function computeMemberCustomOverrideState(m: HouseholdMemberDTO) {
+    const mBirthYear = m.birthYear ?? (m.role === 'child' ? new Date().getFullYear() - 8 : 1990)
+    const mBirthDate = m.birthDate ?? ''
+    const mSex = m.sex ?? 'unspecified'
+    const mHeightCm = m.heightCm && m.heightCm > 40 ? m.heightCm : m.role === 'child' ? 128 : 175
+    const mWeightKg = m.weightKg && m.weightKg > 8 ? m.weightKg : m.role === 'child' ? 27 : 80
+    const mActivityLevel = m.activityLevel ?? 'moderate'
+    const mGoalKind = m.role === 'child' ? 'child_growth' : (m.goalKind ?? 'maintain')
+    const age = Math.max(
+      2,
+      computeAgeYearsFromBirthDate(mBirthDate) ?? (new Date().getFullYear() - mBirthYear),
+    )
+    const formula = calculateDailyTargets({
+      ageYears: age,
+      sex: mSex,
+      heightCm: mHeightCm,
+      weightKg: mWeightKg,
+      bodyFatPct: !isMemberChild(m) && m.bodyFatPct != null ? m.bodyFatPct : null,
+      activityLevel: mActivityLevel,
+      goal: m.role === 'child' ? 'child_growth' : mGoalKind,
+      isChild: isMemberChild(m),
+    })
+
+    const savedCal = m.dailyCalorieTarget ?? formula.dailyCalories
+    const savedPro = m.dailyProteinTargetG ?? formula.proteinG
+    const savedCarb = m.dailyCarbsTargetG ?? formula.carbsG
+    const savedFat = m.dailyFatTargetG ?? formula.fatG
+    const savedFib = m.dailyFiberTargetG ?? formula.fiberG
+
+    const hasExplicitStats = m.heightCm !== null && m.weightKg !== null
+    const diverges =
+      hasExplicitStats &&
+      !isMemberChild(m) &&
+      (Math.abs(savedCal - formula.dailyCalories) > 25 ||
+        Math.abs(savedPro - formula.proteinG) > 10 ||
+        Math.abs(savedCarb - formula.carbsG) > 10 ||
+        Math.abs(savedFat - formula.fatG) > 6 ||
+        Math.abs(savedFib - formula.fiberG) > 4)
+
+    return { savedCal, savedPro, savedCarb, savedFat, savedFib, diverges }
+  }
+
+  function syncProfileFormFromMember(m: HouseholdMemberDTO) {
     displayName = m.displayName || appState.user?.name || ''
     birthYear = m.birthYear ?? (m.role === 'child' ? new Date().getFullYear() - 8 : 1990)
     birthDate = m.birthDate ?? ''
@@ -264,42 +433,58 @@
     bodyFatPctStr = !isMemberChild(m) && m.bodyFatPct ? String(m.bodyFatPct) : ''
     syncDisplayFromCanonical()
 
-    // Check if member currently has custom targets diverging from formula
-    const age = Math.max(2, new Date().getFullYear() - birthYear)
-    const formula = calculateDailyTargets({
-      ageYears: age,
-      sex,
-      heightCm,
-      weightKg,
-      activityLevel,
-      goal: m.role === 'child' ? 'child_growth' : goalKind,
-      isChild: isMemberChild(m),
-    })
-
-    const savedCal = m.dailyCalorieTarget ?? formula.dailyCalories
-    const savedPro = m.dailyProteinTargetG ?? formula.proteinG
-    const savedCarb = m.dailyCarbsTargetG ?? formula.carbsG
-    const savedFat = m.dailyFatTargetG ?? formula.fatG
-    const savedFib = m.dailyFiberTargetG ?? formula.fiberG
-
+    const { savedCal, savedPro, savedCarb, savedFat, savedFib, diverges } =
+      computeMemberCustomOverrideState(m)
     customCalories = savedCal
     customProteinG = savedPro
     customCarbsG = savedCarb
     customFatG = savedFat
     customFiberG = savedFib
-
-    const hasExplicitStats = m.heightCm !== null && m.weightKg !== null
-    const diverges =
-      hasExplicitStats &&
-      !isMemberChild(m) &&
-      (Math.abs(savedCal - formula.dailyCalories) > 25 ||
-        Math.abs(savedPro - formula.proteinG) > 10 ||
-        Math.abs(savedCarb - formula.carbsG) > 10 ||
-        Math.abs(savedFat - formula.fatG) > 6 ||
-        Math.abs(savedFib - formula.fiberG) > 4)
     useCustomOverride = diverges
     diabetesDraft = createDiabetesDraft(m.diabetesProfileJson)
     dietaryDraft = createDietaryInstructionsDraft(resolveEffectiveDietaryInstructions(m))
+  }
+
+  function hydrateFromMember(m: HouseholdMemberDTO) {
+    syncProfileFormFromMember(m)
+
+    const serverSnap = serializeProfileForCompare(buildProfileDraft())
+    serverSnapshotJson = serverSnap
+    restoredFromDraft = false
+
+    const uid = appState.user?.id
+    if (canEditProfile && uid) {
+      const key = `profile:${uid}:${m.id}`
+      const savedDraft = loadDraft<{ baseSnapshotJson: string; draft: ProfileFormDraft }>(key, {
+        userId: uid,
+      })
+      if (savedDraft?.data?.draft && savedDraft.data.baseSnapshotJson === serverSnap) {
+        applyProfileDraft(savedDraft.data.draft)
+        if (serializeProfileForCompare(buildProfileDraft()) !== serverSnap) {
+          restoredFromDraft = true
+        } else {
+          clearDraft(key)
+        }
+      } else if (savedDraft) {
+        clearDraft(key)
+      }
+    }
+  }
+
+  function discardUnsavedDraft() {
+    if (!myMember) return
+    if (profileDraftKey) clearDraft(profileDraftKey)
+    restoredFromDraft = false
+    hydrateFromMember(myMember)
+  }
+
+  function handleBirthDateInput() {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(birthDate)) {
+      const yr = Number(birthDate.slice(0, 4))
+      if (Number.isFinite(yr) && yr >= 1900 && yr <= new Date().getFullYear()) {
+        birthYear = yr
+      }
+    }
   }
 
   $effect(() => {
@@ -308,6 +493,33 @@
       hydrateFromMember(myMember)
     } else if (!myMember && hydratedMemberId) {
       hydratedMemberId = null
+      serverSnapshotJson = ''
+      restoredFromDraft = false
+    }
+  })
+
+  $effect(() => {
+    const key = profileDraftKey
+    const hydrated = hydratedMemberId
+    const uid = appState.user?.id
+    if (!key || !hydrated || !serverSnapshotJson || !uid || !canEditProfile) return
+    const draft = currentProfileDraft
+    const draftJson = currentProfileDraftJson
+    if (draftJson !== serverSnapshotJson) {
+      saveDraft(
+        key,
+        {
+          baseSnapshotJson: serverSnapshotJson,
+          draft: {
+            ...draft,
+            diabetesDraft: rehydrateDiabetesDraft(draft.diabetesDraft),
+          },
+        },
+        { userId: uid },
+      )
+    } else {
+      clearDraft(key)
+      if (restoredFromDraft) restoredFromDraft = false
     }
   })
 
@@ -348,7 +560,7 @@
   }
 
   const parsedBodyFatPct = $derived.by((): number | null => {
-    const trimmed = bodyFatPctStr.trim()
+    const trimmed = (toDraftNumericString(bodyFatPctStr) ?? '').trim()
     if (!trimmed) return null
     const n = Number(trimmed)
     if (!Number.isFinite(n) || n < 3 || n > 60) return null
@@ -356,6 +568,8 @@
   })
 
   const ageYears = $derived.by(() => {
+    const fromDate = computeAgeYearsFromBirthDate(birthDate)
+    if (fromDate !== null) return Math.max(2, fromDate)
     const yr = Number(birthYear)
     const nowYr = new Date().getFullYear()
     if (!Number.isFinite(yr) || yr < 1900 || yr > nowYr) return 34
@@ -450,6 +664,19 @@
       // 1. Update Member Biometrics & Clinical Targets
       const derivedYear = birthDate && /^\d{4}-\d{2}-\d{2}$/.test(birthDate) ? Number(birthDate.slice(0, 4)) : Number(birthYear)
       const safeBirthYear = Math.max(1900, Math.min(new Date().getFullYear(), Math.round(derivedYear || 1990)))
+      birthYear = safeBirthYear
+      let dietaryChanged = false
+      if (serverSnapshotJson) {
+        try {
+          const snap = JSON.parse(serverSnapshotJson) as Partial<ProfileFormDraft>
+          dietaryChanged =
+            JSON.stringify(normalizeDietaryDraftForCompare(dietaryDraft)) !==
+            JSON.stringify(normalizeDietaryDraftForCompare(snap.dietaryDraft))
+        } catch {
+          dietaryChanged = true
+        }
+      }
+
       const memberPatch: Record<string, unknown> = {
         displayName: trimmedName,
         birthYear: safeBirthYear,
@@ -461,6 +688,9 @@
         activityLevel,
         goalKind: isPediatric ? 'child_growth' : goalKind,
         diabetesProfileJson: buildDiabetesProfilePayload(diabetesDraft),
+        ...(dietaryChanged
+          ? { dietaryInstructionsJson: buildDietaryInstructionsPayload(dietaryDraft) }
+          : {}),
       }
 
       if (!isPediatric && useCustomOverride) {
@@ -492,9 +722,7 @@
         throw new Error(memberData.error ?? `Could not save profile (HTTP ${memberRes.status})`)
       }
       if (memberData.member) {
-        dietaryDraft = createDietaryInstructionsDraft(
-          resolveEffectiveDietaryInstructions(memberData.member),
-        )
+        syncProfileFormFromMember(memberData.member)
       }
 
       // 2. Sync Account Display Name + Theme + Unit System via PATCH /api/auth/me
@@ -522,6 +750,10 @@
         window.localStorage.setItem(`meal-plan:dismiss-starter-profile-banner:v1:${myMember.id}`, '1')
       }
 
+      serverSnapshotJson = serializeProfileForCompare(buildProfileDraft())
+      if (profileDraftKey) clearDraft(profileDraftKey)
+      restoredFromDraft = false
+
       await appState.refreshSession()
       appState.pushToast(
         isPediatric
@@ -545,10 +777,12 @@
         diabetesProfileJson: buildDiabetesProfilePayload(diabetesDraft),
       })
       if (res.member) {
+        diabetesDraft = createDiabetesDraft(res.member.diabetesProfileJson)
         dietaryDraft = createDietaryInstructionsDraft(
           resolveEffectiveDietaryInstructions(res.member),
         )
       }
+      updateServerSnapshotFields({ diabetesDraft, dietaryDraft })
       await appState.refreshSession()
       appState.pushToast('Saved Diabetes & Blood Sugar Profile', 'success')
     } catch (err) {
@@ -570,6 +804,7 @@
           resolveEffectiveDietaryInstructions(res.member),
         )
       }
+      updateServerSnapshotFields({ dietaryDraft })
       await appState.refreshSession()
       appState.pushToast('Saved Dietary Instructions (AI-Safe Summary)', 'success')
     } catch (err) {
@@ -594,6 +829,7 @@
           resolveEffectiveDietaryInstructions(res.member),
         )
       }
+      updateServerSnapshotFields({ dietaryDraft })
       await appState.refreshSession()
       appState.pushToast('Regenerated Dietary Instructions from your profile', 'success')
     } catch (err) {
@@ -646,14 +882,79 @@
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean
         error?: string
+        member?: HouseholdMemberDTO
         targetCalculation?: { dailyCalories?: number; proteinG?: number }
       }
       if (!res.ok || data.ok === false) {
         throw new Error(data.error ?? `Weigh-in failed (HTTP ${res.status})`)
       }
 
-      weightKg = nextKg
-      weightLbs = kgToLbs(nextKg)
+      const nextServerWeightKg =
+        data.member?.weightKg && data.member.weightKg > 8 ? data.member.weightKg : nextKg
+      weightKg = nextServerWeightKg
+      weightLbs = kgToLbs(nextServerWeightKg)
+      const submittedCustomOverrides = !isPediatric && useCustomOverride
+      const overrideBaseline = data.member
+        ? computeMemberCustomOverrideState(data.member)
+        : null
+      if (isPediatric) {
+        useCustomOverride = false
+      } else if (overrideBaseline) {
+        customCalories = overrideBaseline.savedCal
+        customProteinG = overrideBaseline.savedPro
+        customCarbsG = overrideBaseline.savedCarb
+        customFatG = overrideBaseline.savedFat
+        customFiberG = overrideBaseline.savedFib
+        useCustomOverride = overrideBaseline.diverges
+      }
+      let previousServerDietaryJson = ''
+      try {
+        const parsed = JSON.parse(serverSnapshotJson) as ProfileFormDraft
+        previousServerDietaryJson = JSON.stringify(
+          normalizeDietaryDraftForCompare(parsed.dietaryDraft),
+        )
+      } catch {
+        // ignore
+      }
+      const currentDietaryJson = JSON.stringify(normalizeDietaryDraftForCompare(dietaryDraft))
+      const hasUnsavedDietaryEdits =
+        Boolean(previousServerDietaryJson) && currentDietaryJson !== previousServerDietaryJson
+      const nextServerDietary = data.member
+        ? createDietaryInstructionsDraft(resolveEffectiveDietaryInstructions(data.member))
+        : null
+      if (nextServerDietary && !hasUnsavedDietaryEdits) {
+        dietaryDraft = nextServerDietary
+      }
+      const nextServerBodyFatStr =
+        data.member && !isMemberChild(data.member) && data.member.bodyFatPct != null
+          ? String(data.member.bodyFatPct)
+          : parsedBodyFatPct != null
+            ? String(parsedBodyFatPct)
+            : ''
+      updateServerSnapshotFields({
+        weightKg: nextServerWeightKg,
+        bodyFatPctStr: nextServerBodyFatStr,
+        ...(overrideBaseline
+          ? {
+              useCustomOverride: overrideBaseline.diverges,
+              customCalories: overrideBaseline.savedCal,
+              customProteinG: overrideBaseline.savedPro,
+              customCarbsG: overrideBaseline.savedCarb,
+              customFatG: overrideBaseline.savedFat,
+              customFiberG: overrideBaseline.savedFib,
+            }
+          : submittedCustomOverrides
+            ? {
+                useCustomOverride: true,
+                customCalories: effectiveTargets.dailyCalories,
+                customProteinG: effectiveTargets.proteinG,
+                customCarbsG: effectiveTargets.carbsG,
+                customFatG: effectiveTargets.fatG,
+                customFiberG: effectiveTargets.fiberG,
+              }
+            : { useCustomOverride: false }),
+        ...(nextServerDietary ? { dietaryDraft: nextServerDietary } : {}),
+      })
       await appState.refreshSession()
 
       const displayWeight =
@@ -694,15 +995,42 @@
     </div>
 
     {#if canEditProfile}
-      <Button type="button" size="sm" variant="primary" disabled={savingProfile} onclick={saveProfileAndTargets}>
-        {#if savingProfile}
-          <Loader2 class="h-3.5 w-3.5 animate-spin" /> Saving...
-        {:else}
-          <Save class="h-3.5 w-3.5" /> Save My Profile &amp; Targets
+      <div class="flex items-center gap-2">
+        {#if hasUnsavedChanges}
+          <Badge tone="warning">Unsaved changes</Badge>
         {/if}
-      </Button>
+        <Button type="button" size="sm" variant="primary" disabled={savingProfile} onclick={saveProfileAndTargets}>
+          {#if savingProfile}
+            <Loader2 class="h-3.5 w-3.5 animate-spin" /> Saving...
+          {:else}
+            <Save class="h-3.5 w-3.5" /> Save My Profile &amp; Targets
+          {/if}
+        </Button>
+      </div>
     {/if}
   </div>
+
+  {#if canEditProfile && hasUnsavedChanges}
+    <div class="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-xs">
+      <span class="font-medium text-fg">
+        {restoredFromDraft
+          ? 'Restored your unsaved profile edits from before the reload. Click Save to persist them to your account.'
+          : 'You have unsaved profile edits (protected locally if the page reloads).'}
+      </span>
+      <div class="flex items-center gap-2 shrink-0">
+        <Button type="button" size="sm" variant="ghost" disabled={savingProfile} onclick={discardUnsavedDraft}>
+          Discard
+        </Button>
+        <Button type="button" size="sm" variant="primary" disabled={savingProfile} onclick={saveProfileAndTargets}>
+          {#if savingProfile}
+            <Loader2 class="h-3.5 w-3.5 animate-spin" /> Saving...
+          {:else}
+            <Save class="h-3.5 w-3.5" /> Save Now
+          {/if}
+        </Button>
+      </div>
+    </div>
+  {/if}
 
   <!-- ========================================================================
        CARD 1: APPEARANCE & UNITS (ACCOUNT-SYNCED ACROSS DESKTOP & ANDROID)
@@ -886,6 +1214,8 @@
             <input
               type="date"
               bind:value={birthDate}
+              oninput={handleBirthDateInput}
+              onchange={handleBirthDateInput}
               disabled={!canEditProfile}
               class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg disabled:opacity-60"
             />
@@ -917,6 +1247,7 @@
                     max="8"
                     bind:value={heightFeet}
                     oninput={handleImperialHeightChange}
+                    onchange={handleImperialHeightChange}
                     disabled={!canEditProfile}
                     aria-label="Height feet"
                     class="h-9 w-full rounded-lg border border-input bg-surface-raised pl-2.5 pr-6 text-fg tabular-nums disabled:opacity-60"
@@ -931,6 +1262,7 @@
                     step="any"
                     bind:value={heightInches}
                     oninput={handleImperialHeightChange}
+                    onchange={handleImperialHeightChange}
                     disabled={!canEditProfile}
                     aria-label="Height inches"
                     class="h-9 w-full rounded-lg border border-input bg-surface-raised pl-2.5 pr-6 text-fg tabular-nums disabled:opacity-60"
@@ -954,6 +1286,7 @@
                 step="any"
                 bind:value={heightCm}
                 oninput={handleMetricHeightChange}
+                onchange={handleMetricHeightChange}
                 disabled={!canEditProfile}
                 class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg tabular-nums disabled:opacity-60"
               />
@@ -974,6 +1307,7 @@
                 step="any"
                 bind:value={weightLbs}
                 oninput={handleImperialWeightChange}
+                onchange={handleImperialWeightChange}
                 disabled={!canEditProfile}
                 class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg tabular-nums disabled:opacity-60"
               />
@@ -991,6 +1325,7 @@
                 step="0.2"
                 bind:value={weightKg}
                 oninput={handleMetricWeightChange}
+                onchange={handleMetricWeightChange}
                 disabled={!canEditProfile}
                 class="h-9 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg tabular-nums disabled:opacity-60"
               />

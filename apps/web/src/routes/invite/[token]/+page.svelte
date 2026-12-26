@@ -5,6 +5,7 @@
   import { Button, Card, Tabs, TabsList, TabsTrigger } from '@meal-plan/ui'
   import { AlertTriangle, CheckCircle2, Loader2, LogOut, Users } from '@lucide/svelte'
   import { api } from '$lib/client/api'
+  import { clearAllDrafts } from '$lib/client/draft-storage'
   import { appState } from '$lib/client/state.svelte'
 
   const token = $derived(page.params.token ?? '')
@@ -75,6 +76,7 @@
       const res = await api.acceptInvite(token)
       if (!res.ok) throw new Error(res.error ?? 'Could not accept invitation')
       accepted = true
+      clearAllDrafts()
       await appState.refreshSession()
       appState.pushToast('Joined household successfully!', 'success')
       setTimeout(() => {
@@ -90,8 +92,10 @@
   async function signOutForInvite() {
     loading = true
     errorMsg = null
+    clearAllDrafts()
     try {
       await api.logout()
+      appState.clearSession()
       await appState.refreshSession()
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : 'Failed to sign out'
@@ -116,6 +120,7 @@
         if (!reg.ok) throw new Error(reg.error ?? 'Registration failed')
         // POST /api/auth/register atomically claims the invite and joins the household
         accepted = true
+        clearAllDrafts()
         await appState.refreshSession()
         appState.pushToast('Account created and joined household!', 'success')
         setTimeout(() => {
@@ -124,6 +129,7 @@
       } else {
         const log = await api.login({ email: targetEmail, password })
         if (!log.ok) throw new Error(log.error ?? 'Sign in failed')
+        clearAllDrafts()
         await appState.refreshSession()
         await acceptNow()
       }
