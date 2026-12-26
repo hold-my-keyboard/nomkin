@@ -4,7 +4,7 @@ import {
   userIdentities,
   users,
 } from '@meal-plan/db'
-import { and, count, eq, isNull, sql } from 'drizzle-orm'
+import { and, asc, count, eq, isNull, sql } from 'drizzle-orm'
 import { bindPendingHouseholdMembers } from '../auth'
 import { ensureDefaultHouseholdCookbook } from '../cookbooks'
 import { getDb } from '../db'
@@ -13,6 +13,17 @@ import { ApiError } from '../http'
 import type { OidcProviderConfig, VerifiedExternalIdentity } from './types'
 
 export type ExternalUserRecord = typeof users.$inferSelect
+
+export interface ExternalIdentityLinkRecord {
+  id: string
+  userId: string
+  providerId: string
+  issuer: string
+  subject: string
+  email: string | null
+  createdAt: Date
+  lastLoginAt: Date
+}
 
 export interface ExternalIdentityStore {
   findLinkedIdentity(issuer: string, subject: string): Promise<{
@@ -29,6 +40,8 @@ export interface ExternalIdentityStore {
     },
   ): Promise<void>
   findUserByEmail(normalizedEmail: string): Promise<ExternalUserRecord | null>
+  findUserById(userId: string, opts?: { forUpdate?: boolean }): Promise<ExternalUserRecord | null>
+  listIdentitiesForUser(userId: string): Promise<ExternalIdentityLinkRecord[]>
   insertIdentityLink(values: {
     userId: string
     providerId: string
@@ -37,7 +50,8 @@ export interface ExternalIdentityStore {
     email: string | null
     profileJson: Record<string, unknown>
     now: Date
-  }): Promise<void>
+  }): Promise<string>
+  deleteIdentityLink(userId: string, identityId: string): Promise<boolean>
   updateUser(
     userId: string,
     patch: Partial<Pick<ExternalUserRecord, 'isAdmin' | 'avatarUrl' | 'updatedAt'>>,
@@ -61,6 +75,41 @@ export interface ResolveExternalIdentityResult {
   isNewUser: boolean
   linkedExistingAccount: boolean
   autoJoinedHousehold: boolean
+}
+
+export interface LinkExternalIdentityResult {
+  user: ExternalUserRecord
+  identityId: string
+  alreadyLinked: boolean
+}
+
+export interface UnlinkExternalIdentityResult {
+  unlinkedId: string
+  remainingCount: number
+}
+
+export function canUnlinkIdentity(params: {
+  hasPassword: boolean
+  identities: Array<{ id: string; providerId: string }>
+  targetIdentityId: string
+  enabledProviderIds?: ReadonlySet<string>
+}): boolean {
+  if (params.hasPassword) return true
+  const remaining = params.identities.filter((row) => row.id !== params.targetIdentityId)
+  if (params.enabledProviderIds) {
+    return remaining.some((row) => params.enabledProviderIds!.has(row.providerId))
+  }
+  return remaining.length > 0
+}
+
+function isUniqueConstraintViolation(err: unknown): boolean {
+  let cur: unknown = err
+  for (let depth = 0; depth < 4 && cur && typeof cur === 'object'; depth++) {
+    const rec = cur as { code?: unknown; cause?: unknown }
+    if (rec.code === '23505') return true
+    cur = rec.cause
+  }
+  return false
 }
 
 function matchesAdminGroups(
@@ -111,17 +160,52 @@ function createDrizzleStore(
         .limit(1)
       return row ?? null
     },
+    async findUserById(userId, opts) {
+      const baseQuery = tx.select().from(users).where(eq(users.id, userId)).limit(1)
+      const [row] = opts?.forUpdate ? await baseQuery.for('update') : await baseQuery
+      return row ?? null
+    },
+    async listIdentitiesForUser(userId) {
+      return tx
+        .select({
+          id: userIdentities.id,
+          userId: userIdentities.userId,
+          providerId: userIdentities.providerId,
+          issuer: userIdentities.issuer,
+          subject: userIdentities.subject,
+          email: userIdentities.email,
+          createdAt: userIdentities.createdAt,
+          lastLoginAt: userIdentities.lastLoginAt,
+        })
+        .from(userIdentities)
+        .where(eq(userIdentities.userId, userId))
+        .orderBy(asc(userIdentities.createdAt))
+    },
     async insertIdentityLink(values) {
-      await tx.insert(userIdentities).values({
-        userId: values.userId,
-        providerId: values.providerId,
-        issuer: values.issuer,
-        subject: values.subject,
-        email: values.email,
-        profileJson: values.profileJson,
-        createdAt: values.now,
-        lastLoginAt: values.now,
-      })
+      const [created] = await tx
+        .insert(userIdentities)
+        .values({
+          userId: values.userId,
+          providerId: values.providerId,
+          issuer: values.issuer,
+          subject: values.subject,
+          email: values.email,
+          profileJson: values.profileJson,
+          createdAt: values.now,
+          lastLoginAt: values.now,
+        })
+        .returning({ id: userIdentities.id })
+      if (!created) {
+        throw new ApiError(500, 'Failed to store SSO identity link')
+      }
+      return created.id
+    },
+    async deleteIdentityLink(userId, identityId) {
+      const deleted = await tx
+        .delete(userIdentities)
+        .where(and(eq(userIdentities.id, identityId), eq(userIdentities.userId, userId)))
+        .returning({ id: userIdentities.id })
+      return deleted.length > 0
     },
     async updateUser(userId, patch) {
       const [updated] = await tx
@@ -397,4 +481,195 @@ export async function resolveExternalIdentity(params: {
     linkedExistingAccount: res.linkedExistingAccount,
     autoJoinedHousehold: bound.length > 0,
   }
+}
+
+async function linkWithStore(params: {
+  store: ExternalIdentityStore
+  userId: string
+  identity: VerifiedExternalIdentity
+  config: OidcProviderConfig
+}): Promise<LinkExternalIdentityResult> {
+  const { store, userId, identity, config } = params
+  const now = new Date()
+  const normalizedEmail = identity.email?.trim().toLowerCase() || null
+  const syncAdminGroups = config.adminGroups.length > 0
+  const inAdminGroup = matchesAdminGroups(config, identity)
+  const profileJson = compactIdentityProfile(identity)
+
+  const syncUserFields = async (userRow: ExternalUserRecord): Promise<ExternalUserRecord> => {
+    const patch: Partial<Pick<ExternalUserRecord, 'isAdmin' | 'avatarUrl' | 'updatedAt'>> = {}
+    if (syncAdminGroups && Boolean(userRow.isAdmin) !== inAdminGroup) {
+      patch.isAdmin = inAdminGroup
+    }
+    if (!userRow.avatarUrl && identity.avatarUrl) {
+      patch.avatarUrl = identity.avatarUrl
+    }
+    if (Object.keys(patch).length === 0) return userRow
+    patch.updatedAt = now
+    return (await store.updateUser(userRow.id, patch)) ?? userRow
+  }
+
+  const user = await store.findUserById(userId, { forUpdate: true })
+  if (!user) {
+    throw new ApiError(404, 'User account not found', { code: 'SSO_USER_NOT_FOUND' })
+  }
+
+  const existing = await store.findLinkedIdentity(identity.issuer, identity.subject)
+  if (existing) {
+    if (existing.user.id !== userId) {
+      throw new ApiError(409, 'This SSO account is already linked to another Nomkin user.', {
+        code: 'SSO_IDENTITY_ALREADY_LINKED',
+      })
+    }
+    await store.updateLinkedIdentity(existing.identityId, {
+      providerId: config.id,
+      email: normalizedEmail,
+      profileJson,
+      lastLoginAt: now,
+    })
+    const syncedUser = await syncUserFields(user)
+    return {
+      user: syncedUser,
+      identityId: existing.identityId,
+      alreadyLinked: true,
+    }
+  }
+
+  const userLinks = await store.listIdentitiesForUser(userId)
+  const normalizedIssuer = identity.issuer.replace(/\/+$/, '')
+  if (
+    userLinks.some(
+      (row) => row.providerId === config.id || row.issuer.replace(/\/+$/, '') === normalizedIssuer,
+    )
+  ) {
+    throw new ApiError(
+      409,
+      'This SSO provider is already linked to your account. Disconnect it first to connect a different login.',
+      { code: 'SSO_PROVIDER_ALREADY_LINKED' },
+    )
+  }
+
+  let identityId: string
+  try {
+    identityId = await store.insertIdentityLink({
+      userId,
+      providerId: config.id,
+      issuer: identity.issuer,
+      subject: identity.subject,
+      email: normalizedEmail,
+      profileJson,
+      now,
+    })
+  } catch (err) {
+    if (isUniqueConstraintViolation(err)) {
+      throw new ApiError(409, 'This SSO account is already linked to another Nomkin user.', {
+        code: 'SSO_IDENTITY_ALREADY_LINKED',
+      })
+    }
+    throw err
+  }
+
+  const syncedUser = await syncUserFields(user)
+  return {
+    user: syncedUser,
+    identityId,
+    alreadyLinked: false,
+  }
+}
+
+export async function linkExternalIdentity(params: {
+  userId: string
+  identity: VerifiedExternalIdentity
+  config: OidcProviderConfig
+  db?: ReturnType<typeof getDb>
+  store?: ExternalIdentityStore
+}): Promise<LinkExternalIdentityResult> {
+  if (params.store) {
+    return linkWithStore({
+      store: params.store,
+      userId: params.userId,
+      identity: params.identity,
+      config: params.config,
+    })
+  }
+
+  const db = params.db ?? getDb()
+  return db.transaction(async (tx) =>
+    linkWithStore({
+      store: createDrizzleStore(tx, db),
+      userId: params.userId,
+      identity: params.identity,
+      config: params.config,
+    }),
+  )
+}
+
+async function unlinkWithStore(params: {
+  store: ExternalIdentityStore
+  userId: string
+  identityId: string
+  enabledProviderIds?: ReadonlySet<string>
+}): Promise<UnlinkExternalIdentityResult> {
+  const { store, userId, identityId, enabledProviderIds } = params
+  const user = await store.findUserById(userId, { forUpdate: true })
+  if (!user) {
+    throw new ApiError(404, 'User account not found', { code: 'SSO_USER_NOT_FOUND' })
+  }
+
+  const identities = await store.listIdentitiesForUser(userId)
+  const target = identities.find((row) => row.id === identityId)
+  if (!target) {
+    throw new ApiError(404, 'Linked SSO account not found', { code: 'SSO_IDENTITY_NOT_FOUND' })
+  }
+
+  const allowed = canUnlinkIdentity({
+    hasPassword: Boolean(user.passwordHash),
+    identities,
+    targetIdentityId: identityId,
+    enabledProviderIds,
+  })
+  if (!allowed) {
+    throw new ApiError(
+      400,
+      'Cannot disconnect your only sign-in method because this account does not have a password.',
+      { code: 'SSO_UNLINK_LAST_AUTH_METHOD' },
+    )
+  }
+
+  const deleted = await store.deleteIdentityLink(userId, identityId)
+  if (!deleted) {
+    throw new ApiError(404, 'Linked SSO account not found', { code: 'SSO_IDENTITY_NOT_FOUND' })
+  }
+
+  return {
+    unlinkedId: identityId,
+    remainingCount: identities.length - 1,
+  }
+}
+
+export async function unlinkExternalIdentity(params: {
+  userId: string
+  identityId: string
+  enabledProviderIds?: ReadonlySet<string>
+  db?: ReturnType<typeof getDb>
+  store?: ExternalIdentityStore
+}): Promise<UnlinkExternalIdentityResult> {
+  if (params.store) {
+    return unlinkWithStore({
+      store: params.store,
+      userId: params.userId,
+      identityId: params.identityId,
+      enabledProviderIds: params.enabledProviderIds,
+    })
+  }
+
+  const db = params.db ?? getDb()
+  return db.transaction(async (tx) =>
+    unlinkWithStore({
+      store: createDrizzleStore(tx, db),
+      userId: params.userId,
+      identityId: params.identityId,
+      enabledProviderIds: params.enabledProviderIds,
+    }),
+  )
 }

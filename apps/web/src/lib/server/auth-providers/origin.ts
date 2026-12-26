@@ -107,3 +107,71 @@ export function sanitizePostAuthRedirect(raw: string | null | undefined): string
     return '/'
   }
 }
+
+export function sanitizeLinkReturnPath(raw: string | null | undefined): string {
+  const safe = sanitizePostAuthRedirect(raw)
+  if (safe.startsWith('/settings/')) {
+    return safe
+  }
+  return '/settings/profile'
+}
+
+export function assertSameOriginMutation(
+  request: Request,
+  opts?: {
+    expectedOrigin?: string
+    env?: Record<string, string | undefined>
+    actionLabel?: string
+  },
+): void {
+  const label = opts?.actionLabel ?? 'SSO'
+  const fetchSite = request.headers.get('sec-fetch-site')?.trim().toLowerCase()
+  if (fetchSite === 'cross-site' || fetchSite === 'same-site') {
+    throw new ApiError(403, `Cross-site ${label} requests are not allowed`, {
+      code: 'SSO_ORIGIN_MISMATCH',
+    })
+  }
+
+  const rawOrigin = request.headers.get('origin')
+  if (rawOrigin === null) return
+
+  const normalized = normalizeOrigin(rawOrigin)
+  if (!normalized) {
+    throw new ApiError(403, `Cross-origin ${label} requests are not allowed`, {
+      code: 'SSO_ORIGIN_MISMATCH',
+    })
+  }
+
+  if (opts?.expectedOrigin) {
+    if (normalized !== opts.expectedOrigin) {
+      throw new ApiError(403, `Cross-origin ${label} requests are not allowed`, {
+        code: 'SSO_ORIGIN_MISMATCH',
+      })
+    }
+    return
+  }
+
+  const env = opts?.env ?? process.env
+  const allowed = getAllowedAppOrigins(env)
+  if (allowed.length > 0) {
+    const resolved = resolveOAuthOrigin(request, env)
+    if (resolved.needsRedirectTo || normalized !== resolved.origin) {
+      throw new ApiError(403, `Cross-origin ${label} requests are not allowed`, {
+        code: 'SSO_ORIGIN_MISMATCH',
+      })
+    }
+    return
+  }
+
+  let requestOrigin: string | null = null
+  try {
+    requestOrigin = new URL(request.url).origin
+  } catch {
+    requestOrigin = null
+  }
+  if (!requestOrigin || normalized !== requestOrigin) {
+    throw new ApiError(403, `Cross-origin ${label} requests are not allowed`, {
+      code: 'SSO_ORIGIN_MISMATCH',
+    })
+  }
+}

@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  assertSameOriginMutation,
+  canUnlinkIdentity,
   clearDiscoveryCache,
   clearJwksCache,
   createOidcDriver,
@@ -10,12 +12,16 @@ import {
   encodeOAuthStateCookie,
   generatePkcePair,
   getAllowedAppOrigins,
+  linkExternalIdentity,
   listPublicAuthProviders,
   loadAuthProviderConfigs,
+  OAUTH_STATE_COOKIE_NAME,
   resolveAllowedAppOrigin,
   resolveExternalIdentity,
   resolveOAuthOrigin,
+  sanitizeLinkReturnPath,
   sanitizePostAuthRedirect,
+  unlinkExternalIdentity,
   verifyOidcIdToken,
   type ExternalIdentityStore,
   type ExternalUserRecord,
@@ -24,6 +30,9 @@ import {
   type VerifiedExternalIdentity,
 } from '../src/lib/server/auth-providers'
 import { mapApiErrorCodeToSsoError, resolveSsoErrorMessage } from '../src/lib/shared/sso-errors'
+import { DELETE as deleteIdentityHandler } from '../src/routes/api/auth/identities/[identityId]/+server'
+import { GET as oauthCallbackHandler } from '../src/routes/api/auth/oauth/[provider]/callback/+server'
+import { POST as oauthLinkHandler } from '../src/routes/api/auth/oauth/[provider]/link/+server'
 import { GET as getAuthProvidersHandler } from '../src/routes/api/auth/providers/+server'
 
 function b64urlJson(obj: Record<string, unknown>): string {
@@ -91,11 +100,26 @@ async function signJwtEs256(
 
 function makeMemoryIdentityStore(initial?: {
   users?: ExternalUserRecord[]
-  links?: Array<{ id: string; userId: string; issuer: string; subject: string; providerId: string; email: string | null }>
+  links?: Array<{
+    id: string
+    userId: string
+    issuer: string
+    subject: string
+    providerId: string
+    email: string | null
+    createdAt?: Date
+    lastLoginAt?: Date
+  }>
   pendingEmails?: string[]
+  failInsertWithUniqueViolation?: boolean
 }) {
+  const defaultDate = new Date()
   const users: ExternalUserRecord[] = [...(initial?.users ?? [])]
-  const links = [...(initial?.links ?? [])]
+  const links = (initial?.links ?? []).map((l) => ({
+    ...l,
+    createdAt: l.createdAt ?? defaultDate,
+    lastLoginAt: l.lastLoginAt ?? defaultDate,
+  }))
   const pendingEmails = new Set((initial?.pendingEmails ?? []).map((e) => e.toLowerCase()))
   const householdsCreated: string[] = []
   const cookbooksEnsured: Array<{ householdId: string; userId: string }> = []
@@ -115,20 +139,47 @@ function makeMemoryIdentityStore(initial?: {
       if (link) {
         link.providerId = patch.providerId
         link.email = patch.email
+        link.lastLoginAt = patch.lastLoginAt
       }
     },
     async findUserByEmail(normalizedEmail) {
       return users.find((u) => u.email.toLowerCase() === normalizedEmail) ?? null
     },
+    async findUserById(userId) {
+      return users.find((u) => u.id === userId) ?? null
+    },
+    async listIdentitiesForUser(userId) {
+      return links.filter((l) => l.userId === userId).map((l) => ({ ...l }))
+    },
     async insertIdentityLink(values) {
+      if (
+        initial?.failInsertWithUniqueViolation ||
+        links.some((l) => l.issuer === values.issuer && l.subject === values.subject)
+      ) {
+        const err = new Error('duplicate key value violates unique constraint') as Error & {
+          code: string
+        }
+        err.code = '23505'
+        throw err
+      }
+      const id = `link-${seq++}`
       links.push({
-        id: `link-${seq++}`,
+        id,
         userId: values.userId,
         issuer: values.issuer,
         subject: values.subject,
         providerId: values.providerId,
         email: values.email,
+        createdAt: values.now,
+        lastLoginAt: values.now,
       })
+      return id
+    },
+    async deleteIdentityLink(userId, identityId) {
+      const idx = links.findIndex((l) => l.id === identityId && l.userId === userId)
+      if (idx < 0) return false
+      links.splice(idx, 1)
+      return true
     },
     async updateUser(userId, patch) {
       const user = users.find((u) => u.id === userId)
@@ -201,10 +252,12 @@ function makeBaseConfig(overrides?: Partial<OidcProviderConfig>): OidcProviderCo
 
 describe('Pluggable OIDC / SSO Auth Providers', () => {
   const savedEnv = { ...process.env }
+  const savedFetch = globalThis.fetch
 
   afterEach(() => {
     clearJwksCache()
     clearDiscoveryCache()
+    globalThis.fetch = savedFetch
     for (const key of Object.keys(process.env)) {
       if (!(key in savedEnv)) delete process.env[key]
     }
@@ -655,24 +708,33 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
 
   test('maps only fixed SSO error codes and rejects arbitrary phishing text', () => {
     expect(resolveSsoErrorMessage('state_expired')).toContain('expired')
-    expect(resolveSsoErrorMessage('email_link_disabled')).toContain('Sign in with your password')
+    expect(resolveSsoErrorMessage('email_link_disabled')).toContain('Settings → My Profile')
     expect(resolveSsoErrorMessage('email_link_password_account')).toContain(
       'cannot be linked automatically',
     )
+    expect(resolveSsoErrorMessage('email_link_password_account')).toContain('Settings → My Profile')
     expect(resolveSsoErrorMessage('email_link_unverified')).toContain(
       'Sign in with the SSO provider that you used to create this account.',
     )
     expect(resolveSsoErrorMessage('email_link_unverified')).not.toContain('password')
+    expect(resolveSsoErrorMessage('link_auth_required')).toContain('Sign in')
+    expect(resolveSsoErrorMessage('link_session_mismatch')).toContain('session changed')
+    expect(resolveSsoErrorMessage('identity_already_linked')).toContain('another Nomkin user')
+    expect(resolveSsoErrorMessage('provider_already_linked')).toContain('Disconnect it first')
     expect(resolveSsoErrorMessage('Call 555-0199 now')).toBeNull()
     expect(mapApiErrorCodeToSsoError('SSO_EMAIL_LINK_DISABLED')).toBe('email_link_disabled')
     expect(mapApiErrorCodeToSsoError('SSO_EMAIL_LINK_PASSWORD_ACCOUNT')).toBe(
       'email_link_password_account',
     )
     expect(mapApiErrorCodeToSsoError('SSO_EMAIL_LINK_UNVERIFIED')).toBe('email_link_unverified')
+    expect(mapApiErrorCodeToSsoError('SSO_LINK_AUTH_REQUIRED')).toBe('link_auth_required')
+    expect(mapApiErrorCodeToSsoError('SSO_LINK_SESSION_MISMATCH')).toBe('link_session_mismatch')
+    expect(mapApiErrorCodeToSsoError('SSO_IDENTITY_ALREADY_LINKED')).toBe('identity_already_linked')
+    expect(mapApiErrorCodeToSsoError('SSO_PROVIDER_ALREADY_LINKED')).toBe('provider_already_linked')
     expect(mapApiErrorCodeToSsoError('UNKNOWN')).toBe('auth_failed')
   })
 
-  test('signs, verifies, rejects tampered and expired OAuth state cookies', () => {
+  test('signs, verifies, rejects tampered and expired OAuth state cookies for login and link modes', () => {
     const secret = 'test-oauth-state-secret-32-chars-minimum'
     const nowSec = 1_800_000_000
     const encoded = encodeOAuthStateCookie(
@@ -689,12 +751,111 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
     )
 
     const decoded = decodeOAuthStateCookie(encoded, secret, nowSec)
+    expect(decoded?.mode).toBe('login')
+    expect(decoded?.linkUserId).toBeNull()
     expect(decoded?.providerId).toBe('authentik')
     expect(decoded?.next).toBe('/meals')
 
     expect(decodeOAuthStateCookie(`${encoded}x`, secret, nowSec)).toBeNull()
     expect(decodeOAuthStateCookie(encoded, 'wrong-secret', nowSec)).toBeNull()
     expect(decodeOAuthStateCookie(encoded, secret, nowSec + 601)).toBeNull()
+
+    // Link mode requires linkUserId and preserves mode + linkUserId
+    expect(() =>
+      encodeOAuthStateCookie(
+        {
+          mode: 'link',
+          linkUserId: null,
+          providerId: 'authentik',
+          state: 's',
+          nonce: 'n',
+          codeVerifier: 'v',
+          redirectUri: 'https://nomkin.mannsion.me/api/auth/oauth/authentik/callback',
+          next: '/settings/profile',
+          exp: nowSec + 600,
+        },
+        secret,
+      ),
+    ).toThrow('linkUserId')
+
+    const linkEncoded = encodeOAuthStateCookie(
+      {
+        mode: 'link',
+        linkUserId: 'user-123',
+        providerId: 'authentik',
+        state: 'state-link',
+        nonce: 'nonce-link',
+        codeVerifier: 'verifier-link',
+        redirectUri: 'https://nomkin.mannsion.me/api/auth/oauth/authentik/callback',
+        next: '/settings/profile',
+        exp: nowSec + 600,
+      },
+      secret,
+    )
+    const linkDecoded = decodeOAuthStateCookie(linkEncoded, secret, nowSec)
+    expect(linkDecoded?.mode).toBe('link')
+    expect(linkDecoded?.linkUserId).toBe('user-123')
+    expect(linkDecoded?.next).toBe('/settings/profile')
+
+    // Link return path sanitization restricts redirects to /settings/*
+    expect(sanitizeLinkReturnPath('/settings/profile')).toBe('/settings/profile')
+    expect(sanitizeLinkReturnPath('/settings/family?tab=1')).toBe('/settings/family?tab=1')
+    expect(sanitizeLinkReturnPath('/')).toBe('/settings/profile')
+    expect(sanitizeLinkReturnPath('/login')).toBe('/settings/profile')
+    expect(sanitizeLinkReturnPath('/invite/abc')).toBe('/settings/profile')
+    expect(sanitizeLinkReturnPath('//evil.com/settings/profile')).toBe('/settings/profile')
+    expect(sanitizeLinkReturnPath('/settings/../evil')).toBe('/settings/profile')
+  })
+
+  test('assertSameOriginMutation blocks cross-site and cross-origin requests while permitting same-origin', () => {
+    const env = { APP_URLS: 'https://nomkin.mannsion.me,https://meal.home.lab' }
+
+    const okReq = new Request('http://mealplan-web:3000/api/auth/identities/id-1', {
+      method: 'DELETE',
+      headers: {
+        'x-forwarded-proto': 'https',
+        'x-forwarded-host': 'meal.home.lab',
+        origin: 'https://meal.home.lab',
+        'sec-fetch-site': 'same-origin',
+      },
+    })
+    expect(() => assertSameOriginMutation(okReq, { env })).not.toThrow()
+
+    const crossSiteReq = new Request('http://mealplan-web:3000/api/auth/identities/id-1', {
+      method: 'DELETE',
+      headers: {
+        'x-forwarded-proto': 'https',
+        'x-forwarded-host': 'meal.home.lab',
+        'sec-fetch-site': 'cross-site',
+      },
+    })
+    expect(() => assertSameOriginMutation(crossSiteReq, { env })).toThrow('Cross-site')
+
+    const sameSiteReq = new Request('http://mealplan-web:3000/api/auth/identities/id-1', {
+      method: 'DELETE',
+      headers: {
+        'x-forwarded-proto': 'https',
+        'x-forwarded-host': 'meal.home.lab',
+        'sec-fetch-site': 'same-site',
+      },
+    })
+    expect(() => assertSameOriginMutation(sameSiteReq, { env })).toThrow('Cross-site')
+
+    const crossOriginReq = new Request('http://mealplan-web:3000/api/auth/identities/id-1', {
+      method: 'DELETE',
+      headers: {
+        'x-forwarded-proto': 'https',
+        'x-forwarded-host': 'meal.home.lab',
+        origin: 'https://evil.example',
+      },
+    })
+    expect(() => assertSameOriginMutation(crossOriginReq, { env })).toThrow('Cross-origin')
+
+    const nullOriginReq = new Request('http://localhost:5173/api/auth/identities/id-1', {
+      method: 'DELETE',
+      headers: { origin: 'null' },
+    })
+    expect(() => assertSameOriginMutation(nullOriginReq, {})).toThrow('Cross-origin')
   })
 
   test('resolveExternalIdentity enforces safe linking, two-way adminGroups sync, autoRegister, and default cookbook creation', async () => {
@@ -944,5 +1105,475 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
     expect(mem4.cookbooksEnsured).toEqual([
       { householdId: mem4.householdsCreated[0]!, userId: first.user.id },
     ])
+  })
+
+  test('linkExternalIdentity links password accounts safely, blocks hijack/duplicates, and supports idempotent relink', async () => {
+    const issuer = 'https://auth.mannsion.me/application/o/nomkin'
+    const now = new Date()
+    const mem = makeMemoryIdentityStore({
+      users: [
+        {
+          id: 'u-ryan',
+          email: 'ryan@recktek.com',
+          emailVerified: false,
+          name: 'Ryan',
+          passwordHash: 'argon2id-hash',
+          avatarUrl: null,
+          isAdmin: false,
+          themePreference: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          id: 'u-other',
+          email: 'other@recktek.com',
+          emailVerified: true,
+          name: 'Other',
+          passwordHash: 'argon2id-hash-2',
+          avatarUrl: null,
+          isAdmin: false,
+          themePreference: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    })
+
+    const akIdentity: VerifiedExternalIdentity = {
+      providerId: 'authentik',
+      issuer,
+      subject: 'sub-ryan-ak',
+      email: 'ryan.alt@mannsion.me',
+      emailVerified: true,
+      name: 'Ryan',
+      avatarUrl: 'https://auth.mannsion.me/avatar.png',
+      groups: ['homelab-admins'],
+      rawClaims: {},
+    }
+    const cfg = makeBaseConfig({ autoLinkVerifiedEmail: false, adminGroups: ['homelab-admins'] })
+
+    // 1. Signed-in password user explicitly links Authentik even with different email & autoLinkVerifiedEmail=false
+    const linked = await linkExternalIdentity({
+      userId: 'u-ryan',
+      identity: akIdentity,
+      config: cfg,
+      store: mem.store,
+    })
+    expect(linked.alreadyLinked).toBe(false)
+    expect(linked.user.id).toBe('u-ryan')
+    expect(linked.user.passwordHash).toBe('argon2id-hash')
+    expect(linked.user.emailVerified).toBe(false)
+    expect(linked.user.isAdmin).toBe(true)
+    expect(linked.user.avatarUrl).toBe('https://auth.mannsion.me/avatar.png')
+    expect(mem.links).toHaveLength(1)
+
+    // 2. Subsequent SSO login resolves directly to u-ryan via (issuer, subject)
+    const loginRes = await resolveExternalIdentity({
+      identity: akIdentity,
+      config: cfg,
+      store: mem.store,
+    })
+    expect(loginRes.user.id).toBe('u-ryan')
+    expect(loginRes.isNewUser).toBe(false)
+    expect(loginRes.linkedExistingAccount).toBe(false)
+
+    // 3. Re-linking the exact same (issuer, subject) on the same user is idempotent
+    const relinked = await linkExternalIdentity({
+      userId: 'u-ryan',
+      identity: { ...akIdentity, groups: [] },
+      config: cfg,
+      store: mem.store,
+    })
+    expect(relinked.alreadyLinked).toBe(true)
+    expect(relinked.identityId).toBe(linked.identityId)
+    expect(relinked.user.isAdmin).toBe(false)
+    expect(mem.links).toHaveLength(1)
+
+    // 4. Another user cannot steal an already-linked (issuer, subject)
+    await expect(
+      linkExternalIdentity({
+        userId: 'u-other',
+        identity: akIdentity,
+        config: cfg,
+        store: mem.store,
+      }),
+    ).rejects.toMatchObject({ status: 409, code: 'SSO_IDENTITY_ALREADY_LINKED' })
+
+    // 5. Same user cannot attach a second different subject for the same provider/issuer without unlinking first
+    await expect(
+      linkExternalIdentity({
+        userId: 'u-ryan',
+        identity: { ...akIdentity, subject: 'sub-ryan-second' },
+        config: cfg,
+        store: mem.store,
+      }),
+    ).rejects.toMatchObject({ status: 409, code: 'SSO_PROVIDER_ALREADY_LINKED' })
+
+    // 6. Unknown user returns 404
+    await expect(
+      linkExternalIdentity({
+        userId: 'u-missing',
+        identity: { ...akIdentity, subject: 'sub-missing' },
+        config: cfg,
+        store: mem.store,
+      }),
+    ).rejects.toMatchObject({ status: 404, code: 'SSO_USER_NOT_FOUND' })
+
+    // 7. Concurrent unique constraint violation (23505) maps cleanly to 409 SSO_IDENTITY_ALREADY_LINKED
+    const memRace = makeMemoryIdentityStore({
+      users: [mem.users[0]!],
+      failInsertWithUniqueViolation: true,
+    })
+    await expect(
+      linkExternalIdentity({
+        userId: 'u-ryan',
+        identity: { ...akIdentity, subject: 'sub-race' },
+        config: cfg,
+        store: memRace.store,
+      }),
+    ).rejects.toMatchObject({ status: 409, code: 'SSO_IDENTITY_ALREADY_LINKED' })
+  })
+
+  test('unlinkExternalIdentity and canUnlinkIdentity enforce ownership and lockout protection', async () => {
+    const now = new Date()
+    const enabled = new Set(['authentik', 'pocket'])
+
+    // Passwordless user with 1 enabled + 1 disabled provider
+    const mem = makeMemoryIdentityStore({
+      users: [
+        {
+          id: 'u-pw',
+          email: 'pw@example.com',
+          emailVerified: true,
+          name: 'Password User',
+          passwordHash: 'argon2id-hash',
+          avatarUrl: null,
+          isAdmin: false,
+          themePreference: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          id: 'u-sso',
+          email: 'sso@example.com',
+          emailVerified: true,
+          name: 'SSO Only User',
+          passwordHash: null,
+          avatarUrl: null,
+          isAdmin: false,
+          themePreference: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+      links: [
+        {
+          id: 'l-pw-ak',
+          userId: 'u-pw',
+          providerId: 'authentik',
+          issuer: 'https://auth.example.com',
+          subject: 'sub-pw',
+          email: 'pw@example.com',
+        },
+        {
+          id: 'l-sso-ak',
+          userId: 'u-sso',
+          providerId: 'authentik',
+          issuer: 'https://auth.example.com',
+          subject: 'sub-sso-ak',
+          email: 'sso@example.com',
+        },
+        {
+          id: 'l-sso-legacy',
+          userId: 'u-sso',
+          providerId: 'disabled-idp',
+          issuer: 'https://old.example.com',
+          subject: 'sub-sso-old',
+          email: 'sso@example.com',
+        },
+      ],
+    })
+
+    // Passwordless user with 1 enabled + 1 disabled: can unlink disabled, cannot unlink enabled
+    const ssoLinks = await mem.store.listIdentitiesForUser('u-sso')
+    expect(
+      canUnlinkIdentity({
+        hasPassword: false,
+        identities: ssoLinks,
+        targetIdentityId: 'l-sso-legacy',
+        enabledProviderIds: enabled,
+      }),
+    ).toBe(true)
+    expect(
+      canUnlinkIdentity({
+        hasPassword: false,
+        identities: ssoLinks,
+        targetIdentityId: 'l-sso-ak',
+        enabledProviderIds: enabled,
+      }),
+    ).toBe(false)
+
+    // Blocked from unlinking the only enabled identity
+    await expect(
+      unlinkExternalIdentity({
+        userId: 'u-sso',
+        identityId: 'l-sso-ak',
+        enabledProviderIds: enabled,
+        store: mem.store,
+      }),
+    ).rejects.toMatchObject({ status: 400, code: 'SSO_UNLINK_LAST_AUTH_METHOD' })
+
+    // Allowed to unlink the disabled identity
+    const unlinkedLegacy = await unlinkExternalIdentity({
+      userId: 'u-sso',
+      identityId: 'l-sso-legacy',
+      enabledProviderIds: enabled,
+      store: mem.store,
+    })
+    expect(unlinkedLegacy).toEqual({ unlinkedId: 'l-sso-legacy', remainingCount: 1 })
+
+    // Cannot unlink another user's identity
+    await expect(
+      unlinkExternalIdentity({
+        userId: 'u-sso',
+        identityId: 'l-pw-ak',
+        enabledProviderIds: enabled,
+        store: mem.store,
+      }),
+    ).rejects.toMatchObject({ status: 404, code: 'SSO_IDENTITY_NOT_FOUND' })
+
+    // Password user CAN unlink their only SSO identity
+    const unlinkedPw = await unlinkExternalIdentity({
+      userId: 'u-pw',
+      identityId: 'l-pw-ak',
+      enabledProviderIds: enabled,
+      store: mem.store,
+    })
+    expect(unlinkedPw).toEqual({ unlinkedId: 'l-pw-ak', remainingCount: 0 })
+  })
+
+  test('POST /link, GET /callback (link mode), and DELETE /identities/[id] enforce auth, CSRF, origin, and session binding', async () => {
+    const secret = 'test-route-auth-secret-32-chars-minimum'
+    process.env.AUTH_SECRET = secret
+    process.env.APP_URL = 'https://nomkin.mannsion.me'
+    process.env.APP_URLS = 'https://nomkin.mannsion.me,https://meal.home.lab'
+    process.env.AUTH_OIDC_ENABLED = 'true'
+    process.env.AUTH_OIDC_PROVIDER = 'authentik'
+    process.env.AUTH_OIDC_ISSUER = 'https://auth.mannsion.me/application/o/nomkin'
+    process.env.AUTH_OIDC_CLIENT_ID = 'nomkin-cid'
+    process.env.AUTH_OIDC_CLIENT_SECRET = 'nomkin-sec'
+
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          issuer: 'https://auth.mannsion.me/application/o/nomkin',
+          authorization_endpoint: 'https://auth.mannsion.me/application/o/authorize/',
+          token_endpoint: 'https://auth.mannsion.me/application/o/token/',
+          jwks_uri: 'https://auth.mannsion.me/application/o/nomkin/jwks/',
+        }),
+        { status: 200 },
+      )) as unknown as typeof fetch
+
+    const makeMockCookies = (initial?: Record<string, string>) => {
+      const bag = new Map<string, string>(Object.entries(initial ?? {}))
+      const deleted: string[] = []
+      return {
+        bag,
+        deleted,
+        cookies: {
+          get: (name: string) => bag.get(name),
+          set: (name: string, val: string) => {
+            bag.set(name, val)
+          },
+          delete: (name: string) => {
+            bag.delete(name)
+            deleted.push(name)
+          },
+        },
+      }
+    }
+
+    const userLocals = {
+      user: {
+        id: '11111111-1111-4111-8111-111111111111',
+        email: 'ryan@recktek.com',
+        name: 'Ryan',
+        isAdmin: true,
+        themePreference: null,
+      },
+    }
+
+    // 1. POST /link rejects unauthenticated
+    const unauthRes = await oauthLinkHandler({
+      params: { provider: 'authentik' },
+      request: new Request('https://meal.home.lab/api/auth/oauth/authentik/link', { method: 'POST' }),
+      cookies: makeMockCookies().cookies,
+      locals: { user: null },
+    } as never)
+    expect(unauthRes.status).toBe(401)
+
+    // 2. POST /link rejects cross-site Sec-Fetch-Site
+    const crossSiteRes = await oauthLinkHandler({
+      params: { provider: 'authentik' },
+      request: new Request('https://meal.home.lab/api/auth/oauth/authentik/link', {
+        method: 'POST',
+        headers: { 'sec-fetch-site': 'cross-site' },
+      }),
+      cookies: makeMockCookies().cookies,
+      locals: userLocals,
+    } as never)
+    expect(crossSiteRes.status).toBe(403)
+
+    // 3. POST /link rejects cross-origin Origin
+    const crossOriginRes = await oauthLinkHandler({
+      params: { provider: 'authentik' },
+      request: new Request('http://mealplan-web:3000/api/auth/oauth/authentik/link', {
+        method: 'POST',
+        headers: {
+          'x-forwarded-proto': 'https',
+          'x-forwarded-host': 'meal.home.lab',
+          origin: 'https://evil.example',
+        },
+      }),
+      cookies: makeMockCookies().cookies,
+      locals: userLocals,
+    } as never)
+    expect(crossOriginRes.status).toBe(403)
+
+    // 4. POST /link rejects unlisted host
+    const unlistedHostRes = await oauthLinkHandler({
+      params: { provider: 'authentik' },
+      request: new Request('http://mealplan-web:3000/api/auth/oauth/authentik/link', {
+        method: 'POST',
+        headers: {
+          'x-forwarded-proto': 'https',
+          'x-forwarded-host': 'unlisted.example',
+        },
+      }),
+      cookies: makeMockCookies().cookies,
+      locals: userLocals,
+    } as never)
+    expect(unlistedHostRes.status).toBe(400)
+
+    // 5. POST /link succeeds and mints signed mode=link state cookie bound to user.id
+    const linkCookies = makeMockCookies()
+    const okLinkRes = await oauthLinkHandler({
+      params: { provider: 'authentik' },
+      request: new Request('http://mealplan-web:3000/api/auth/oauth/authentik/link', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-forwarded-proto': 'https',
+          'x-forwarded-host': 'meal.home.lab',
+          origin: 'https://meal.home.lab',
+          'sec-fetch-site': 'same-origin',
+        },
+        body: JSON.stringify({ next: '/settings/profile' }),
+      }),
+      cookies: linkCookies.cookies,
+      locals: userLocals,
+    } as never)
+    expect(okLinkRes.status).toBe(200)
+    expect(okLinkRes.headers.get('cache-control')).toBe('no-store')
+    const okLinkJson = (await okLinkRes.json()) as { ok: boolean; authorizationUrl: string }
+    expect(okLinkJson.ok).toBe(true)
+    const authUrl = new URL(okLinkJson.authorizationUrl)
+    expect(authUrl.searchParams.get('redirect_uri')).toBe(
+      'https://meal.home.lab/api/auth/oauth/authentik/callback',
+    )
+    const rawStateCookie = linkCookies.bag.get(OAUTH_STATE_COOKIE_NAME)
+    const parsedState = decodeOAuthStateCookie(rawStateCookie, secret)
+    expect(parsedState?.mode).toBe('link')
+    expect(parsedState?.linkUserId).toBe(userLocals.user.id)
+    expect(parsedState?.next).toBe('/settings/profile')
+
+    // 6. GET /callback in link mode redirects to /login with link_auth_required when session is missing
+    const cbUnauthCookies = makeMockCookies({ [OAUTH_STATE_COOKIE_NAME]: rawStateCookie! })
+    const cbUnauthUrl = new URL(
+      `https://meal.home.lab/api/auth/oauth/authentik/callback?code=abc&state=${encodeURIComponent(parsedState!.state)}`,
+    )
+    const cbUnauthRes = await oauthCallbackHandler({
+      params: { provider: 'authentik' },
+      request: new Request(cbUnauthUrl.toString()),
+      url: cbUnauthUrl,
+      cookies: cbUnauthCookies.cookies,
+      locals: { user: null },
+    } as never)
+    expect(cbUnauthRes.status).toBe(302)
+    expect(cbUnauthRes.headers.get('location')).toBe(
+      '/login?next=%2Fsettings%2Fprofile&ssoError=link_auth_required',
+    )
+    expect(cbUnauthCookies.deleted).toContain(OAUTH_STATE_COOKIE_NAME)
+
+    // 7. GET /callback in link mode rejects mismatched signed-in user before token exchange
+    const cbMismatchCookies = makeMockCookies({ [OAUTH_STATE_COOKIE_NAME]: rawStateCookie! })
+    const cbMismatchRes = await oauthCallbackHandler({
+      params: { provider: 'authentik' },
+      request: new Request(cbUnauthUrl.toString()),
+      url: cbUnauthUrl,
+      cookies: cbMismatchCookies.cookies,
+      locals: {
+        user: { ...userLocals.user, id: '22222222-2222-4222-8222-222222222222' },
+      },
+    } as never)
+    expect(cbMismatchRes.status).toBe(302)
+    expect(cbMismatchRes.headers.get('location')).toBe(
+      '/settings/profile?ssoError=link_session_mismatch',
+    )
+    expect(cbMismatchCookies.deleted).toContain(OAUTH_STATE_COOKIE_NAME)
+
+    // 8. GET /callback in link mode routes provider errors back to /settings/profile
+    const cbDeniedCookies = makeMockCookies({ [OAUTH_STATE_COOKIE_NAME]: rawStateCookie! })
+    const cbDeniedUrl = new URL(
+      'https://meal.home.lab/api/auth/oauth/authentik/callback?error=access_denied',
+    )
+    const cbDeniedRes = await oauthCallbackHandler({
+      params: { provider: 'authentik' },
+      request: new Request(cbDeniedUrl.toString()),
+      url: cbDeniedUrl,
+      cookies: cbDeniedCookies.cookies,
+      locals: userLocals,
+    } as never)
+    expect(cbDeniedRes.status).toBe(302)
+    expect(cbDeniedRes.headers.get('location')).toBe('/settings/profile?ssoError=provider_denied')
+
+    // 9. DELETE /api/auth/identities/[identityId] enforces auth, CSRF/origin, and UUID validation
+    const delUnauth = await deleteIdentityHandler({
+      params: { identityId: '33333333-3333-4333-8333-333333333333' },
+      request: new Request('https://meal.home.lab/api/auth/identities/33333333-3333-4333-8333-333333333333', {
+        method: 'DELETE',
+      }),
+      locals: { user: null },
+    } as never)
+    expect(delUnauth.status).toBe(401)
+
+    const delCrossOrigin = await deleteIdentityHandler({
+      params: { identityId: '33333333-3333-4333-8333-333333333333' },
+      request: new Request('http://mealplan-web:3000/api/auth/identities/33333333-3333-4333-8333-333333333333', {
+        method: 'DELETE',
+        headers: {
+          'x-forwarded-proto': 'https',
+          'x-forwarded-host': 'meal.home.lab',
+          origin: 'https://evil.example',
+        },
+      }),
+      locals: userLocals,
+    } as never)
+    expect(delCrossOrigin.status).toBe(403)
+
+    const delBadUuid = await deleteIdentityHandler({
+      params: { identityId: 'not-a-uuid' },
+      request: new Request('http://mealplan-web:3000/api/auth/identities/not-a-uuid', {
+        method: 'DELETE',
+        headers: {
+          'x-forwarded-proto': 'https',
+          'x-forwarded-host': 'meal.home.lab',
+          origin: 'https://meal.home.lab',
+          'sec-fetch-site': 'same-origin',
+        },
+      }),
+      locals: userLocals,
+    } as never)
+    expect(delBadUuid.status).toBe(400)
   })
 })

@@ -51,6 +51,8 @@ export const GET: RequestHandler = async ({ params, request, url, cookies }) => 
     setOAuthStateCookie(
       cookies,
       {
+        mode: 'login',
+        linkUserId: null,
         providerId: driver.config.id,
         state,
         nonce,

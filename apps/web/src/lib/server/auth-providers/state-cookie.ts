@@ -6,7 +6,11 @@ export const OAUTH_STATE_COOKIE_NAME = 'mp_oauth_state'
 const OAUTH_STATE_TTL_SEC = 10 * 60
 const OAUTH_STATE_PATH = '/api/auth/oauth'
 
+export type OAuthFlowMode = 'login' | 'link'
+
 export interface OAuthStatePayload {
+  mode: OAuthFlowMode
+  linkUserId: string | null
   providerId: string
   state: string
   nonce: string
@@ -14,6 +18,12 @@ export interface OAuthStatePayload {
   redirectUri: string
   next: string
   exp: number
+}
+
+export type EncodeOAuthStateInput = Omit<OAuthStatePayload, 'exp' | 'mode' | 'linkUserId'> & {
+  mode?: OAuthFlowMode
+  linkUserId?: string | null
+  exp?: number
 }
 
 function isSecureRequest(request: Request): boolean {
@@ -31,11 +41,23 @@ function sign(bodyB64: string, secret: string): string {
 }
 
 export function encodeOAuthStateCookie(
-  payload: Omit<OAuthStatePayload, 'exp'> & { exp?: number },
+  payload: EncodeOAuthStateInput,
   secret = getAuthSecret(),
 ): string {
+  const mode: OAuthFlowMode = payload.mode ?? 'login'
+  const linkUserId = mode === 'link' ? (payload.linkUserId?.trim() || null) : null
+  if (mode === 'link' && !linkUserId) {
+    throw new Error('OAuth link state cookie requires a non-empty linkUserId')
+  }
   const full: OAuthStatePayload = {
-    ...payload,
+    mode,
+    linkUserId,
+    providerId: payload.providerId,
+    state: payload.state,
+    nonce: payload.nonce,
+    codeVerifier: payload.codeVerifier,
+    redirectUri: payload.redirectUri,
+    next: payload.next,
     exp: payload.exp ?? Math.floor(Date.now() / 1000) + OAUTH_STATE_TTL_SEC,
   }
   const bodyB64 = Buffer.from(JSON.stringify(full), 'utf8').toString('base64url')
@@ -65,6 +87,7 @@ export function decodeOAuthStateCookie(
       Buffer.from(bodyB64, 'base64url').toString('utf8'),
     ) as Partial<OAuthStatePayload>
     if (
+      (parsed.mode !== 'login' && parsed.mode !== 'link') ||
       typeof parsed.providerId !== 'string' ||
       typeof parsed.state !== 'string' ||
       typeof parsed.nonce !== 'string' ||
@@ -75,8 +98,17 @@ export function decodeOAuthStateCookie(
     ) {
       return null
     }
+    if (parsed.mode === 'link') {
+      if (typeof parsed.linkUserId !== 'string' || !parsed.linkUserId.trim()) {
+        return null
+      }
+    } else if (parsed.linkUserId !== null && parsed.linkUserId !== undefined) {
+      return null
+    }
     if (parsed.exp <= nowSec) return null
     return {
+      mode: parsed.mode,
+      linkUserId: parsed.mode === 'link' ? parsed.linkUserId!.trim() : null,
       providerId: parsed.providerId,
       state: parsed.state,
       nonce: parsed.nonce,
@@ -92,7 +124,7 @@ export function decodeOAuthStateCookie(
 
 export function setOAuthStateCookie(
   cookies: Cookies,
-  payload: Omit<OAuthStatePayload, 'exp'>,
+  payload: Omit<EncodeOAuthStateInput, 'exp'>,
   request: Request,
 ): void {
   const value = encodeOAuthStateCookie(payload)
