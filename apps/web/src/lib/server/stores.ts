@@ -1052,6 +1052,8 @@ export interface FilteredPlaceNotice {
   name: string
   reason: string
   address?: string | null
+  latitude?: number
+  longitude?: number
   source: string
 }
 
@@ -1110,6 +1112,8 @@ export async function queryArcgisStores(params: {
           name,
           reason: rejectReason,
           address: addr,
+          latitude: elLat,
+          longitude: elLng,
           source: params.category ?? params.singleLine ?? 'arcgis',
         })
         continue

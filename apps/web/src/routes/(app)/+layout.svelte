@@ -38,6 +38,7 @@
     X,
   } from '@lucide/svelte'
   import { hasDiabetesManagement } from '@meal-plan/domain'
+  import { clearAllDrafts } from '$lib/client/draft-storage'
   import { api } from '$lib/client/api'
   import { appState, isMemberChild } from '$lib/client/state.svelte'
   import FamilyInboxDrawer from '$lib/components/FamilyInboxDrawer.svelte'
@@ -141,6 +142,7 @@
   }
 
   async function handleLogout() {
+    clearAllDrafts()
     try {
       await api.logout()
       appState.clearSession()

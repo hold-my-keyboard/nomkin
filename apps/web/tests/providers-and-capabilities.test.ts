@@ -2047,7 +2047,8 @@ describe('Two-Tier Multi-Tenant AI Provider Isolation (Family A vs Family B vs S
       expect(patchHouse.status).toBe(403)
     }
 
-    // GET /api/household/members and GET /api/household/invites remain accessible to household members (not 403)
+    // GET /api/household/members remains accessible to household members (200),
+    // while GET /api/household/invites requires household admin privileges (403 for child/managed profiles)
     const fakeReadDb = {
       select() {
         return {
@@ -2071,7 +2072,7 @@ describe('Two-Tier Multi-Tenant AI Provider Isolation (Family A vs Family B vs S
         locals: unmanagedChildLocals,
         request: new Request('http://localhost:5173/api/household/invites'),
       } as never)
-      expect(getInvitesRes.status).toBe(200)
+      expect(getInvitesRes.status).toBe(403)
     } finally {
       dbSpy.mockRestore()
     }

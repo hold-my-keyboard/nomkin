@@ -10,7 +10,7 @@ import {
 } from '@meal-plan/stores'
 import { and, eq } from 'drizzle-orm'
 import { z } from 'zod'
-import { requireHousehold } from '$lib/server/auth'
+import { requireHousehold, requireHouseholdAdmin } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
 import { getAgentsAuthHeaders, getAgentsUrl } from '$lib/server/env'
 import { handleApiError, ApiError, parseOptionalJsonBody } from '$lib/server/http'
@@ -75,6 +75,13 @@ function normKey(s: string): string {
 export const POST: RequestHandler = async ({ locals, request }) => {
   try {
     const { householdId } = await requireHousehold(locals)
+    let isHouseholdAdmin = false
+    try {
+      await requireHouseholdAdmin(locals)
+      isHouseholdAdmin = true
+    } catch (err) {
+      if (!(err instanceof ApiError) || err.status !== 403) throw err
+    }
     const body = await parseOptionalJsonBody(request, StreamDiscoverSchema)
     const db = getDb()
 
@@ -133,13 +140,14 @@ export const POST: RequestHandler = async ({ locals, request }) => {
             detail: 'Checking home pin, boundary coordinates & local towns...',
           })
 
-          const zipCode = body.zipCode || household.zipCode || null
-          const maxTravelMiles = body.maxTravelMiles ?? household.maxTravelMiles ?? 15
+          const zipCode = (isHouseholdAdmin ? body.zipCode : null) || household.zipCode || null
+          const maxTravelMiles = (isHouseholdAdmin ? body.maxTravelMiles : undefined) ?? household.maxTravelMiles ?? 15
           const boundary: ShoppingBoundary | null =
-            body.boundary !== undefined ? body.boundary : (household.shoppingBoundary ?? null)
+            isHouseholdAdmin && body.boundary !== undefined ? body.boundary : (household.shoppingBoundary ?? null)
 
-          let lat = body.latitude ?? household.latitude ?? null
-          let lng = body.longitude ?? household.longitude ?? null
+          let lat = (isHouseholdAdmin ? body.latitude : null) ?? household.latitude ?? null
+          let lng = (isHouseholdAdmin ? body.longitude : null) ?? household.longitude ?? null
+          let geocodedAddress: string | null | undefined
 
           if ((lat === null || lng === null) && boundary?.mode === 'polygon' && boundary.polygon?.length) {
             const c = polygonCentroid(boundary.polygon)
@@ -157,6 +165,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
             if (geo) {
               lat = geo.lat
               lng = geo.lng
+              geocodedAddress = geo.displayName?.trim().slice(0, 240) || null
             }
           }
 
@@ -172,19 +181,27 @@ export const POST: RequestHandler = async ({ locals, request }) => {
           }
 
           const home = { lat, lng }
+          const coordsChanged = lat !== household.latitude || lng !== household.longitude
           const [areaNames] = await Promise.all([
             reverseGeocodeAreaNames(home, boundary),
-            db
-              .update(households)
-              .set({
-                ...(zipCode ? { zipCode } : {}),
-                latitude: lat,
-                longitude: lng,
-                maxTravelMiles,
-                ...(body.boundary !== undefined ? { shoppingBoundary: boundary } : {}),
-                updatedAt: new Date(),
-              })
-              .where(eq(households.id, householdId)),
+            isHouseholdAdmin
+              ? db
+                  .update(households)
+                  .set({
+                    ...(zipCode ? { zipCode } : {}),
+                    latitude: lat,
+                    longitude: lng,
+                    ...(geocodedAddress !== undefined
+                      ? { homeAddress: geocodedAddress }
+                      : coordsChanged
+                        ? { homeAddress: null }
+                        : {}),
+                    maxTravelMiles,
+                    ...(body.boundary !== undefined ? { shoppingBoundary: boundary } : {}),
+                    updatedAt: new Date(),
+                  })
+                  .where(eq(households.id, householdId))
+              : Promise.resolve(),
           ])
 
           const areaLabel = areaNames.length > 0 ? areaNames.join(' · ') : zipCode ? `Postal ${zipCode}` : `${lat.toFixed(4)}, ${lng.toFixed(4)}`
@@ -415,6 +432,13 @@ export const POST: RequestHandler = async ({ locals, request }) => {
               }
               let rejectedInside = 0
               for (const r of res.rejected) {
+                if (
+                  typeof r.latitude === 'number' &&
+                  typeof r.longitude === 'number' &&
+                  !isWithinShoppingBoundary(home, { lat: r.latitude, lng: r.longitude }, maxTravelMiles, boundary)
+                ) {
+                  continue
+                }
                 emitFiltered(r)
                 rejectedInside += 1
               }
@@ -424,7 +448,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
                   `${label}: +${addedHere} store${addedHere === 1 ? '' : 's'}`,
                   addedNames.slice(0, 5).join(', ') + (addedNames.length > 5 ? ` +${addedNames.length - 5} more` : ''),
                   rejectedInside > 0
-                    ? [{ label: `Filtered ${rejectedInside} non-grocery listings automatically` }]
+                    ? [{ label: `Skipped ${rejectedInside} non-grocery places inside your zone` }]
                     : undefined,
                 )
               }
@@ -434,7 +458,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
               id: 'chains',
               label: 'Scanning Supermarkets, Groceries & Warehouse Clubs',
               status: 'done',
-              detail: `Found ${chainsAdded} supermarkets, grocers & warehouse clubs (${filteredCount} non-grocery filtered)`,
+              detail: `Found ${chainsAdded} supermarkets, grocers & warehouse clubs (${filteredCount} non-grocery skipped)`,
               elapsedMs: Date.now() - scanStart,
             })
           })
@@ -456,7 +480,16 @@ export const POST: RequestHandler = async ({ locals, request }) => {
                   addedNames.push(item.name)
                 }
               }
-              for (const r of res.rejected) emitFiltered(r)
+              for (const r of res.rejected) {
+                if (
+                  typeof r.latitude === 'number' &&
+                  typeof r.longitude === 'number' &&
+                  !isWithinShoppingBoundary(home, { lat: r.latitude, lng: r.longitude }, maxTravelMiles, boundary)
+                ) {
+                  continue
+                }
+                emitFiltered(r)
+              }
               if (addedHere > 0) {
                 emitActivity(
                   'scan',

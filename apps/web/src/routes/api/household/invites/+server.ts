@@ -2,7 +2,7 @@ import type { RequestHandler } from './$types'
 import { householdInvites, householdMembers, households } from '@meal-plan/db'
 import { and, desc, eq, isNull, sql } from 'drizzle-orm'
 import { z } from 'zod'
-import { createSignedInviteToken, requireHousehold, requireHouseholdAdmin } from '$lib/server/auth'
+import { createSignedInviteToken, requireHouseholdAdmin } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
 import { getAppUrl } from '$lib/server/env'
 import { ApiError, apiOk, handleApiError, isUuid, parseOptionalJsonBody } from '$lib/server/http'
@@ -17,7 +17,7 @@ const CreateInviteSchema = z.object({
 
 export const GET: RequestHandler = async ({ locals, request }) => {
   try {
-    const { householdId } = await requireHousehold(locals)
+    const { householdId } = await requireHouseholdAdmin(locals)
     const invites = await getDb()
       .select()
       .from(householdInvites)

@@ -17,7 +17,6 @@
     Lasso,
     Loader2,
     MapPin,
-    Navigation,
     Pentagon,
     Plus,
     Puzzle,
@@ -35,8 +34,8 @@
   } from '@lucide/svelte'
   import {
     api,
+    type HouseholdDTO,
     type LocalStoreDTO,
-    type LocationSuggestionDTO,
     type ShoppingBoundaryDTO,
     type ShoppingListDTO,
     type ShoppingListItemDTO,
@@ -44,6 +43,7 @@
     type StoreSuggestionDTO,
   } from '$lib/client/api'
   import { appState, startOfWeekIso, todayIso } from '$lib/client/state.svelte'
+  import { clearDraft, loadDraft, saveDraft } from '$lib/client/draft-storage'
   import { buildGoogleMapsUrl, normalizeSafeHttpUrl } from '$lib/client/store-links'
   import StoreDiscoveryModal from '$lib/components/StoreDiscoveryModal.svelte'
   import StoreGeoMap, { type DrawTool, type GeoPoint } from '$lib/components/StoreGeoMap.svelte'
@@ -77,6 +77,7 @@
   // Geo & Map Boundary State
   let zipCode = $state('')
   let countryCode = $state<string | null>(null)
+  let homeAddress = $state<string | null>(null)
   let home = $state<GeoPoint | null>(null)
   let boundaryMode = $state<'circle' | 'polygon'>('circle')
   let radiusMiles = $state(15)
@@ -127,14 +128,6 @@
   let discoveryModalOpen = $state(false)
   let discoveryUseAgent = $state(false)
   let aiScoutNotes = $state<string | null>(null)
-  let locatingGps = $state(false)
-
-  // Home Location Autocomplete
-  let locationQuery = $state('')
-  let locationResults = $state<LocationSuggestionDTO[]>([])
-  let locationSearching = $state(false)
-  let locationDropdownOpen = $state(false)
-  let locationTimer: ReturnType<typeof setTimeout> | null = null
 
   // Store IntelliSense Autocomplete & Manual Custom Store
   let storeSearchQuery = $state('')
@@ -273,33 +266,150 @@
     focusPoint = { lat, lng, zoom, seq: focusSeq }
   }
 
-  let hydratedFromHousehold = false
+  let lastHydratedGeoKey = $state('')
+  let lastDraftCheckedKey = $state('')
+  let geoMutationSeq = 0
+  let restoredGeoDraft = $state(false)
+
+  interface StoresGeoDraft {
+    baseGeoKey?: string
+    zipCode: string
+    countryCode: string | null
+    homeAddress: string | null
+    home: GeoPoint | null
+    boundaryMode: 'circle' | 'polygon'
+    radiusMiles: number
+    polygon: GeoPoint[]
+  }
+
+  const geoDraftKey = $derived(
+    appState.user && appState.household
+      ? `stores-geo:${appState.user.id}:${appState.household.id}`
+      : null,
+  )
+
+  function householdGeoKey(hh: HouseholdDTO): string {
+    return JSON.stringify([
+      hh.id,
+      hh.zipCode ?? null,
+      hh.countryCode ?? null,
+      hh.homeAddress ?? null,
+      hh.latitude ?? null,
+      hh.longitude ?? null,
+      hh.maxTravelMiles ?? null,
+      hh.shoppingBoundary ?? null,
+    ])
+  }
+
+  function hydrateGeoFromHousehold(hh: HouseholdDTO) {
+    const nextKey = householdGeoKey(hh)
+    const uid = appState.user?.id ?? ''
+    const isAdmin = appState.isHouseholdAdmin
+    const draftCheckKey = `${nextKey}:${uid}:${isAdmin ? 1 : 0}`
+    if (nextKey === lastHydratedGeoKey && draftCheckKey === lastDraftCheckedKey) return
+
+    if (nextKey !== lastHydratedGeoKey) {
+      lastHydratedGeoKey = nextKey
+      zipCode = hh.zipCode ?? ''
+      countryCode = hh.countryCode ?? null
+      homeAddress = hh.homeAddress ?? null
+      if (typeof hh.latitude === 'number' && typeof hh.longitude === 'number') {
+        home = { lat: hh.latitude, lng: hh.longitude }
+      } else {
+        home = null
+      }
+      radiusMiles = hh.maxTravelMiles ?? 15
+      if (hh.shoppingBoundary?.mode === 'polygon' && hh.shoppingBoundary.polygon?.length) {
+        boundaryMode = 'polygon'
+        polygon = hh.shoppingBoundary.polygon
+      } else {
+        boundaryMode = 'circle'
+        polygon = []
+        if (hh.shoppingBoundary?.radiusMiles) {
+          radiusMiles = hh.shoppingBoundary.radiusMiles
+        }
+      }
+    }
+
+    if (draftCheckKey !== lastDraftCheckedKey) {
+      lastDraftCheckedKey = draftCheckKey
+      if (isAdmin && uid) {
+        const key = `stores-geo:${uid}:${hh.id}`
+        const savedDraft = loadDraft<StoresGeoDraft>(key, { userId: uid })
+        if (savedDraft?.data) {
+          const d = savedDraft.data
+          if (d.baseGeoKey === nextKey) {
+            if (typeof d.zipCode === 'string') zipCode = d.zipCode
+            if (d.countryCode === null || typeof d.countryCode === 'string') countryCode = d.countryCode
+            if (d.homeAddress === null || typeof d.homeAddress === 'string') homeAddress = d.homeAddress
+            if (d.home && typeof d.home.lat === 'number' && typeof d.home.lng === 'number') home = d.home
+            if (d.boundaryMode === 'circle' || d.boundaryMode === 'polygon') boundaryMode = d.boundaryMode
+            if (typeof d.radiusMiles === 'number' && Number.isFinite(d.radiusMiles)) radiusMiles = d.radiusMiles
+            if (Array.isArray(d.polygon)) polygon = d.polygon
+            geoDirty = true
+            restoredGeoDraft = true
+          } else {
+            clearDraft(key)
+          }
+        }
+      }
+    }
+  }
+
   $effect(() => {
     const hh = appState.household
-    if (!hh || hydratedFromHousehold) return
-    hydratedFromHousehold = true
-    zipCode = hh.zipCode ?? ''
-    countryCode = hh.countryCode ?? null
-    if (hh.zipCode) locationQuery = hh.zipCode
-    if (typeof hh.latitude === 'number' && typeof hh.longitude === 'number') {
-      home = { lat: hh.latitude, lng: hh.longitude }
-    }
-    radiusMiles = hh.maxTravelMiles ?? 15
-    if (hh.shoppingBoundary?.mode === 'polygon' && hh.shoppingBoundary.polygon?.length) {
-      boundaryMode = 'polygon'
-      polygon = hh.shoppingBoundary.polygon
-    } else if (hh.shoppingBoundary?.radiusMiles) {
-      boundaryMode = 'circle'
-      radiusMiles = hh.shoppingBoundary.radiusMiles
+    // Track user/admin readiness so draft restore re-evaluates once refreshSession() finishes.
+    void appState.user?.id
+    void appState.isHouseholdAdmin
+    if (!hh || geoDirty || savingGeo) return
+    hydrateGeoFromHousehold(hh)
+  })
+
+  $effect(() => {
+    const key = geoDraftKey
+    const uid = appState.user?.id
+    if (!key || !uid || !appState.isHouseholdAdmin) return
+    const expectedDraftCheckKey = lastHydratedGeoKey ? `${lastHydratedGeoKey}:${uid}:1` : ''
+    if (!lastHydratedGeoKey || lastDraftCheckedKey !== expectedDraftCheckKey) return
+    if (geoDirty) {
+      saveDraft<StoresGeoDraft>(
+        key,
+        {
+          baseGeoKey: lastHydratedGeoKey,
+          zipCode,
+          countryCode,
+          homeAddress,
+          home,
+          boundaryMode,
+          radiusMiles,
+          polygon: [...polygon],
+        },
+        { userId: uid },
+      )
+    } else {
+      clearDraft(key)
+      if (restoredGeoDraft) restoredGeoDraft = false
     }
   })
 
   async function loadAll() {
-    const [stRes, dlRes, lsRes] = await Promise.allSettled([
+    const seqAtStart = geoMutationSeq
+    const [hhRes, stRes, dlRes, lsRes] = await Promise.allSettled([
+      api.getHousehold(),
       api.listStores(),
       api.listDeals(),
       api.listShoppingLists(),
     ])
+    if (
+      hhRes.status === 'fulfilled' &&
+      hhRes.value.household &&
+      seqAtStart === geoMutationSeq &&
+      !geoDirty &&
+      !savingGeo
+    ) {
+      appState.household = hhRes.value.household
+      hydrateGeoFromHousehold(hhRes.value.household)
+    }
     if (stRes.status === 'fulfilled') stores = stRes.value
     if (dlRes.status === 'fulfilled') deals = dlRes.value
     if (lsRes.status === 'fulfilled') {
@@ -313,85 +423,55 @@
   })
 
   onDestroy(() => {
-    if (locationTimer) clearTimeout(locationTimer)
     if (storeSearchTimer) clearTimeout(storeSearchTimer)
     stopScoutTimers()
   })
 
-  // --- Home Location Autocomplete ---
-  function handleLocationInput(val: string) {
-    locationQuery = val
-    if (locationTimer) clearTimeout(locationTimer)
-    const trimmed = val.trim()
-    if (trimmed.length < 2) {
-      locationResults = []
-      locationDropdownOpen = false
-      return
-    }
-    locationDropdownOpen = true
-    locationTimer = setTimeout(async () => {
-      locationSearching = true
-      try {
-        locationResults = await api.searchLocations(trimmed)
-      } catch {
-        locationResults = []
-      } finally {
-        locationSearching = false
-      }
-    }, 240)
-  }
-
-  async function pickLocation(loc: LocationSuggestionDTO) {
-    locationQuery = loc.label
-    if (loc.zipCode) zipCode = loc.zipCode
-    if (loc.countryCode) countryCode = loc.countryCode
-    home = { lat: loc.lat, lng: loc.lng }
-    locationDropdownOpen = false
-    geoDirty = true
-    flyTo(loc.lat, loc.lng, 12)
-    await saveGeoSettings(true)
-  }
-
-  function handleUseMyLocation() {
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      appState.pushToast('Browser geolocation is unavailable', 'warning')
-      return
-    }
-    locatingGps = true
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        locatingGps = false
-        home = {
-          lat: Number(pos.coords.latitude.toFixed(6)),
-          lng: Number(pos.coords.longitude.toFixed(6)),
-        }
-        geoDirty = true
-        flyTo(home.lat, home.lng, 12)
-        await saveGeoSettings(true)
-      },
-      () => {
-        locatingGps = false
-        appState.pushToast('Could not read browser location — search a city/postal code or click the map', 'warning')
-      },
-      { timeout: 8000 },
-    )
-  }
-
   async function saveGeoSettings(silent = false) {
-    if (!appState.isHouseholdAdmin) return
+    geoMutationSeq += 1
+    if (!appState.isHouseholdAdmin) {
+      appState.pushToast('Only household adults can update the shared kitchen location', 'warning')
+      if (appState.household) {
+        if (geoDraftKey) clearDraft(geoDraftKey)
+        restoredGeoDraft = false
+        lastHydratedGeoKey = ''
+        lastDraftCheckedKey = ''
+        geoDirty = false
+        hydrateGeoFromHousehold(appState.household)
+      }
+      return
+    }
     savingGeo = true
     try {
-      await api.updateHousehold({
+      const canPersistBoundary = boundaryMode === 'circle' || polygon.length >= 3
+      const res = await api.updateHousehold({
         ...(countryCode ? { countryCode } : {}),
         zipCode: zipCode.trim() || null,
+        homeAddress: homeAddress?.trim().slice(0, 240) || null,
         latitude: home?.lat ?? null,
         longitude: home?.lng ?? null,
         maxTravelMiles: radiusMiles,
-        shoppingBoundary: activeBoundary,
+        ...(canPersistBoundary ? { shoppingBoundary: activeBoundary } : {}),
       })
-      geoDirty = false
+      geoDirty = !canPersistBoundary
+      if (canPersistBoundary) {
+        restoredGeoDraft = false
+        if (geoDraftKey) clearDraft(geoDraftKey)
+      }
+      if (res.household) {
+        const nextKey = householdGeoKey(res.household)
+        lastHydratedGeoKey = nextKey
+        if (appState.user?.id && appState.isHouseholdAdmin) {
+          lastDraftCheckedKey = `${nextKey}:${appState.user.id}:1`
+        }
+        appState.household = res.household
+      }
       await appState.refreshSession()
-      if (!silent) appState.pushToast('Saved shopping zone & home pin', 'success')
+      if (!silent) {
+        appState.pushToast('Saved shopping zone & home pin', 'success')
+      } else {
+        appState.pushToast('Saved kitchen home pin', 'success', 2200)
+      }
     } catch (err) {
       appState.pushToast(err instanceof Error ? err.message : 'Could not save location', 'danger')
     } finally {
@@ -406,7 +486,7 @@
       return
     }
     if (!home && !zipCode.trim() && polygon.length < 3) {
-      appState.pushToast('Search your city/postal code or drop your Home pin on the map first', 'warning')
+      appState.pushToast('Set your kitchen Home Base in Family Settings or draw a zone on the map first', 'warning')
       return
     }
     discoveryUseAgent = useAgent
@@ -958,77 +1038,48 @@
     <div data-crew-anchor="stores">
     <Card>
       <div class="space-y-3">
-        <!-- Row 1: Location Autocomplete + GPS + Scan CTAs -->
-        <div class="flex flex-col lg:flex-row items-stretch lg:items-center gap-2.5">
-          <!-- Home Location Autocomplete -->
-          <div class="relative flex-1 min-w-0">
-            <div class="relative flex items-center">
-              <MapPin class="pointer-events-none absolute left-3 h-4 w-4 text-primary" />
-              <input
-                type="text"
-                value={locationQuery}
-                oninput={(e) => handleLocationInput((e.currentTarget as HTMLInputElement).value)}
-                onfocus={() => {
-                  if (locationResults.length > 0) locationDropdownOpen = true
-                }}
-                placeholder="Set Home Base: type city, postal/ZIP code, or address (e.g. Guadalajara, MX or 44100)..."
-                aria-label="Home location search"
-                class="h-10 w-full rounded-lg border border-input bg-surface-raised pl-9 pr-9 text-sm text-fg focus:border-primary focus:outline-none"
-              />
-              {#if locationSearching}
-                <Loader2 class="absolute right-3 h-4 w-4 animate-spin text-muted" />
-              {:else if locationQuery}
-                <button
-                  type="button"
-                  onclick={() => {
-                    locationQuery = ''
-                    locationResults = []
-                    locationDropdownOpen = false
-                  }}
-                  class="absolute right-2.5 text-muted hover:text-fg cursor-pointer"
-                  aria-label="Clear location search"
-                >
-                  <X class="h-4 w-4" />
-                </button>
+        <!-- Row 1: Kitchen Home Base Summary + Scan CTAs -->
+        <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
+          <div class="flex flex-wrap items-center gap-2 min-w-0 text-xs">
+            <span
+              class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-raised px-3 py-2 text-fg max-w-full"
+              title={home ? `${home.lat.toFixed(6)}, ${home.lng.toFixed(6)}` : undefined}
+            >
+              <MapPin class="h-3.5 w-3.5 text-primary shrink-0" />
+              <span class="font-semibold shrink-0">Kitchen Home Base:</span>
+              {#if homeAddress}
+                <span class="text-muted truncate max-w-xs sm:max-w-sm">{homeAddress}</span>
+              {:else if home}
+                <span class="text-muted tabular-nums">{home.lat.toFixed(5)}, {home.lng.toFixed(5)}</span>
+              {:else if zipCode}
+                <span class="text-muted">Postal {zipCode}{countryCode ? ` (${countryCode})` : ''}</span>
+              {:else}
+                <span class="text-warning font-medium">Not set</span>
               {/if}
-            </div>
-
-            {#if locationDropdownOpen && locationResults.length > 0}
-              <div class="absolute left-0 right-0 top-11 z-[600] max-h-64 overflow-y-auto rounded-xl border border-border bg-surface shadow-2xl divide-y divide-border">
-                {#each locationResults as loc (`${loc.lat},${loc.lng},${loc.label}`)}
-                  <button
-                    type="button"
-                    onclick={() => pickLocation(loc)}
-                    class="flex w-full items-center gap-2.5 px-3 py-2.5 text-left text-xs hover:bg-hover cursor-pointer"
-                  >
-                    <MapPin class="h-3.5 w-3.5 text-primary shrink-0" />
-                    <span class="min-w-0 flex-1 truncate font-medium text-fg">{loc.label}</span>
-                    {#if loc.zipCode}
-                      <Badge tone="neutral">{loc.zipCode}</Badge>
-                    {/if}
-                  </button>
-                {/each}
-              </div>
-            {/if}
+            </span>
+            <a
+              href="/settings/family"
+              class="text-xs font-medium text-primary hover:underline whitespace-nowrap"
+            >
+              {home ? 'Change in Family Settings →' : 'Set in Family Settings →'}
+            </a>
           </div>
 
           <div class="flex flex-wrap items-center gap-2 shrink-0">
-            <Button size="sm" variant="secondary" class="h-10" disabled={locatingGps} onclick={handleUseMyLocation}>
-              {#if locatingGps}<Loader2 class="h-3.5 w-3.5 animate-spin" />{:else}<Navigation class="h-3.5 w-3.5 text-primary" />{/if}
-              GPS
-            </Button>
             <Button
               size="sm"
               variant="primary"
               class="h-10"
+              title="Fast map-directory scan for supermarkets, markets, and grocers inside your zone (no AI)"
               onclick={() => openDiscoveryModal(false)}
             >
-              <Compass class="h-4 w-4" /> Discover Stores
+              <Compass class="h-4 w-4" /> Map Scan
             </Button>
             <Button
               size="sm"
               variant="secondary"
               class="h-10"
+              title="Runs the map scan plus AI web search to find missing local grocers, prune non-food spots, and summarize top picks"
               onclick={() => openDiscoveryModal(true)}
             >
               <Sparkles class="h-4 w-4 text-primary" /> AI Store Scout
@@ -1075,13 +1126,15 @@
               <Pentagon class="h-3.5 w-3.5" /> Click Polygon
             </Button>
 
-            <Button
-              size="sm"
-              variant={drawTool === 'home' ? 'primary' : 'outline'}
-              onclick={() => (drawTool = drawTool === 'home' ? 'pan' : 'home')}
-            >
-              <Crosshair class="h-3.5 w-3.5" /> Drop Home Pin
-            </Button>
+            {#if appState.isHouseholdAdmin}
+              <Button
+                size="sm"
+                variant={drawTool === 'home' ? 'primary' : 'outline'}
+                onclick={() => (drawTool = drawTool === 'home' ? 'pan' : 'home')}
+              >
+                <Crosshair class="h-3.5 w-3.5" /> Drop Home Pin
+              </Button>
+            {/if}
 
             {#if drawTool !== 'pan'}
               <Button size="sm" variant="ghost" onclick={() => (drawTool = 'pan')}>
@@ -1128,6 +1181,10 @@
               {/if}
             {/if}
 
+            {#if restoredGeoDraft && geoDirty}
+              <Badge tone="warning">Restored draft</Badge>
+            {/if}
+
             {#if drawTool === 'polygon' || drawTool === 'lasso' || (appState.isHouseholdAdmin && geoDirty)}
               <Button
                 size="sm"
@@ -1151,6 +1208,7 @@
       <div class="xl:col-span-7 space-y-3">
         <StoreGeoMap
           {home}
+          canEditHome={appState.isHouseholdAdmin && drawTool === 'home'}
           {boundaryMode}
           {radiusMiles}
           {polygon}
@@ -1161,6 +1219,7 @@
           {focusPoint}
           onHomeChange={(pt) => {
             home = pt
+            homeAddress = null
             drawTool = 'pan'
             geoDirty = true
             void saveGeoSettings(true)
@@ -1184,7 +1243,7 @@
 
         <!-- Seasonal Produce + AI Scout Brief -->
         {#if aiScoutNotes}
-          <Card title="AI Store Scout Local Brief" subtitle="Live research from your Grok + Web Research engine">
+          <Card title="AI Store Scout Local Brief" subtitle="Live web research from AI Store Scout">
             {#snippet actions()}
               <Button size="sm" variant="ghost" onclick={() => (aiScoutNotes = null)}>Dismiss</Button>
             {/snippet}
@@ -1969,6 +2028,8 @@
       home = { lat: res.home.lat, lng: res.home.lng }
       if (res.home.zipCode) zipCode = res.home.zipCode
       geoDirty = false
+      restoredGeoDraft = false
+      if (geoDraftKey) clearDraft(geoDraftKey)
     }
     if (res.agentNotes) aiScoutNotes = res.agentNotes
     await loadAll()

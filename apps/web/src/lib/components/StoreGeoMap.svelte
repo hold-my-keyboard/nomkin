@@ -8,6 +8,7 @@
 
   interface Props {
     home: GeoPoint | null
+    canEditHome?: boolean
     boundaryMode: 'circle' | 'polygon'
     radiusMiles: number
     polygon: GeoPoint[]
@@ -32,6 +33,7 @@
 
   let {
     home,
+    canEditHome = true,
     boundaryMode,
     radiusMiles,
     polygon,
@@ -300,11 +302,17 @@
     }
     if (!homeMarker) {
       homeMarker = L.marker([home.lat, home.lng], {
-        draggable: true,
+        draggable: canEditHome,
         zIndexOffset: 900,
         icon: makePinIcon('home', true),
       }).addTo(map)
-      homeMarker.bindTooltip('Home Base (drag to move)', { direction: 'top', offset: [0, -14] })
+      homeMarker.bindTooltip(
+        canEditHome ? 'Home Base (drag to move)' : 'Kitchen Home Base (use Drop Home Pin to move)',
+        {
+          direction: 'top',
+          offset: [0, -14],
+        },
+      )
       homeMarker.on('dragend', () => {
         const pos = homeMarker!.getLatLng()
         onHomeChange?.({
@@ -314,6 +322,14 @@
       })
     } else {
       homeMarker.setLatLng([home.lat, home.lng])
+      if (canEditHome) {
+        homeMarker.dragging?.enable()
+      } else {
+        homeMarker.dragging?.disable()
+      }
+      homeMarker.setTooltipContent(
+        canEditHome ? 'Home Base (drag to move)' : 'Kitchen Home Base (use Drop Home Pin to move)',
+      )
     }
   }
 
@@ -538,7 +554,9 @@
   })
 
   $effect(() => {
-    void home
+    void home?.lat
+    void home?.lng
+    void canEditHome
     syncHomeMarker()
   })
 

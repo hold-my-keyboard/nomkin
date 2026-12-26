@@ -14,6 +14,7 @@
   } from '@meal-plan/ui'
   import { ArrowRight, Globe, KeyRound, Loader2, ShieldCheck, Users } from '@lucide/svelte'
   import { api } from '$lib/client/api'
+  import { clearAllDrafts } from '$lib/client/draft-storage'
   import { appState } from '$lib/client/state.svelte'
   import { resolveSsoErrorMessage } from '$lib/shared/sso-errors'
 
@@ -71,6 +72,7 @@
         })
         if (!res.ok) throw new Error(res.error ?? 'Registration failed')
       }
+      clearAllDrafts()
       await appState.refreshSession()
       appState.pushToast(mode === 'login' ? 'Welcome back!' : 'Family account created!', 'success')
       await goto(nextUrl)
