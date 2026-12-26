@@ -29,7 +29,11 @@ import {
   type OidcProviderConfig,
   type VerifiedExternalIdentity,
 } from '../src/lib/server/auth-providers'
-import { mapApiErrorCodeToSsoError, resolveSsoErrorMessage } from '../src/lib/shared/sso-errors'
+import {
+  mapApiErrorCodeToSsoError,
+  resolveSsoErrorMessage,
+  resolveSsoLinkedMessage,
+} from '../src/lib/shared/sso-errors'
 import { DELETE as deleteIdentityHandler } from '../src/routes/api/auth/identities/[identityId]/+server'
 import { GET as oauthCallbackHandler } from '../src/routes/api/auth/oauth/[provider]/callback/+server'
 import { POST as oauthLinkHandler } from '../src/routes/api/auth/oauth/[provider]/link/+server'
@@ -732,6 +736,28 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
     expect(mapApiErrorCodeToSsoError('SSO_IDENTITY_ALREADY_LINKED')).toBe('identity_already_linked')
     expect(mapApiErrorCodeToSsoError('SSO_PROVIDER_ALREADY_LINKED')).toBe('provider_already_linked')
     expect(mapApiErrorCodeToSsoError('UNKNOWN')).toBe('auth_failed')
+  })
+
+  test('resolves ssoLinked toast only for a configured and linked provider id', () => {
+    const providers = [
+      { id: 'authentik', name: 'Authentik' },
+      { id: 'pocketid', name: 'Pocket ID' },
+    ]
+    const linked = [{ providerId: 'authentik' }]
+
+    expect(resolveSsoLinkedMessage('authentik', providers, linked)).toBe(
+      'Connected Authentik to your Nomkin account.',
+    )
+    expect(resolveSsoLinkedMessage('  authentik  ', providers, linked)).toBe(
+      'Connected Authentik to your Nomkin account.',
+    )
+    expect(resolveSsoLinkedMessage('Call 555-0199 now', providers, linked)).toBeNull()
+    expect(resolveSsoLinkedMessage('pocketid', providers, linked)).toBeNull()
+    expect(resolveSsoLinkedMessage('authentik', providers, [])).toBeNull()
+    expect(resolveSsoLinkedMessage('authentik', [], linked)).toBeNull()
+    expect(resolveSsoLinkedMessage('', providers, linked)).toBeNull()
+    expect(resolveSsoLinkedMessage(null, providers, linked)).toBeNull()
+    expect(resolveSsoLinkedMessage('AUTHENTIK', providers, linked)).toBeNull()
   })
 
   test('signs, verifies, rejects tampered and expired OAuth state cookies for login and link modes', () => {

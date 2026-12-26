@@ -34,6 +34,23 @@ export function resolveSsoErrorMessage(rawCode: string | null | undefined): stri
   return null
 }
 
+export function resolveSsoLinkedMessage(
+  rawProviderId: string | null | undefined,
+  providers: ReadonlyArray<{ id: string; name: string }>,
+  linkedIdentities: ReadonlyArray<{ providerId: string }>,
+): string | null {
+  const providerId = rawProviderId?.trim()
+  if (!providerId) return null
+  const matchedProvider = providers.find((provider) => provider.id === providerId)
+  if (!matchedProvider) return null
+  const providerName = matchedProvider.name.trim()
+  if (!providerName) return null
+  if (!linkedIdentities.some((identity) => identity.providerId === matchedProvider.id)) {
+    return null
+  }
+  return `Connected ${providerName} to your Nomkin account.`
+}
+
 export function mapApiErrorCodeToSsoError(code: string | undefined): SsoErrorCode {
   switch (code) {
     case 'SSO_EMAIL_MISSING':

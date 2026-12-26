@@ -68,7 +68,7 @@
   import { clearDraft, loadDraft, saveDraft, toDraftNumericString } from '$lib/client/draft-storage'
   import { isSfxEnabled, playSfx, setSfxEnabled } from '$lib/client/nomkin-sfx'
   import { appState, isMemberChild } from '$lib/client/state.svelte'
-  import { resolveSsoErrorMessage } from '$lib/shared/sso-errors'
+  import { resolveSsoErrorMessage, resolveSsoLinkedMessage } from '$lib/shared/sso-errors'
   import DiabetesProfileEditor, {
     buildDiabetesProfilePayload,
     createDiabetesDraft,
@@ -427,7 +427,8 @@
   })
 
   onMount(() => {
-    const linkedProvider = page.url.searchParams.get('ssoLinked')?.trim()
+    const rawSsoLinked = page.url.searchParams.get('ssoLinked')
+    const linkedProvider = rawSsoLinked?.trim()
     const rawSsoError = page.url.searchParams.get('ssoError')
     const resolvedErr = resolveSsoErrorMessage(rawSsoError)
 
@@ -437,17 +438,22 @@
     }
 
     if (linkedProvider) {
-      ssoBannerError = null
       void (async () => {
         await appState.refreshSession()
         await loadAuthIdentities(true)
-        const providerName =
-          authProviders.find((p) => p.id === linkedProvider)?.name ?? linkedProvider
-        appState.pushToast(`Connected ${providerName} to your Nomkin account.`, 'success', 5000)
+        const linkedMessage = resolveSsoLinkedMessage(
+          linkedProvider,
+          authProviders,
+          linkedIdentities,
+        )
+        if (linkedMessage) {
+          ssoBannerError = null
+          appState.pushToast(linkedMessage, 'success', 5000)
+        }
       })()
     }
 
-    if (linkedProvider || rawSsoError !== null) {
+    if (rawSsoLinked !== null || rawSsoError !== null) {
       const cleanUrl = new URL(window.location.href)
       cleanUrl.searchParams.delete('ssoLinked')
       cleanUrl.searchParams.delete('ssoError')
