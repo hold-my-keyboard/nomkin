@@ -199,7 +199,7 @@ export function googleAuthHeaders(params: { apiKey?: string | null; accessToken?
   return headers
 }
 
-function normalizeGoogleBaseUrl(baseUrl?: string | null): string {
+export function normalizeGoogleBaseUrl(baseUrl?: string | null): string {
   return (baseUrl?.trim() || GOOGLE_GENERATIVE_LANGUAGE_BASE_URL)
     .replace(/\/+$/, '')
     .replace(/\/interactions$/i, '')

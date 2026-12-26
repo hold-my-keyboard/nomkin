@@ -4,6 +4,7 @@ import {
   isOAuthOnlyChatProvider,
   isResearchProviderId,
   isValidProviderUrl,
+  normalizeGoogleBaseUrl,
   readOAuthClientConfig,
   synthesizeSpeech,
   transcribeAudio,
@@ -446,13 +447,21 @@ async function handlePutScopedProvider(
           ? 'openai-whisper'
           : 'openai-tts')
 
-  const baseUrl = (
+  const rawBaseUrl = (
     body.baseUrl ??
     existing?.baseUrl ??
     (allowEnvFallback ? getEnvBaseUrlForProvider(id) : null) ??
     builtin?.defaultBaseUrl ??
     ''
   ).trim()
+  const baseUrl =
+    rawBaseUrl &&
+    (runtimeApi === 'google-interactions' ||
+      runtimeApi === 'google-generative-ai' ||
+      id === 'google-ai-ultra' ||
+      id === 'google')
+      ? normalizeGoogleBaseUrl(rawBaseUrl)
+      : rawBaseUrl
   if (!builtin && !baseUrl) {
     throw new ApiError(400, 'baseUrl is required for custom endpoints')
   }

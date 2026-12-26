@@ -96,7 +96,7 @@ export const PUT: RequestHandler = async ({ locals, params, request }) => {
 
     const defaultToolsMap = Object.fromEntries(def.defaultTools.map((t) => [t, true]))
     const nextProviderId = (body.providerId ?? existing?.providerId ?? def.defaultProvider).trim()
-    const nextModelId = nextProviderId
+    let nextModelId = nextProviderId
       ? (body.modelId ?? existing?.modelId ?? def.defaultModel).trim()
       : ''
     const rawEffort: AgentEffort = body.effort ?? (existing?.effort as AgentEffort | undefined) ?? def.defaultEffort
@@ -118,6 +118,17 @@ export const PUT: RequestHandler = async ({ locals, params, request }) => {
         providerRow = undefined
       }
       const builtin = BUILTIN_CHAT_PROVIDERS.find((p) => p.id === nextProviderId)
+      if (!nextModelId) {
+        nextModelId = (
+          providerRow?.configJson?.defaultModel ||
+          providerRow?.configJson?.modelIds?.[0] ||
+          builtin?.fallbackModels[0]?.id ||
+          ''
+        ).trim()
+      }
+      if (!nextModelId) {
+        throw new ApiError(400, 'modelId is required when providerId is assigned')
+      }
       const runtimeApi = providerRow?.runtimeApi ?? builtin?.runtimeApi
       const meta = enrichModelInfo({
         providerId: nextProviderId,

@@ -1232,18 +1232,22 @@ export function createAgentRunner(params: {
         const builtin = BUILTIN_CHAT_PROVIDERS.find(
           (p) => p.id === (candidate.id === 'openai-codex' ? 'openai' : candidate.id),
         )
-        const candidateModel =
+        const candidateModel = (
           candidate.configJson?.defaultModel ||
           candidate.configJson?.modelIds?.[0] ||
           builtin?.fallbackModels[0]?.id ||
           modelId
+        ).trim()
+        if (!candidateModel) continue
         const attempt = await providers.resolveChatExecution(candidate.id, candidateModel, targetScope)
         if (attempt.ok) return attempt
       }
       return null
     }
 
-    if (!resolved.ok && !overrides.providerId) {
+    // Option B: an unassigned site-scoped agent is disabled and must not auto-fallback.
+    const siteAgentUnassigned = scope === 'site' && !overrides.providerId && !providerId.trim()
+    if (!resolved.ok && !overrides.providerId && !siteAgentUnassigned) {
       const sameScopeFallback = await tryFallbackInScope(scope, providerId)
       if (sameScopeFallback) {
         resolved = sameScopeFallback

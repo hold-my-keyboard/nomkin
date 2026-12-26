@@ -35,6 +35,7 @@ export async function runPreMigrate(databaseUrl?: string): Promise<void> {
         hasListings: string | null
         hasBindings: string | null
         hasAgentConfigs: string | null
+        hasHouseholdProviders: string | null
       }>
     >`
       SELECT
@@ -42,13 +43,15 @@ export async function runPreMigrate(databaseUrl?: string): Promise<void> {
         to_regclass('public.recipes')::text AS "hasRecipes",
         to_regclass('public.product_store_listings')::text AS "hasListings",
         to_regclass('public.household_recipe_bindings')::text AS "hasBindings",
-        to_regclass('public.agent_configs')::text AS "hasAgentConfigs"
+        to_regclass('public.agent_configs')::text AS "hasAgentConfigs",
+        to_regclass('public.household_ai_providers')::text AS "hasHouseholdProviders"
     `
     const hasFoodLogs = reg?.hasFoodLogs ?? null
     const hasRecipes = reg?.hasRecipes ?? null
     const hasListings = reg?.hasListings ?? null
     const hasBindings = reg?.hasBindings ?? null
     const hasAgentConfigs = reg?.hasAgentConfigs ?? null
+    const hasHouseholdProviders = reg?.hasHouseholdProviders ?? null
 
     // 1. Null orphaned food_logs.recipe_id before adding FK -> recipes.id
     if (hasFoodLogs && hasRecipes) {
@@ -158,7 +161,21 @@ export async function runPreMigrate(databaseUrl?: string): Promise<void> {
       }
     }
 
-    // 7. Drop legacy global-unique products_external_id_idx so drizzle-kit + post-migrate can apply scoped partial unique indexes
+    // 7. Strip legacy OAuth app client credentials from household_ai_providers (Site Admin only)
+    if (hasHouseholdProviders) {
+      const stripped = await sql`
+        UPDATE household_ai_providers
+        SET config_json = config_json - 'oauthClientId' - 'oauthClientSecretEncrypted' - 'oauthClientSecretMask'
+        WHERE config_json ?| array['oauthClientId', 'oauthClientSecretEncrypted', 'oauthClientSecretMask']
+      `
+      if (stripped.count > 0) {
+        console.log(
+          `[pre-migrate] Stripped legacy OAuth client fields from ${stripped.count} household_ai_providers row(s).`,
+        )
+      }
+    }
+
+    // 8. Drop legacy global-unique products_external_id_idx so drizzle-kit + post-migrate can apply scoped partial unique indexes
     await sql`
       DO $$
       BEGIN

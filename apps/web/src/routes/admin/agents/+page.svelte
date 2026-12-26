@@ -326,7 +326,9 @@
     }
     draft.providerId = nextProviderId
     const models = modelsForProvider(nextProviderId)
-    if (models.length > 0 && !models.some((m) => m.id === draft.modelId)) {
+    if (models.length === 0) {
+      draft.modelId = ''
+    } else if (!models.some((m) => m.id === draft.modelId)) {
       draft.modelId = models[0]!.id
     }
     syncDraftTuning(draft)
@@ -358,6 +360,13 @@
     if (draft.providerId && !chatProviderOptions.some((p) => p.id === draft.providerId)) {
       appState.pushToast(
         'Select an enabled and configured provider from Site Providers (or Disabled) before saving.',
+        'warning',
+      )
+      return
+    }
+    if (draft.providerId && !draft.modelId.trim()) {
+      appState.pushToast(
+        'Select a model for the chosen provider (or choose Disabled) before saving.',
         'warning',
       )
       return
@@ -1009,7 +1018,7 @@
                   <Button
                     size="sm"
                     variant="primary"
-                    disabled={savingAgentId === role.id || (!isUnassigned && !providerValid) || !decisionValid}
+                    disabled={savingAgentId === role.id || (!isUnassigned && (!providerValid || !draft.modelId.trim())) || !decisionValid}
                     onclick={() => saveAgentConfig(role.id)}
                   >
                     {#if savingAgentId === role.id}

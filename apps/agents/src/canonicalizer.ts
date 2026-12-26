@@ -489,18 +489,24 @@ export function createRecipeCanonicalizer(params: {
         .sort((a, b) => (b.verified ? 1 : 0) - (a.verified ? 1 : 0))
       for (const candidate of readyRows) {
         const builtin = BUILTIN_CHAT_PROVIDERS.find((p) => p.id === candidate.id)
-        const candModel =
+        const candModel = (
           candidate.configJson?.defaultModel ||
           candidate.configJson?.modelIds?.[0] ||
           builtin?.fallbackModels[0]?.id ||
           effectiveModel
+        ).trim()
+        if (!candModel) continue
         const attempt = await providers.resolveChatExecution(candidate.id, candModel, targetScope)
         if (attempt.ok) return attempt
       }
       return null
     }
 
-    return (await tryScope(scope)) ?? (scope !== 'site' ? await tryScope('site') : null)
+    if (scope === 'site') {
+      if (!providerId || !modelId) return null
+      return await tryScope('site')
+    }
+    return (await tryScope(scope)) ?? (providerId && modelId ? await tryScope('site') : null)
   }
 
   async function analyzePromotion(

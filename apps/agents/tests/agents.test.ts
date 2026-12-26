@@ -79,6 +79,30 @@ describe('@meal-plan/agents', () => {
     }
     expect(putBody.ok).toBe(true)
     expect(putBody.agent.providerId).toBe('radiance-local')
+
+    // Reject assigning non-empty providerId with empty modelId
+    const badPut = await ctx.app.request('/api/agents/kitchen-chat', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ providerId: 'google', modelId: '   ' }),
+    })
+    expect(badPut.status).toBe(400)
+
+    // Unassigning an agent clears stale modelId to ''
+    const unassignRes = await ctx.app.request('/api/agents/meal-planner', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ providerId: '' }),
+    })
+    expect(unassignRes.status).toBe(200)
+    const unassignBody = (await unassignRes.json()) as { ok: boolean; agent: { providerId: string; modelId: string } }
+    expect(unassignBody.agent.providerId).toBe('')
+    expect(unassignBody.agent.modelId).toBe('')
+
+    // resolveChatExecution rejects empty modelId even for a configured provider
+    const emptyModelExec = await ctx.providers.resolveChatExecution('google', '', 'site')
+    expect(emptyModelExec.ok).toBe(false)
+    expect(emptyModelExec.error).toContain('No model is configured')
     expect(putBody.agent.modelId).toBe('qwen3-32b-rad')
     expect(putBody.agent.effort).toBe('xhigh')
     expect(putBody.agent.speed).toBe('priority')
@@ -1984,6 +2008,7 @@ describe('@meal-plan/agents', () => {
       fauxB.setResponses([fauxAssistantMessage([fauxText('Reply strictly for Family B')], { stopReason: 'stop' })])
       ctx.providers.registerRuntimeProvider(fauxA.provider, famA)
       ctx.providers.registerRuntimeProvider(fauxB.provider, famB)
+      await ctx.providers.updateAgentConfig('kitchen-chat', { providerId: 'xai', modelId: 'grok-4' })
 
       const [turnARes, turnBRes] = await Promise.all([
         ctx.app.request('/api/agents/kitchen-chat/turn', {
@@ -3073,7 +3098,7 @@ describe('Google AI (Gemini API key) & Google AI Ultra plan (OAuth PKCE + DPoP)'
       expect(missingBody.error).toContain('Client ID')
       expect(await ctx.providers.resolveOAuthClient('google-ai-ultra', scope)).toBeNull()
 
-      // Household-scoped encrypted client secret (as saved by the web PUT handler)
+      // Household-scoped configJson credentials are ignored — Site Admin is the sole authority
       await ctx.providers.saveProviderRecord(
         {
           id: 'google-ai-ultra',
@@ -3101,21 +3126,81 @@ describe('Google AI (Gemini API key) & Google AI Ultra plan (OAuth PKCE + DPoP)'
         },
         scope,
       )
-      expect(await ctx.providers.resolveOAuthClient('google-ai-ultra', scope)).toEqual({
-        clientId: 'fam-client.apps.googleusercontent.com',
-        clientSecret: 'GOCSPX-family-secret',
-      })
-      // Site scope cannot read the household's secret
+      expect(await ctx.providers.resolveOAuthClient('google-ai-ultra', scope)).toBeNull()
       expect(await ctx.providers.resolveOAuthClient('google-ai-ultra', 'site')).toBeNull()
-      const resolvedImpl = await ctx.providers.resolveOAuthImpl('google-ai-ultra', scope)
-      expect(resolvedImpl.impl?.name).toBe('Google AI Ultra plan')
 
+      // Partial site row (clientId only) must not splice with env secret
       process.env.GOOGLE_AI_ULTRA_CLIENT_ID = 'env-client.apps.googleusercontent.com'
       process.env.GOOGLE_AI_ULTRA_CLIENT_SECRET = 'GOCSPX-env'
-      expect(await ctx.providers.resolveOAuthClient('google-ai-ultra', 'site')).toEqual({
+      await ctx.providers.saveProviderRecord(
+        {
+          id: 'google-ai-ultra',
+          lane: 'chat',
+          label: 'Google AI Ultra Plan',
+          runtimeApi: 'google-interactions',
+          baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+          authMode: 'oauth',
+          encryptedSecret: null,
+          secretMask: null,
+          oauthAccountEmail: null,
+          oauthExpiresAt: null,
+          isCustom: false,
+          enabled: true,
+          verified: false,
+          lastTestedAt: null,
+          lastTestLatencyMs: null,
+          lastTestMessage: null,
+          lastTestError: null,
+          configJson: {
+            oauthClientId: 'partial-site.apps.googleusercontent.com',
+          } as Record<string, unknown>,
+          updatedAt: new Date(),
+        },
+        'site',
+      )
+      expect(await ctx.providers.resolveOAuthClient('google-ai-ultra', scope)).toEqual({
         clientId: 'env-client.apps.googleusercontent.com',
         clientSecret: 'GOCSPX-env',
       })
+
+      // Complete site row takes precedence over env for both site and household scopes
+      await ctx.providers.saveProviderRecord(
+        {
+          id: 'google-ai-ultra',
+          lane: 'chat',
+          label: 'Google AI Ultra Plan',
+          runtimeApi: 'google-interactions',
+          baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+          authMode: 'oauth',
+          encryptedSecret: null,
+          secretMask: null,
+          oauthAccountEmail: null,
+          oauthExpiresAt: null,
+          isCustom: false,
+          enabled: true,
+          verified: false,
+          lastTestedAt: null,
+          lastTestLatencyMs: null,
+          lastTestMessage: null,
+          lastTestError: null,
+          configJson: {
+            oauthClientId: 'site-client.apps.googleusercontent.com',
+            oauthClientSecretEncrypted: encryptSecret('GOCSPX-site-secret', getSecretsMasterKey(), 'site'),
+          } as Record<string, unknown>,
+          updatedAt: new Date(),
+        },
+        'site',
+      )
+      expect(await ctx.providers.resolveOAuthClient('google-ai-ultra', scope)).toEqual({
+        clientId: 'site-client.apps.googleusercontent.com',
+        clientSecret: 'GOCSPX-site-secret',
+      })
+      expect(await ctx.providers.resolveOAuthClient('google-ai-ultra', 'site')).toEqual({
+        clientId: 'site-client.apps.googleusercontent.com',
+        clientSecret: 'GOCSPX-site-secret',
+      })
+      const resolvedImpl = await ctx.providers.resolveOAuthImpl('google-ai-ultra', scope)
+      expect(resolvedImpl.impl?.name).toBe('Google AI Ultra plan')
       await ctx.close()
 
       // Cancel while the flow waits for a pasted callback rejects the pending prompt cleanly.

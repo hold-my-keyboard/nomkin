@@ -57,8 +57,8 @@ export interface CreateAgentsAppOptions {
 }
 
 const AgentConfigPatchSchema = z.object({
-  providerId: z.string().optional(),
-  modelId: z.string().optional(),
+  providerId: z.string().trim().optional(),
+  modelId: z.string().trim().optional(),
   effort: z.enum(AGENT_EFFORTS).optional(),
   speed: z.enum(AGENT_SPEEDS).optional(),
   decisionProviderId: z.string().nullable().optional(),
@@ -350,11 +350,15 @@ export function createAgentsApp(options?: CreateAgentsAppOptions) {
       return c.json({ ok: false, error: parsed.error.issues.map((i) => i.message).join('; ') }, 400)
     }
 
-    const updated = await providers.updateAgentConfig(agentId, parsed.data)
-    if (!updated) {
-      return c.json({ ok: false, error: `Unknown agentId: ${agentId}` }, 404)
+    try {
+      const updated = await providers.updateAgentConfig(agentId, parsed.data)
+      if (!updated) {
+        return c.json({ ok: false, error: `Unknown agentId: ${agentId}` }, 404)
+      }
+      return c.json({ ok: true, agent: updated })
+    } catch (err) {
+      return c.json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 400)
     }
-    return c.json({ ok: true, agent: updated })
   })
 
   /* ==========================================================================
@@ -1053,19 +1057,26 @@ export function createAgentsApp(options?: CreateAgentsAppOptions) {
 
     const tryAiEstimate = async (): Promise<(typeof deterministic & { source: 'ai' }) | null> => {
       const cfg = await providers.getAgentConfig('product-researcher').catch(() => null)
-      const fallbackProvider = cfg?.providerId
-      const fallbackModel = cfg?.modelId
-      if (!fallbackProvider || !fallbackModel) return null
+      const fallbackProvider = cfg?.providerId?.trim() || ''
+      const fallbackModel = cfg?.modelId?.trim() || ''
 
-      let exec = await providers.resolveChatExecution(fallbackProvider, fallbackModel, resolvedScope)
-      if (!exec.ok && resolvedScope !== 'site') {
+      // Option B: in site scope, an unassigned agent is disabled and must not run.
+      if (resolvedScope === 'site' && (!fallbackProvider || !fallbackModel)) {
+        return null
+      }
+
+      let exec =
+        fallbackProvider && fallbackModel
+          ? await providers.resolveChatExecution(fallbackProvider, fallbackModel, resolvedScope)
+          : null
+      if (!exec?.ok && resolvedScope !== 'site' && fallbackProvider && fallbackModel) {
         exec = await providers.resolveChatExecution(fallbackProvider, fallbackModel, 'site')
       }
-      if (!exec.ok) {
+      if (!exec?.ok && resolvedScope !== 'site') {
         const records = await providers.listProviderRecords('chat', resolvedScope).catch(() => [])
         for (const rec of records) {
           if (!rec.enabled) continue
-          const m = rec.configJson?.defaultModel || rec.configJson?.modelIds?.[0]
+          const m = rec.configJson?.defaultModel?.trim() || rec.configJson?.modelIds?.[0]?.trim()
           if (!m) continue
           const probe = await providers.resolveChatExecution(rec.id, m, resolvedScope)
           if (probe.ok) {
@@ -1074,7 +1085,7 @@ export function createAgentsApp(options?: CreateAgentsAppOptions) {
           }
         }
       }
-      if (!exec.ok) return null
+      if (!exec?.ok) return null
 
       const prompt = [
         `Estimate realistic nutrition facts for: "${query}"`,
