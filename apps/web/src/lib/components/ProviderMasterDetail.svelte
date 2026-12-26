@@ -314,7 +314,7 @@ import { onDestroy, onMount } from 'svelte'
       reasoning: Boolean(p.configJson?.reasoning),
       customHeadersText: formatCustomHeaders(p.configJson?.customHeaders),
       customCaPem: p.configJson?.customCaPem ?? '',
-      oauthClientId: p.oauthClient?.clientId ?? '',
+      oauthClientId: scope === 'site' ? (p.oauthClient?.clientId ?? '') : '',
       oauthClientSecret: '',
     }
   }
@@ -545,7 +545,7 @@ import { onDestroy, onMount } from 'svelte'
     }
     if (d.customCaPem !== (saved.configJson?.customCaPem ?? '')) return true
     if (d.customHeadersText.trim() !== formatCustomHeaders(saved.configJson?.customHeaders).trim()) return true
-    if (saved.oauthClient) {
+    if (scope === 'site' && saved.oauthClient) {
       if (d.oauthClientSecret.trim().length > 0) return true
       if (d.oauthClientId.trim() !== (saved.oauthClient.clientId ?? '').trim()) return true
     }
@@ -642,7 +642,7 @@ import { onDestroy, onMount } from 'svelte'
         baseUrl: d.baseUrl.trim(),
         authMode: isOAuthOnly(p) ? 'oauth' : d.authMode,
         apiKey: isOAuthOnly(p) ? undefined : d.apiKey.trim() || undefined,
-        ...(p.oauthClient
+        ...(scope === 'site' && p.oauthClient
           ? {
               oauthClientId: d.oauthClientId.trim() || null,
               ...(d.oauthClientSecret.trim() ? { oauthClientSecret: d.oauthClientSecret.trim() } : {}),
@@ -981,7 +981,9 @@ import { onDestroy, onMount } from 'svelte'
     const fresh = getSaved(id) ?? provider
     if (fresh?.oauthClient && !fresh.oauthClient.ready) {
       appState.pushToast(
-        'Enter your Google Desktop-app OAuth Client ID and Client Secret first (or set GOOGLE_AI_ULTRA_CLIENT_ID / GOOGLE_AI_ULTRA_CLIENT_SECRET).',
+        scope === 'site'
+          ? 'Enter your Google Desktop-app OAuth Client ID and Client Secret first (or set GOOGLE_AI_ULTRA_CLIENT_ID / GOOGLE_AI_ULTRA_CLIENT_SECRET).'
+          : 'Google AI Ultra OAuth is not configured yet. Ask a Site Admin to configure the OAuth app in Admin › AI Providers.',
         'warning',
       )
       return
@@ -1523,6 +1525,7 @@ import { onDestroy, onMount } from 'svelte'
           {@const p = selectedProvider}
           {@const d = selectedDraft}
           {@const isBrowserSpeech = p.runtimeApi === 'browser-web-speech'}
+          {@const compactHouseholdOAuth = scope === 'household' && isOAuthOnly(p)}
           {@const dirty = hasUnsavedChanges(p, d)}
           <Card title={p.label} subtitle={p.description}>
             {#snippet actions()}
@@ -1630,49 +1633,186 @@ import { onDestroy, onMount } from 'svelte'
                 </div>
               {/if}
 
-              <!-- Core Endpoint & Credential Grid -->
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
-                <label class="space-y-1 min-w-0">
-                  <span class="text-muted">Base URL</span>
-                  <input
-                    type="text"
-                    bind:value={d.baseUrl}
-                    disabled={readOnly || isBrowserSpeech}
-                    placeholder={p.defaultBaseUrl ?? 'https://...'}
-                    class="h-9 w-full min-w-0 rounded-lg border border-input bg-surface-raised px-2.5 font-mono text-xs text-fg focus:border-primary focus:outline-none disabled:opacity-60"
-                  />
-                </label>
+              <!-- OAuth Sign-In Banner -->
+              {#if p.supportsOAuth}
+                <div class="space-y-3 rounded-xl border border-primary/25 bg-sidebar-accent/40 px-3.5 py-2.5">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="min-w-0 flex-1 text-[11px]">
+                      <p class="font-semibold text-sidebar-accent-fg break-words">
+                        {p.signIn?.label ?? selectedMeta?.signIn?.label ?? `Sign in with ${p.label} OAuth`}
+                      </p>
+                      {#if scope === 'household'}
+                        {#if p.oauthAccountEmail}
+                          <p class="mt-0.5 text-success break-words">Connected as {p.oauthAccountEmail}</p>
+                        {:else}
+                          <p class="text-muted break-words">
+                            {p.signIn?.flow === 'google-ai-ultra'
+                              ? 'Connect your Google AI Ultra account for this household.'
+                              : 'Connect your account for this household.'}
+                          </p>
+                        {/if}
+                      {:else}
+                        <p class="text-muted break-words">
+                          {#if p.signIn?.flow === 'google-ai-ultra'}
+                            Google OAuth with PKCE + DPoP (RFC 9449). Works from any device: if your browser is on
+                            another machine, paste the final localhost URL back here. Isolated to this site engine.
+                          {:else}
+                            Headless Device-Code OAuth — isolated to this site engine.
+                          {/if}
+                        </p>
+                        {#if p.oauthAccountEmail}
+                          <p class="mt-1 text-success break-words">Connected as {p.oauthAccountEmail}</p>
+                        {/if}
+                      {/if}
+                    </div>
+                    {#if !readOnly}
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        {#if p.oauthAccountEmail}
+                          <Button size="sm" variant="outline" onclick={() => signOutOAuth(p.id)}>
+                            Sign Out
+                          </Button>
+                        {/if}
+                        {#if scope === 'site' || !p.oauthClient || p.oauthClient.ready}
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            disabled={savingId === p.id ||
+                              (scope === 'site' &&
+                                Boolean(p.oauthClient && !p.oauthClient.ready && !(d.oauthClientId.trim() && d.oauthClientSecret.trim())))}
+                            onclick={() => openOAuthModal(p.id, p.label)}
+                          >
+                            {p.oauthAccountEmail
+                              ? 'Reconnect OAuth'
+                              : p.signIn?.flow === 'google-ai-ultra'
+                                ? 'Sign in with Google AI Ultra'
+                                : 'Sign in with OAuth'}
+                          </Button>
+                        {/if}
+                      </div>
+                    {/if}
+                  </div>
 
-                <div class="space-y-1 min-w-0">
-                  <span class="block text-muted">Auth Mode</span>
-                  <Select
-                    ariaLabel="Auth Mode"
-                    value={d.authMode}
-                    items={authModeOptions}
-                    disabled={readOnly || isBrowserSpeech}
-                    onchange={(val) => {
-                      d.authMode = val as AuthMode
-                    }}
-                    class="text-xs"
-                  />
-                </div>
-
-                <div class="space-y-1 min-w-0">
-                  <span class="block text-muted">Runtime API</span>
-                  {#if p.isCustom}
-                    <Select
-                      ariaLabel="Runtime API"
-                      bind:value={d.runtimeApi}
-                      items={RUNTIME_API_OPTIONS}
-                      disabled={readOnly}
-                      class="text-xs"
-                    />
-                  {:else}
-                    <div class="flex h-9 items-center rounded-lg border border-border bg-surface-raised px-2.5 font-mono text-xs text-muted truncate">
-                      {p.runtimeApi}
+                  {#if p.oauthClient && scope === 'site'}
+                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 min-w-0">
+                      <label class="space-y-1 min-w-0">
+                        <span class="text-muted">Google OAuth Client ID (Desktop app)</span>
+                        <input
+                          type="text"
+                          bind:value={d.oauthClientId}
+                          disabled={readOnly}
+                          autocomplete="off"
+                          spellcheck="false"
+                          placeholder={p.oauthClient.envConfigured ? 'Using GOOGLE_AI_ULTRA_CLIENT_ID from env' : '1234567890-abc.apps.googleusercontent.com'}
+                          class="h-9 w-full min-w-0 rounded-lg border border-input bg-surface-raised px-2.5 font-mono text-xs text-fg focus:border-primary focus:outline-none disabled:opacity-60"
+                        />
+                      </label>
+                      <label class="space-y-1 min-w-0">
+                        <span class="text-muted">Google OAuth Client Secret</span>
+                        <div class="relative">
+                          <input
+                            type="text"
+                            name={`oauth-client-secret-${p.id}`}
+                            bind:value={d.oauthClientSecret}
+                            disabled={readOnly}
+                            autocomplete="off"
+                            autocorrect="off"
+                            autocapitalize="off"
+                            spellcheck={false}
+                            data-1p-ignore="true"
+                            data-lpignore="true"
+                            data-bwignore="true"
+                            data-form-type="other"
+                            placeholder={p.oauthClient.hasClientSecret
+                              ? `Saved encrypted (${p.oauthClient.clientSecretMask ?? 'masked'}) — paste to replace`
+                              : p.oauthClient.envConfigured
+                                ? 'Using GOOGLE_AI_ULTRA_CLIENT_SECRET from env'
+                                : 'GOCSPX-...'}
+                            class={`h-9 w-full min-w-0 rounded-lg border border-input bg-surface-raised pl-2.5 pr-9 font-mono text-xs text-fg focus:border-primary focus:outline-none disabled:opacity-60 ${d.oauthClientSecret && !revealedSecrets[`oauth:${p.id}`] ? 'secret-mask' : ''}`}
+                          />
+                          <button
+                            type="button"
+                            onclick={() => toggleRevealSecret(`oauth:${p.id}`)}
+                            aria-label={revealedSecrets[`oauth:${p.id}`] ? 'Hide client secret' : 'Show client secret'}
+                            class="absolute inset-y-0 right-0 flex items-center px-2.5 text-muted hover:text-fg cursor-pointer"
+                          >
+                            {#if revealedSecrets[`oauth:${p.id}`]}<EyeOff class="h-3.5 w-3.5" />{:else}<Eye class="h-3.5 w-3.5" />{/if}
+                          </button>
+                        </div>
+                      </label>
+                      <p class="sm:col-span-2 text-[11px] text-muted break-words">
+                        Create a <span class="font-medium text-fg">Desktop app</span> OAuth client in Google Cloud Console
+                        approved for the Google AI Ultra plan. The secret is encrypted at rest and never shown again.
+                        {#if p.oauthClient.ready}
+                          <span class="text-success">Client credentials ready.</span>
+                        {:else}
+                          <span class="text-warning">Save a Client ID and Secret to enable sign-in.</span>
+                        {/if}
+                      </p>
+                    </div>
+                  {:else if p.oauthClient && scope === 'household' && !p.oauthClient.ready}
+                    <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/35 bg-warning/10 px-3 py-2 text-[11px] text-warning">
+                      <span class="break-words">
+                        Google AI Ultra OAuth is not configured yet. A Site Admin must configure the OAuth app in
+                        <span class="font-semibold">Admin › AI Providers</span>.
+                      </span>
+                      {#if appState.isAdmin}
+                        <a
+                          href="/admin/providers"
+                          class="inline-flex h-6 shrink-0 items-center rounded-md border border-warning/40 bg-surface px-2 text-[11px] font-medium text-fg hover:bg-hover"
+                        >
+                          Open Admin › AI Providers
+                        </a>
+                      {/if}
                     </div>
                   {/if}
                 </div>
+              {/if}
+
+              <!-- Core Endpoint & Credential Grid -->
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
+                {#if !compactHouseholdOAuth}
+                  <label class="space-y-1 min-w-0">
+                    <span class="text-muted">Base URL</span>
+                    <input
+                      type="text"
+                      bind:value={d.baseUrl}
+                      disabled={readOnly || isBrowserSpeech}
+                      placeholder={p.defaultBaseUrl ?? 'https://...'}
+                      class="h-9 w-full min-w-0 rounded-lg border border-input bg-surface-raised px-2.5 font-mono text-xs text-fg focus:border-primary focus:outline-none disabled:opacity-60"
+                    />
+                  </label>
+
+                  <div class="space-y-1 min-w-0">
+                    <span class="block text-muted">Auth Mode</span>
+                    <Select
+                      ariaLabel="Auth Mode"
+                      value={d.authMode}
+                      items={authModeOptions}
+                      disabled={readOnly || isBrowserSpeech}
+                      onchange={(val) => {
+                        d.authMode = val as AuthMode
+                      }}
+                      class="text-xs"
+                    />
+                  </div>
+
+                  <div class="space-y-1 min-w-0">
+                    <span class="block text-muted">Runtime API</span>
+                    {#if p.isCustom}
+                      <Select
+                        ariaLabel="Runtime API"
+                        bind:value={d.runtimeApi}
+                        items={RUNTIME_API_OPTIONS}
+                        disabled={readOnly}
+                        class="text-xs"
+                      />
+                    {:else}
+                      <div class="flex h-9 items-center rounded-lg border border-border bg-surface-raised px-2.5 font-mono text-xs text-muted truncate">
+                        {p.runtimeApi}
+                      </div>
+                    {/if}
+                  </div>
+                {/if}
 
                 {#if d.authMode !== 'none' && !isBrowserSpeech && !isOAuthOnly(p)}
                   <div class="space-y-1 min-w-0">
@@ -1790,111 +1930,6 @@ import { onDestroy, onMount } from 'svelte'
                     label="Reasoning / Thinking"
                     description="Expose thinking effort controls"
                   />
-                </div>
-              {/if}
-
-              <!-- OAuth Sign-In Banner -->
-              {#if p.supportsOAuth}
-                <div class="space-y-3 rounded-xl border border-primary/25 bg-sidebar-accent/40 px-3.5 py-2.5">
-                  <div class="flex flex-wrap items-center justify-between gap-2">
-                    <div class="min-w-0 flex-1 text-[11px]">
-                      <p class="font-semibold text-sidebar-accent-fg break-words">
-                        {p.signIn?.label ?? selectedMeta?.signIn?.label ?? `Sign in with ${p.label} OAuth`}
-                      </p>
-                      <p class="text-muted break-words">
-                        {#if p.signIn?.flow === 'google-ai-ultra'}
-                          Google OAuth with PKCE + DPoP (RFC 9449). Works from any device: if your browser is on
-                          another machine, paste the final localhost URL back here. Isolated to this {scope === 'household' ? 'household' : 'site engine'}.
-                        {:else}
-                          Headless Device-Code OAuth — isolated to this {scope === 'household' ? 'household' : 'site engine'}.
-                        {/if}
-                      </p>
-                      {#if p.oauthAccountEmail}
-                        <p class="mt-1 text-success break-words">Connected as {p.oauthAccountEmail}</p>
-                      {/if}
-                    </div>
-                    {#if !readOnly}
-                      <div class="flex flex-wrap items-center gap-1.5">
-                        {#if p.oauthAccountEmail}
-                          <Button size="sm" variant="outline" onclick={() => signOutOAuth(p.id)}>
-                            Sign Out
-                          </Button>
-                        {/if}
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          disabled={savingId === p.id ||
-                            Boolean(p.oauthClient && !p.oauthClient.ready && !(d.oauthClientId.trim() && d.oauthClientSecret.trim()))}
-                          onclick={() => openOAuthModal(p.id, p.label)}
-                        >
-                          {p.oauthAccountEmail
-                            ? 'Reconnect OAuth'
-                            : p.signIn?.flow === 'google-ai-ultra'
-                              ? 'Sign in with Google AI Ultra'
-                              : 'Sign in with OAuth'}
-                        </Button>
-                      </div>
-                    {/if}
-                  </div>
-
-                  {#if p.oauthClient}
-                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 min-w-0">
-                      <label class="space-y-1 min-w-0">
-                        <span class="text-muted">Google OAuth Client ID (Desktop app)</span>
-                        <input
-                          type="text"
-                          bind:value={d.oauthClientId}
-                          disabled={readOnly}
-                          autocomplete="off"
-                          spellcheck="false"
-                          placeholder={p.oauthClient.envConfigured ? 'Using GOOGLE_AI_ULTRA_CLIENT_ID from env' : '1234567890-abc.apps.googleusercontent.com'}
-                          class="h-9 w-full min-w-0 rounded-lg border border-input bg-surface-raised px-2.5 font-mono text-xs text-fg focus:border-primary focus:outline-none disabled:opacity-60"
-                        />
-                      </label>
-                      <label class="space-y-1 min-w-0">
-                        <span class="text-muted">Google OAuth Client Secret</span>
-                        <div class="relative">
-                          <input
-                            type="text"
-                            name={`oauth-client-secret-${p.id}`}
-                            bind:value={d.oauthClientSecret}
-                            disabled={readOnly}
-                            autocomplete="off"
-                            autocorrect="off"
-                            autocapitalize="off"
-                            spellcheck={false}
-                            data-1p-ignore="true"
-                            data-lpignore="true"
-                            data-bwignore="true"
-                            data-form-type="other"
-                            placeholder={p.oauthClient.hasClientSecret
-                              ? `Saved encrypted (${p.oauthClient.clientSecretMask ?? 'masked'}) — paste to replace`
-                              : p.oauthClient.envConfigured
-                                ? 'Using GOOGLE_AI_ULTRA_CLIENT_SECRET from env'
-                                : 'GOCSPX-...'}
-                            class={`h-9 w-full min-w-0 rounded-lg border border-input bg-surface-raised pl-2.5 pr-9 font-mono text-xs text-fg focus:border-primary focus:outline-none disabled:opacity-60 ${d.oauthClientSecret && !revealedSecrets[`oauth:${p.id}`] ? 'secret-mask' : ''}`}
-                          />
-                          <button
-                            type="button"
-                            onclick={() => toggleRevealSecret(`oauth:${p.id}`)}
-                            aria-label={revealedSecrets[`oauth:${p.id}`] ? 'Hide client secret' : 'Show client secret'}
-                            class="absolute inset-y-0 right-0 flex items-center px-2.5 text-muted hover:text-fg cursor-pointer"
-                          >
-                            {#if revealedSecrets[`oauth:${p.id}`]}<EyeOff class="h-3.5 w-3.5" />{:else}<Eye class="h-3.5 w-3.5" />{/if}
-                          </button>
-                        </div>
-                      </label>
-                      <p class="sm:col-span-2 text-[11px] text-muted break-words">
-                        Create a <span class="font-medium text-fg">Desktop app</span> OAuth client in Google Cloud Console
-                        approved for the Google AI Ultra plan. The secret is encrypted at rest and never shown again.
-                        {#if p.oauthClient.ready}
-                          <span class="text-success">Client credentials ready.</span>
-                        {:else}
-                          <span class="text-warning">Save a Client ID and Secret to enable sign-in.</span>
-                        {/if}
-                      </p>
-                    </div>
-                  {/if}
                 </div>
               {/if}
 

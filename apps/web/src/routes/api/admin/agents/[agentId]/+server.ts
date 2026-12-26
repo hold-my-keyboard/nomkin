@@ -18,8 +18,8 @@ import { getDb } from '$lib/server/db'
 import { ApiError, apiOk, handleApiError, parseJsonBody } from '$lib/server/http'
 
 const UpdateAgentConfigSchema = z.object({
-  providerId: z.string().trim().min(1).max(64).optional(),
-  modelId: z.string().trim().min(1).max(160).optional(),
+  providerId: z.string().trim().max(64).optional(),
+  modelId: z.string().trim().max(160).optional(),
   effort: z.enum(AGENT_EFFORTS).optional(),
   speed: z.enum(AGENT_SPEEDS).optional(),
   decisionProviderId: z.string().trim().min(1).max(64).nullable().optional(),
@@ -95,37 +95,43 @@ export const PUT: RequestHandler = async ({ locals, params, request }) => {
       .limit(1)
 
     const defaultToolsMap = Object.fromEntries(def.defaultTools.map((t) => [t, true]))
-    const nextProviderId = body.providerId ?? existing?.providerId ?? def.defaultProvider
-    const nextModelId = body.modelId ?? existing?.modelId ?? def.defaultModel
+    const nextProviderId = (body.providerId ?? existing?.providerId ?? def.defaultProvider).trim()
+    const nextModelId = nextProviderId
+      ? (body.modelId ?? existing?.modelId ?? def.defaultModel).trim()
+      : ''
     const rawEffort: AgentEffort = body.effort ?? (existing?.effort as AgentEffort | undefined) ?? def.defaultEffort
     const rawSpeed: AgentSpeed = body.speed ?? (existing?.speed as AgentSpeed | undefined) ?? def.defaultSpeed
 
     // Clamp thinking level & speed tier strictly to what the selected provider+model actually supports.
-    let providerRow: typeof aiProviders.$inferSelect | undefined
-    try {
-      const [row] = await db
-        .select()
-        .from(aiProviders)
-        .where(eq(aiProviders.id, nextProviderId))
-        .limit(1)
-      providerRow = row
-    } catch {
-      providerRow = undefined
+    let nextEffort: AgentEffort = rawEffort
+    let nextSpeed: AgentSpeed = rawSpeed
+    if (nextProviderId) {
+      let providerRow: typeof aiProviders.$inferSelect | undefined
+      try {
+        const [row] = await db
+          .select()
+          .from(aiProviders)
+          .where(eq(aiProviders.id, nextProviderId))
+          .limit(1)
+        providerRow = row
+      } catch {
+        providerRow = undefined
+      }
+      const builtin = BUILTIN_CHAT_PROVIDERS.find((p) => p.id === nextProviderId)
+      const runtimeApi = providerRow?.runtimeApi ?? builtin?.runtimeApi
+      const meta = enrichModelInfo({
+        providerId: nextProviderId,
+        runtimeApi,
+        modelId: nextModelId,
+        fallbackVision: providerRow?.configJson?.visionCapable ?? builtin?.visionCapable,
+        fallbackReasoning: providerRow?.configJson?.reasoning,
+        reasoningModelPattern: builtin?.reasoningModelPattern,
+      })
+      const supportedEfforts = meta.supportedEfforts ?? ['off']
+      nextEffort = clampEffort(supportedEfforts, rawEffort) ?? supportedEfforts[0] ?? 'off'
+      nextSpeed =
+        meta.serviceTiers && meta.serviceTiers.includes(rawSpeed) ? rawSpeed : 'standard'
     }
-    const builtin = BUILTIN_CHAT_PROVIDERS.find((p) => p.id === nextProviderId)
-    const runtimeApi = providerRow?.runtimeApi ?? builtin?.runtimeApi
-    const meta = enrichModelInfo({
-      providerId: nextProviderId,
-      runtimeApi,
-      modelId: nextModelId,
-      fallbackVision: providerRow?.configJson?.visionCapable ?? builtin?.visionCapable,
-      fallbackReasoning: providerRow?.configJson?.reasoning,
-      reasoningModelPattern: builtin?.reasoningModelPattern,
-    })
-    const supportedEfforts = meta.supportedEfforts ?? ['off']
-    const nextEffort: AgentEffort = clampEffort(supportedEfforts, rawEffort) ?? supportedEfforts[0] ?? 'off'
-    const nextSpeed: AgentSpeed =
-      meta.serviceTiers && meta.serviceTiers.includes(rawSpeed) ? rawSpeed : 'standard'
 
     const nextValues = {
       agentId,

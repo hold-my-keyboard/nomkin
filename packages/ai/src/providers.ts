@@ -327,7 +327,7 @@ export const BUILTIN_CHAT_PROVIDERS: readonly ChatProviderDefinition[] = [
     id: 'google-ai-ultra',
     lane: 'chat',
     label: 'Google AI Ultra Plan',
-    description: 'Gemini on your Google AI Ultra subscription via Google OAuth (PKCE + DPoP). Requires your own Google Desktop-app OAuth Client ID & Secret.',
+    description: 'Gemini via your Google AI Ultra subscription.',
     defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     runtimeApi: 'google-interactions',
     apiKey: 'required',
@@ -548,7 +548,7 @@ export function effectiveChatProviders(customEndpoints: readonly CustomChatEndpo
   return [...BUILTIN_CHAT_PROVIDERS, ...customEndpoints.filter((c) => c.enabled).map(customEndpointToChatProvider)]
 }
 
-/** Default agent lineup — every agent defaults to Grok / Grok Vision and is independently overridable. */
+/** Default agent lineup — agents start unassigned (disabled) until an admin assigns a configured provider. */
 export interface AgentRoleDefinition {
   id: string
   label: string
@@ -570,8 +570,8 @@ export const AGENT_ROSTER: readonly AgentRoleDefinition[] = [
     label: 'Pip — Kitchen Buddy',
     description: 'Your personal kitchen buddy for food logging, daily targets, recipes, meal plans, grocery lists, product lookups, and family messages.',
     docId: 'profiles/kitchen-chat',
-    defaultProvider: 'xai',
-    defaultModel: 'grok-4',
+    defaultProvider: '',
+    defaultModel: '',
     defaultEffort: 'medium',
     defaultSpeed: 'standard',
     defaultTools: [
@@ -628,8 +628,8 @@ export const AGENT_ROSTER: readonly AgentRoleDefinition[] = [
     label: 'Product Research & Card Builder',
     description: 'Researches products via Kagi, SearXNG, Playwright & OpenNutrition and persists rich Postgres Product Cards.',
     docId: 'profiles/product-researcher',
-    defaultProvider: 'xai',
-    defaultModel: 'grok-4',
+    defaultProvider: '',
+    defaultModel: '',
     defaultEffort: 'low',
     defaultSpeed: 'standard',
     isBackgroundWorker: true,
@@ -640,8 +640,8 @@ export const AGENT_ROSTER: readonly AgentRoleDefinition[] = [
     label: 'Background Log Solidifier',
     description: 'Async worker that deeply researches quick/offline mobile captures and turns them into verified type-safe nutrition records.',
     docId: 'profiles/log-solidifier',
-    defaultProvider: 'xai',
-    defaultModel: 'grok-4',
+    defaultProvider: '',
+    defaultModel: '',
     defaultEffort: 'low',
     defaultSpeed: 'standard',
     isBackgroundWorker: true,
@@ -665,8 +665,8 @@ export const AGENT_ROSTER: readonly AgentRoleDefinition[] = [
     label: 'Calibrated Meal Photo & Receipt Vision',
     description: 'Grok Vision + household dinnerware dimensions + scale references + System-1 box detection grounded in OpenNutrition.',
     docId: 'profiles/vision-calibrator',
-    defaultProvider: 'xai',
-    defaultModel: 'grok-4',
+    defaultProvider: '',
+    defaultModel: '',
     defaultEffort: 'medium',
     defaultSpeed: 'standard',
     requiresVision: true,
@@ -678,8 +678,8 @@ export const AGENT_ROSTER: readonly AgentRoleDefinition[] = [
     label: 'Meal Planner & Clinical Nutritionist',
     description: 'Builds modular weeknight family meal plans using easy recipes, active deals, needed-ingredient tracking, and evidence-based medical/diet RAG.',
     docId: 'profiles/meal-planner',
-    defaultProvider: 'xai',
-    defaultModel: 'grok-4',
+    defaultProvider: '',
+    defaultModel: '',
     defaultEffort: 'medium',
     defaultSpeed: 'standard',
     defaultTools: [
@@ -704,8 +704,8 @@ export const AGENT_ROSTER: readonly AgentRoleDefinition[] = [
     label: 'Geo Store & Deal Scout',
     description: 'Discovers local grocers & farmers markets inside your travel radius, tracks circulars/coupons, and optimizes multi-store hauls.',
     docId: 'profiles/store-scout',
-    defaultProvider: 'xai',
-    defaultModel: 'grok-4-fast',
+    defaultProvider: '',
+    defaultModel: '',
     defaultEffort: 'medium',
     defaultSpeed: 'standard',
     defaultTools: [
@@ -723,8 +723,8 @@ export const AGENT_ROSTER: readonly AgentRoleDefinition[] = [
     label: 'Recipe Canonicalizer & Deduplicator',
     description: 'Evaluates household recipes promoted to Global, strips brand bias, matches Dish Families, and detects variants or wiki merges.',
     docId: 'profiles/recipe-canonicalizer',
-    defaultProvider: 'xai',
-    defaultModel: 'grok-4',
+    defaultProvider: '',
+    defaultModel: '',
     defaultEffort: 'low',
     defaultSpeed: 'standard',
     isBackgroundWorker: true,
@@ -735,8 +735,8 @@ export const AGENT_ROSTER: readonly AgentRoleDefinition[] = [
     label: 'AI Recipe Hunter & Importer',
     description: 'Searches trusted culinary sources, filters paywalls/listicles, and extracts clean structured recipes into Cookbooks.',
     docId: 'profiles/recipe-hunter',
-    defaultProvider: 'xai',
-    defaultModel: 'grok-4-fast',
+    defaultProvider: '',
+    defaultModel: '',
     defaultEffort: 'low',
     defaultSpeed: 'standard',
     isBackgroundWorker: true,
@@ -747,8 +747,8 @@ export const AGENT_ROSTER: readonly AgentRoleDefinition[] = [
     label: 'Bolt — Exercise & Movement Coach',
     description: 'Your upbeat movement & strength coach for logging workouts, tracking PRs and hydration, and building safe routines.',
     docId: 'profiles/fitness-coach',
-    defaultProvider: 'xai',
-    defaultModel: 'grok-4',
+    defaultProvider: '',
+    defaultModel: '',
     defaultEffort: 'medium',
     defaultSpeed: 'standard',
     defaultTools: [
@@ -769,8 +769,8 @@ export const AGENT_ROSTER: readonly AgentRoleDefinition[] = [
     label: 'Tally — Quests, Routines & Habits Keeper',
     description: 'Your organized streak & checklist companion for daily routines, auto-habits, meal-prep boards, and family quests.',
     docId: 'profiles/quest-keeper',
-    defaultProvider: 'xai',
-    defaultModel: 'grok-4-fast',
+    defaultProvider: '',
+    defaultModel: '',
     defaultEffort: 'low',
     defaultSpeed: 'standard',
     defaultTools: [

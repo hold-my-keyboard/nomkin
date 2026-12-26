@@ -726,6 +726,7 @@ describe('Pip Full-App Tools, Family Messaging & Bulletproof Runner', () => {
       models: [{ id: 'grok-4', reasoning: false, input: ['text'], contextWindow: 128000 }],
     })
     app.providers.registerRuntimeProvider(faux.provider, TEST_HH_SCOPE)
+    await app.providers.updateAgentConfig('kitchen-chat', { providerId: 'xai', modelId: 'grok-4' })
     faux.setResponses([
       fauxAssistantMessage([fauxToolCall('get_day_food_logs', { logDate: '2026-12-15' })], { stopReason: 'toolUse' }),
       fauxAssistantMessage([], { stopReason: 'stop' }),
@@ -869,6 +870,7 @@ describe('Pip Full-App Tools, Family Messaging & Bulletproof Runner', () => {
       models: [{ id: 'grok-4', reasoning: false, input: ['text'], contextWindow: 128000 }],
     })
     app.providers.registerRuntimeProvider(faux.provider, TEST_HH_SCOPE)
+    await app.providers.updateAgentConfig('kitchen-chat', { providerId: 'xai', modelId: 'grok-4' })
     faux.setResponses([
       fauxAssistantMessage([fauxToolCall('get_day_food_logs', { logDate: '2026-12-15' })], { stopReason: 'toolUse' }),
       fauxAssistantMessage([], { stopReason: 'stop' }),

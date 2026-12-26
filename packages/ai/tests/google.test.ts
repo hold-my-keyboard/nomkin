@@ -301,4 +301,36 @@ describe('listGoogleModels / probeGoogleConnection', () => {
     expect(rejected.ok).toBe(false)
     expect(rejected.error).toBe('HTTP 400: Ultra plan required (FAILED_PRECONDITION)')
   })
+
+  test('probeGoogleConnection strips trailing /interactions from baseUrl and returns actionable hint on 404 Method not found', async () => {
+    const urls: string[] = []
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = String(input)
+      urls.push(url)
+      if (url.includes('/models')) {
+        return new Response(
+          JSON.stringify({ error: { message: 'Request had insufficient authentication scopes.', status: 'PERMISSION_DENIED' } }),
+          { status: 403 },
+        )
+      }
+      return new Response(
+        JSON.stringify({ error: { code: 404, message: 'Method not found.', status: 'NOT_FOUND' } }),
+        { status: 404 },
+      )
+    }) as unknown as typeof fetch
+
+    const res = await probeGoogleConnection({
+      mode: 'oauth',
+      accessToken: 'ya29.ultra',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/interactions/',
+      model: 'gemini-4-carbon',
+      fetchImpl,
+    })
+    expect(res.ok).toBe(false)
+    expect(urls[0]).toStartWith('https://generativelanguage.googleapis.com/v1beta/models?')
+    expect(urls[1]).toBe('https://generativelanguage.googleapis.com/v1beta/interactions:createPerUserQuota')
+    expect(res.error).toContain('Method not found')
+    expect(res.error).toContain('allowlisted')
+    expect(res.error).toContain('Gemini API')
+  })
 })

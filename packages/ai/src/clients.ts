@@ -199,6 +199,12 @@ export function googleAuthHeaders(params: { apiKey?: string | null; accessToken?
   return headers
 }
 
+function normalizeGoogleBaseUrl(baseUrl?: string | null): string {
+  return (baseUrl?.trim() || GOOGLE_GENERATIVE_LANGUAGE_BASE_URL)
+    .replace(/\/+$/, '')
+    .replace(/\/interactions$/i, '')
+}
+
 /**
  * Discovers live Gemini chat/vision models via `GET {baseUrl}/models` using either a Gemini API key
  * (`x-goog-api-key`) or a Google OAuth access token (Bearer, e.g. Google AI Ultra plan). Only
@@ -214,7 +220,7 @@ export async function listGoogleModels(params: {
   fetchImpl?: typeof fetch
 }): Promise<ModelListResult> {
   const started = Date.now()
-  const base = (params.baseUrl?.trim() || GOOGLE_GENERATIVE_LANGUAGE_BASE_URL).replace(/\/+$/, '')
+  const base = normalizeGoogleBaseUrl(params.baseUrl)
   const auth = googleAuthHeaders(params)
   if (!auth.Authorization && !auth['x-goog-api-key']) {
     return { ok: false, models: [], latencyMs: 0, error: 'A Gemini API key or Google OAuth access token is required' }
@@ -310,7 +316,7 @@ export async function probeGoogleConnection(params: {
   fetchImpl?: typeof fetch
 }): Promise<GoogleProbeResult> {
   const started = Date.now()
-  const base = (params.baseUrl?.trim() || GOOGLE_GENERATIVE_LANGUAGE_BASE_URL).replace(/\/+$/, '')
+  const base = normalizeGoogleBaseUrl(params.baseUrl)
   const listing = await listGoogleModels({
     apiKey: params.mode === 'api-key' ? params.apiKey : null,
     accessToken: params.mode === 'oauth' ? params.accessToken : null,
@@ -361,7 +367,11 @@ export async function probeGoogleConnection(params: {
     })
     const latencyMs = Date.now() - started
     if (!res.ok) {
-      const error = formatUpstreamError(res.status, await res.text().catch(() => ''))
+      const rawBody = await res.text().catch(() => '')
+      let error = formatUpstreamError(res.status, rawBody)
+      if (res.status === 404 && /method not found|not_found/i.test(`${error} ${rawBody}`)) {
+        error = `${error} — Google AI Ultra OAuth requires a Google partner-allowlisted OAuth client for :createPerUserQuota. For self-hosted setups, use the Google AI (Gemini API) provider with an API key instead.`
+      }
       return { ok: false, latencyMs, models: [], source: 'catalog', message: `Connection failed: ${error}`, error }
     }
     await res.body?.cancel().catch(() => undefined)

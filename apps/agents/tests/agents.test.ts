@@ -45,7 +45,8 @@ describe('@meal-plan/agents', () => {
     expect(listBody.ok).toBe(true)
     expect(listBody.agents.length).toBe(AGENT_ROSTER.length)
     for (const agent of listBody.agents) {
-      expect(agent.providerId).toBe('xai')
+      expect(agent.providerId).toBe('')
+      expect(agent.modelId).toBe('')
       expect(agent.hasDbOverride).toBe(false)
     }
     expect(listBody.agents.find((a) => a.id === 'vision-calibrator')?.requiresVision).toBe(true)

@@ -468,18 +468,20 @@ export function createRecipeCanonicalizer(params: {
 
   async function resolveAiModelForCanonicalizer(scope: SecretScope) {
     const agentCfg = await providers.getAgentConfig('recipe-canonicalizer')
-    const providerId = agentCfg?.providerId ?? 'xai'
-    const modelId = agentCfg?.modelId ?? 'grok-4'
+    const providerId = agentCfg?.providerId?.trim() || ''
+    const modelId = agentCfg?.modelId?.trim() || ''
 
     const tryScope = async (targetScope: SecretScope) => {
       let effectiveModel = modelId
-      const row = await providers.getProviderRecord(providerId, targetScope)
-      const cached = row?.configJson?.modelIds?.filter(Boolean) ?? []
-      if (cached.length > 0 && !cached.includes(effectiveModel)) {
-        effectiveModel = row?.configJson?.defaultModel?.trim() || cached[0]!
+      if (providerId) {
+        const row = await providers.getProviderRecord(providerId, targetScope)
+        const cached = row?.configJson?.modelIds?.filter(Boolean) ?? []
+        if (cached.length > 0 && !cached.includes(effectiveModel)) {
+          effectiveModel = row?.configJson?.defaultModel?.trim() || cached[0]!
+        }
+        const direct = await providers.resolveChatExecution(providerId, effectiveModel, targetScope)
+        if (direct.ok) return direct
       }
-      const direct = await providers.resolveChatExecution(providerId, effectiveModel, targetScope)
-      if (direct.ok) return direct
 
       const rows = await providers.listProviderRecords('chat', targetScope)
       const readyRows = rows

@@ -57,8 +57,8 @@ export interface CreateAgentsAppOptions {
 }
 
 const AgentConfigPatchSchema = z.object({
-  providerId: z.string().min(1).optional(),
-  modelId: z.string().min(1).optional(),
+  providerId: z.string().optional(),
+  modelId: z.string().optional(),
   effort: z.enum(AGENT_EFFORTS).optional(),
   speed: z.enum(AGENT_SPEEDS).optional(),
   decisionProviderId: z.string().nullable().optional(),

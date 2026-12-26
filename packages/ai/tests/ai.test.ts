@@ -15,9 +15,10 @@ import {
 import { decryptSecret, encryptSecret, maskSecret, normalizeSecretScope } from '../src/secrets'
 
 describe('@meal-plan/ai', () => {
-  test('defaults agent roster to Grok & Grok Vision while supporting custom Radiance endpoints everywhere', () => {
+  test('leaves agent roster unassigned by default while supporting custom Radiance endpoints everywhere', () => {
     for (const agent of AGENT_ROSTER) {
-      expect(agent.defaultProvider).toBe('xai')
+      expect(agent.defaultProvider).toBe('')
+      expect(agent.defaultModel).toBe('')
     }
     const providers = effectiveChatProviders([
       {
