@@ -47,6 +47,32 @@ export interface AuthUser {
   } | null
 }
 
+export interface AuthProviderDTO {
+  id: string
+  name: string
+  kind: 'oidc'
+  preset: string
+  icon: 'shield' | 'key' | 'globe'
+}
+
+export interface LinkedIdentityDTO {
+  id: string
+  providerId: string
+  providerName: string
+  providerEnabled: boolean
+  email: string | null
+  createdAt: string
+  lastLoginAt: string
+  canUnlink: boolean
+}
+
+export interface AuthIdentitiesResponse {
+  ok: boolean
+  hasPassword: boolean
+  providers: AuthProviderDTO[]
+  identities: LinkedIdentityDTO[]
+}
+
 export interface ShoppingBoundaryDTO {
   mode: 'circle' | 'polygon'
   radiusMiles?: number
@@ -1062,6 +1088,40 @@ export const api = {
       householdRole: res.householdRole ?? null,
       isHouseholdAdmin: res.isHouseholdAdmin ?? false,
     }
+  },
+
+  getAuthProviders() {
+    return request<{
+      ok: boolean
+      providers: AuthProviderDTO[]
+    }>('/api/auth/providers')
+  },
+
+  async getAuthIdentities(): Promise<AuthIdentitiesResponse> {
+    const res = await request<Partial<AuthIdentitiesResponse>>('/api/auth/identities')
+    return {
+      ok: res.ok ?? true,
+      hasPassword: Boolean(res.hasPassword),
+      providers: asArray<AuthProviderDTO>(res.providers),
+      identities: asArray<LinkedIdentityDTO>(res.identities),
+    }
+  },
+
+  startOAuthLink(providerId: string, next = '/settings/profile') {
+    return request<{ ok: boolean; authorizationUrl: string }>(
+      `/api/auth/oauth/${encodeURIComponent(providerId)}/link`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ next }),
+      },
+    )
+  },
+
+  unlinkAuthIdentity(identityId: string) {
+    return request<{ ok: boolean; unlinkedId: string; remainingCount: number }>(
+      `/api/auth/identities/${encodeURIComponent(identityId)}`,
+      { method: 'DELETE' },
+    )
   },
 
   login(body: { email: string; password: string }) {

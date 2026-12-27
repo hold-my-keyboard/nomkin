@@ -256,6 +256,8 @@ export async function bindPendingHouseholdMembers(user: {
     .where(
       and(
         isNull(householdMembers.userId),
+        isNull(householdMembers.archivedAt),
+        eq(householdMembers.isManagedProfile, false),
         sql`lower(${householdMembers.pendingEmail}) = ${normalizedEmail}`,
       ),
     )

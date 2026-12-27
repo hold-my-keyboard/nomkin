@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { getContext, untrack } from 'svelte'
+  import { getContext, onMount, untrack } from 'svelte'
+  import { page } from '$app/state'
+  import { replaceState } from '$app/navigation'
   import {
     ACTIVITY_MULTIPLIERS,
     DIABETES_TYPE_LABELS,
@@ -36,7 +38,10 @@
     ChevronRight,
     Droplets,
     Flame,
+    Globe,
     HeartPulse,
+    KeyRound,
+    Link2,
     Loader2,
     Palette,
     RotateCcw,
@@ -50,13 +55,20 @@
     Target,
     TrendingDown,
     TrendingUp,
+    Unlink,
     User,
     Users,
   } from '@lucide/svelte'
-  import { api, type HouseholdMemberDTO } from '$lib/client/api'
+  import {
+    api,
+    type AuthProviderDTO,
+    type HouseholdMemberDTO,
+    type LinkedIdentityDTO,
+  } from '$lib/client/api'
   import { clearDraft, loadDraft, saveDraft, toDraftNumericString } from '$lib/client/draft-storage'
   import { isSfxEnabled, playSfx, setSfxEnabled } from '$lib/client/nomkin-sfx'
   import { appState, isMemberChild } from '$lib/client/state.svelte'
+  import { resolveSsoErrorMessage, resolveSsoLinkedMessage } from '$lib/shared/sso-errors'
   import DiabetesProfileEditor, {
     buildDiabetesProfilePayload,
     createDiabetesDraft,
@@ -348,6 +360,149 @@
       canEditProfile && hydratedMemberId && serverSnapshotJson && currentProfileDraftJson !== serverSnapshotJson,
     ),
   )
+
+  // Connected SSO / external sign-in accounts (available to any signed-in user)
+  let authIdentitiesLoading = $state(false)
+  let authIdentitiesLoadedForUserId = $state<string | null>(null)
+  let hasPassword = $state(true)
+  let authProviders = $state<AuthProviderDTO[]>([])
+  let linkedIdentities = $state<LinkedIdentityDTO[]>([])
+  let linkingProviderId = $state<string | null>(null)
+  let unlinkingIdentityId = $state<string | null>(null)
+  let ssoBannerError = $state<string | null>(null)
+  let ssoLoadError = $state<string | null>(null)
+  let identitiesInFlight: Promise<void> | null = null
+  let identitiesReqSeq = 0
+
+  const enabledProviderIds = $derived(new Set(authProviders.map((p) => p.id)))
+  const disabledLinkedIdentities = $derived(
+    linkedIdentities.filter((item) => !enabledProviderIds.has(item.providerId)),
+  )
+  const showConnectedAccountsCard = $derived(
+    Boolean(
+      appState.user &&
+        (authProviders.length > 0 || linkedIdentities.length > 0 || ssoBannerError || ssoLoadError),
+    ),
+  )
+
+  async function loadAuthIdentities(force = false): Promise<void> {
+    if (!appState.user) return
+    if (identitiesInFlight && !force) return identitiesInFlight
+    const seq = ++identitiesReqSeq
+    authIdentitiesLoading = true
+    ssoLoadError = null
+    const run = (async () => {
+      try {
+        const res = await api.getAuthIdentities()
+        if (seq !== identitiesReqSeq) return
+        hasPassword = res.hasPassword
+        authProviders = res.providers
+        linkedIdentities = res.identities
+      } catch (err) {
+        if (seq !== identitiesReqSeq) return
+        ssoLoadError = err instanceof Error ? err.message : 'Failed to load connected sign-in accounts'
+      } finally {
+        if (seq === identitiesReqSeq) {
+          authIdentitiesLoading = false
+          identitiesInFlight = null
+        }
+      }
+    })()
+    identitiesInFlight = run
+    return run
+  }
+
+  $effect(() => {
+    const uid = appState.user?.id ?? null
+    if (uid && uid !== authIdentitiesLoadedForUserId) {
+      authIdentitiesLoadedForUserId = uid
+      void untrack(() => loadAuthIdentities())
+    } else if (!uid && authIdentitiesLoadedForUserId) {
+      authIdentitiesLoadedForUserId = null
+      authProviders = []
+      linkedIdentities = []
+      hasPassword = true
+      ssoLoadError = null
+    }
+  })
+
+  onMount(() => {
+    const rawSsoLinked = page.url.searchParams.get('ssoLinked')
+    const linkedProvider = rawSsoLinked?.trim()
+    const rawSsoError = page.url.searchParams.get('ssoError')
+    const resolvedErr = resolveSsoErrorMessage(rawSsoError)
+
+    if (resolvedErr) {
+      ssoBannerError = resolvedErr
+      appState.pushToast(resolvedErr, 'danger', 6000)
+    }
+
+    if (linkedProvider) {
+      void (async () => {
+        await appState.refreshSession()
+        await loadAuthIdentities(true)
+        const linkedMessage = resolveSsoLinkedMessage(
+          linkedProvider,
+          authProviders,
+          linkedIdentities,
+        )
+        if (linkedMessage) {
+          ssoBannerError = null
+          appState.pushToast(linkedMessage, 'success', 5000)
+        }
+      })()
+    }
+
+    if (rawSsoLinked !== null || rawSsoError !== null) {
+      const cleanUrl = new URL(window.location.href)
+      cleanUrl.searchParams.delete('ssoLinked')
+      cleanUrl.searchParams.delete('ssoError')
+      const nextHref = `${cleanUrl.pathname}${cleanUrl.search}${cleanUrl.hash}`
+      try {
+        replaceState(nextHref, {})
+      } catch {
+        window.history.replaceState(window.history.state, '', nextHref)
+      }
+    }
+  })
+
+  async function handleConnectProvider(providerId: string) {
+    if (linkingProviderId || unlinkingIdentityId) return
+    linkingProviderId = providerId
+    ssoBannerError = null
+    try {
+      const res = await api.startOAuthLink(providerId, '/settings/profile')
+      window.location.assign(res.authorizationUrl)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to start SSO linking'
+      ssoBannerError = msg
+      appState.pushToast(msg, 'danger', 5500)
+      linkingProviderId = null
+    }
+  }
+
+  async function handleDisconnectIdentity(identity: LinkedIdentityDTO) {
+    if (!identity.canUnlink || unlinkingIdentityId || linkingProviderId) return
+    unlinkingIdentityId = identity.id
+    ssoBannerError = null
+    try {
+      await api.unlinkAuthIdentity(identity.id)
+      await loadAuthIdentities(true)
+      appState.pushToast(`Disconnected ${identity.providerName} from your account.`, 'success')
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to disconnect SSO account'
+      ssoBannerError = msg
+      appState.pushToast(msg, 'danger', 5500)
+    } finally {
+      unlinkingIdentityId = null
+    }
+  }
+
+  function formatIdentityTimestamp(iso: string): string {
+    const dt = new Date(iso)
+    if (Number.isNaN(dt.getTime())) return ''
+    return dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+  }
 
   const DELIVERY_LABELS: Record<string, string> = {
     mdi: 'MDI / Pens',
@@ -1107,6 +1262,162 @@
       </div>
     </div>
   </Card>
+
+  {#if ssoBannerError && !showConnectedAccountsCard}
+    <div class="rounded-xl border border-danger/35 bg-danger/10 px-3.5 py-2.5 text-xs text-danger">
+      {ssoBannerError}
+    </div>
+  {/if}
+
+  {#if showConnectedAccountsCard}
+    <!-- ======================================================================
+         CONNECTED SIGN-IN ACCOUNTS (SSO LINKING / UNLINKING)
+         ====================================================================== -->
+    <Card
+      title="Connected Sign-In Accounts"
+      subtitle="Link an SSO login (such as Authentik) to sign in to this account alongside or instead of your password."
+    >
+      {#snippet actions()}
+        {#if hasPassword}
+          <Badge tone="success"><KeyRound class="h-3 w-3" /> Password enabled</Badge>
+        {:else}
+          <Badge tone="warning"><ShieldCheck class="h-3 w-3" /> SSO-only account</Badge>
+        {/if}
+      {/snippet}
+
+      <div class="space-y-3">
+        {#if ssoBannerError}
+          <div class="rounded-lg border border-danger/35 bg-danger/10 px-3 py-2 text-xs text-danger">
+            {ssoBannerError}
+          </div>
+        {/if}
+
+        {#if ssoLoadError}
+          <div class="rounded-lg border border-danger/35 bg-danger/10 px-3 py-2 text-xs text-danger">
+            {ssoLoadError}
+          </div>
+        {/if}
+
+        {#if authIdentitiesLoading && authProviders.length === 0 && linkedIdentities.length === 0}
+          <div class="flex items-center gap-2 text-xs text-muted py-2">
+            <Loader2 class="h-3.5 w-3.5 animate-spin" /> Loading connected accounts...
+          </div>
+        {:else}
+          <div class="space-y-2">
+            {#each authProviders as provider (provider.id)}
+              {@const linked = linkedIdentities.find((item) => item.providerId === provider.id) ?? null}
+              <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface-raised p-3">
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-surface text-primary">
+                    {#if provider.icon === 'key'}
+                      <KeyRound class="h-4 w-4" />
+                    {:else if provider.icon === 'globe'}
+                      <Globe class="h-4 w-4" />
+                    {:else}
+                      <ShieldCheck class="h-4 w-4" />
+                    {/if}
+                  </span>
+                  <div class="min-w-0">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <p class="text-xs font-bold text-fg">{provider.name}</p>
+                      {#if linked}
+                        <Badge tone="success">Connected</Badge>
+                      {:else}
+                        <Badge tone="neutral">Not connected</Badge>
+                      {/if}
+                    </div>
+                    {#if linked}
+                      <p class="text-[11px] text-muted truncate">
+                        {#if linked.email}{linked.email} · {/if}Last sign-in {formatIdentityTimestamp(linked.lastLoginAt) || 'recently'}
+                      </p>
+                      {#if !linked.canUnlink}
+                        <p class="text-[11px] text-muted">
+                          Only active sign-in method (no password set on this account).
+                        </p>
+                      {/if}
+                    {:else}
+                      <p class="text-[11px] text-muted">
+                        Connect your {provider.name} login to sign in with SSO.
+                      </p>
+                    {/if}
+                  </div>
+                </div>
+
+                <div class="shrink-0">
+                  {#if linked}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      disabled={!linked.canUnlink || unlinkingIdentityId !== null || linkingProviderId !== null}
+                      title={!linked.canUnlink ? 'Cannot disconnect your only sign-in method without a password' : `Disconnect ${provider.name}`}
+                      onclick={() => handleDisconnectIdentity(linked)}
+                    >
+                      {#if unlinkingIdentityId === linked.id}
+                        <Loader2 class="h-3.5 w-3.5 animate-spin" /> Disconnecting...
+                      {:else}
+                        <Unlink class="h-3.5 w-3.5" /> Disconnect
+                      {/if}
+                    </Button>
+                  {:else}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="primary"
+                      disabled={linkingProviderId !== null || unlinkingIdentityId !== null}
+                      onclick={() => handleConnectProvider(provider.id)}
+                    >
+                      {#if linkingProviderId === provider.id}
+                        <Loader2 class="h-3.5 w-3.5 animate-spin" /> Redirecting...
+                      {:else}
+                        <Link2 class="h-3.5 w-3.5" /> Connect {provider.name}
+                      {/if}
+                    </Button>
+                  {/if}
+                </div>
+              </div>
+            {/each}
+
+            {#each disabledLinkedIdentities as identity (identity.id)}
+              <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface-raised p-3">
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-surface text-muted">
+                    <ShieldCheck class="h-4 w-4" />
+                  </span>
+                  <div class="min-w-0">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <p class="text-xs font-bold text-fg">{identity.providerName}</p>
+                      <Badge tone="neutral">Provider disabled</Badge>
+                    </div>
+                    <p class="text-[11px] text-muted truncate">
+                      {#if identity.email}{identity.email} · {/if}Last sign-in {formatIdentityTimestamp(identity.lastLoginAt) || 'recently'}
+                    </p>
+                  </div>
+                </div>
+
+                <div class="shrink-0">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={!identity.canUnlink || unlinkingIdentityId !== null || linkingProviderId !== null}
+                    title={!identity.canUnlink ? 'Cannot disconnect your only sign-in method without a password' : `Disconnect ${identity.providerName}`}
+                    onclick={() => handleDisconnectIdentity(identity)}
+                  >
+                    {#if unlinkingIdentityId === identity.id}
+                      <Loader2 class="h-3.5 w-3.5 animate-spin" /> Disconnecting...
+                    {:else}
+                      <Unlink class="h-3.5 w-3.5" /> Disconnect
+                    {/if}
+                  </Button>
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    </Card>
+  {/if}
 
   {#if !appState.loadingSession && !appState.user}
     <Card title="Sign in to customize your nutrition targets">
