@@ -6,6 +6,7 @@
   import {
     ArrowLeft,
     Bot,
+    Bug,
     Cpu,
     LogOut,
     Menu,
@@ -31,6 +32,7 @@
   const adminNav = [
     { href: '/admin/providers', label: 'Shared Engine Providers', icon: Cpu },
     { href: '/admin/agents', label: 'Global Agents & Prompts', icon: Bot },
+    { href: '/admin/bugs', label: 'Bug Reports', icon: Bug },
   ]
 
   const currentPath = $derived(page.url.pathname)

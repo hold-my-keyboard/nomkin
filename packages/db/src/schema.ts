@@ -1825,3 +1825,38 @@ export const a1cLogs = pgTable(
   },
   (t) => [index('a1c_logs_hh_member_date_idx').on(t.householdId, t.memberId, t.labDate)],
 )
+
+export type BugReportSeverity = 'low' | 'medium' | 'high' | 'blocker'
+export type BugReportCategory = 'ui' | 'chat' | 'data' | 'sync' | 'performance' | 'other'
+export type BugReportStatus = 'open' | 'triaged' | 'exported' | 'resolved'
+
+export const bugReports = pgTable(
+  'bug_reports',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    householdId: uuid('household_id')
+      .notNull()
+      .references(() => households.id, { onDelete: 'cascade' }),
+    reporterUserId: uuid('reporter_user_id').references(() => users.id, { onDelete: 'set null' }),
+    reporterMemberId: uuid('reporter_member_id').references(() => householdMembers.id, { onDelete: 'set null' }),
+    reporterDisplayName: text('reporter_display_name'),
+    title: text('title').notNull(),
+    description: text('description').notNull(),
+    reproSteps: text('repro_steps'),
+    expectedBehavior: text('expected_behavior'),
+    actualBehavior: text('actual_behavior'),
+    pageUrl: text('page_url'),
+    severity: text('severity').$type<BugReportSeverity>().notNull().default('medium'),
+    category: text('category').$type<BugReportCategory>().notNull().default('other'),
+    status: text('status').$type<BugReportStatus>().notNull().default('open'),
+    conversationId: uuid('conversation_id').references(() => agentConversations.id, { onDelete: 'set null' }),
+    githubIssueUrl: text('github_issue_url'),
+    metadataJson: jsonb('metadata_json').$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('bug_reports_household_status_idx').on(t.householdId, t.status, t.createdAt),
+    index('bug_reports_status_created_idx').on(t.status, t.createdAt),
+  ],
+)

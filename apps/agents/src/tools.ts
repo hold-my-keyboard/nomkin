@@ -95,6 +95,7 @@ import type {
   ScoutRejectedStore,
   ToolExecutionContext,
 } from './tools/types'
+import { BUG_REPORT_TOOLS } from './tools/bug-reports'
 import { EXERCISE_TOOLS } from './tools/exercise'
 import { GLUCOSE_TOOLS } from './tools/glucose'
 import { TODO_TOOLS } from './tools/todos'
@@ -3557,6 +3558,7 @@ export const TOOL_REGISTRY: Record<string, RegisteredTool> = {
   ...EXERCISE_TOOLS,
   ...TODO_TOOLS,
   ...GLUCOSE_TOOLS,
+  ...BUG_REPORT_TOOLS,
 }
 
 export function buildPiTools(params: {

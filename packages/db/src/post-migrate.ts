@@ -144,6 +144,40 @@ async function ensureUnconditionalPgObjects(sql: postgres.Sql): Promise<void> {
   `.catch(() => {})
 
   await sql`
+    CREATE TABLE IF NOT EXISTS bug_reports (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+      household_id uuid NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+      reporter_user_id uuid REFERENCES users(id) ON DELETE SET NULL,
+      reporter_member_id uuid REFERENCES household_members(id) ON DELETE SET NULL,
+      reporter_display_name text,
+      title text NOT NULL,
+      description text NOT NULL,
+      repro_steps text,
+      expected_behavior text,
+      actual_behavior text,
+      page_url text,
+      severity text NOT NULL DEFAULT 'medium',
+      category text NOT NULL DEFAULT 'other',
+      status text NOT NULL DEFAULT 'open',
+      conversation_id uuid REFERENCES agent_conversations(id) ON DELETE SET NULL,
+      github_issue_url text,
+      metadata_json jsonb NOT NULL DEFAULT '{}'::jsonb,
+      created_at timestamp with time zone NOT NULL DEFAULT now(),
+      updated_at timestamp with time zone NOT NULL DEFAULT now()
+    )
+  `.catch(() => {})
+
+  await sql`
+    CREATE INDEX IF NOT EXISTS bug_reports_household_status_idx
+    ON bug_reports (household_id, status, created_at)
+  `.catch(() => {})
+
+  await sql`
+    CREATE INDEX IF NOT EXISTS bug_reports_status_created_idx
+    ON bug_reports (status, created_at)
+  `.catch(() => {})
+
+  await sql`
     CREATE UNIQUE INDEX IF NOT EXISTS users_email_lower_uidx
     ON users (lower(email))
   `.catch(() => {})

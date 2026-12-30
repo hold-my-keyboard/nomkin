@@ -12,6 +12,11 @@ import {
   type SignInStatus,
 } from '@meal-plan/ai'
 import type {
+  BugReportCategory,
+  BugReportSeverity,
+  BugReportStatus,
+} from '$lib/bug-reports'
+import type {
   AggregatedMealPlanNeed,
   ComputedRollupMacros,
   DiabetesProfile,
@@ -197,6 +202,28 @@ export interface OAuthClientInfoDTO {
   clientSecretMask: string | null
   envConfigured: boolean
   ready: boolean
+}
+
+export interface BugReportDTO {
+  id: string
+  householdId: string
+  reporterUserId: string | null
+  reporterMemberId: string | null
+  reporterDisplayName: string | null
+  title: string
+  description: string
+  reproSteps: string | null
+  expectedBehavior: string | null
+  actualBehavior: string | null
+  pageUrl: string | null
+  severity: BugReportSeverity
+  category: BugReportCategory
+  status: BugReportStatus
+  conversationId: string | null
+  githubIssueUrl: string | null
+  metadataJson: Record<string, unknown>
+  createdAt: string
+  updatedAt: string
 }
 
 export type OAuthAction = 'start' | 'status' | 'cancel' | 'signout' | 'input'
@@ -2150,6 +2177,57 @@ export const api = {
       clientSecret,
       ephemeralToken: res.ephemeralToken ?? clientSecret,
     }
+  },
+
+  listBugReports(params?: { status?: BugReportStatus; all?: boolean }) {
+    const qs = new URLSearchParams()
+    if (params?.status) qs.set('status', params.status)
+    if (params?.all) qs.set('all', '1')
+    const suffix = qs.size > 0 ? `?${qs.toString()}` : ''
+    return request<{ ok: true; bugReports: BugReportDTO[] }>(`/api/bug-reports${suffix}`)
+  },
+
+  createBugReport(body: {
+    title: string
+    description: string
+    reproSteps?: string | null
+    expectedBehavior?: string | null
+    actualBehavior?: string | null
+    pageUrl?: string | null
+    severity?: BugReportSeverity
+    category?: BugReportCategory
+    conversationId?: string | null
+  }) {
+    return request<{ ok: true; bugReport: BugReportDTO }>('/api/bug-reports', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  },
+
+  updateBugReport(
+    id: string,
+    body: {
+      status?: BugReportStatus
+      severity?: BugReportSeverity
+      category?: BugReportCategory
+      githubIssueUrl?: string | null
+      title?: string
+      description?: string
+      reproSteps?: string | null
+      expectedBehavior?: string | null
+      actualBehavior?: string | null
+    },
+  ) {
+    return request<{ ok: true; bugReport: BugReportDTO }>(`/api/bug-reports/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    })
+  },
+
+  deleteBugReport(id: string) {
+    return request<{ ok: true; deleted: boolean; id: string }>(`/api/bug-reports/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    })
   },
 }
 

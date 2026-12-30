@@ -168,6 +168,7 @@ export const PARALLEL_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'get_habits_today',
   'get_diabetes_profile',
   'get_glucose_summary',
+  'list_bug_reports',
 ])
 
 export const MAX_PARALLEL_READ_TOOLS = 4
@@ -265,6 +266,15 @@ export interface AgentRunner {
     senderDisplayName?: string | null
   }): Promise<Record<string, TemplateValue>>
   setRuntimeToolDeps?(deps: AgentRunnerToolDeps): void
+}
+
+export function formatProviderErrorMessage(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return 'Model request failed.'
+  if (/\b429\b|resource_exhausted|rate[\s_-]?limit|too many requests|quota/i.test(trimmed)) {
+    return 'Rate limit reached on this AI model. Wait a minute for per-minute quota to reset, or switch to another model/provider in the header.'
+  }
+  return trimmed
 }
 
 function estimateTokens(text: string): number {
@@ -1965,7 +1975,7 @@ export function createAgentRunner(params: {
       }
 
       if (stepError || !assistantMsg) {
-        lastError = stepError || 'Model request failed.'
+        lastError = formatProviderErrorMessage(stepError || 'Model request failed.')
         break
       }
 
