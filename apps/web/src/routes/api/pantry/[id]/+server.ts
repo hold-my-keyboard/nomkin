@@ -7,7 +7,11 @@ import { requireHousehold } from '$lib/server/auth'
 import { assertActiveProduct } from '$lib/server/auth-guards'
 import { getDb } from '$lib/server/db'
 import { ApiError, apiOk, handleApiError, isUuid, parseJsonBody } from '$lib/server/http'
-import { assertPantryEnabled, assertValidPantryLocation } from '$lib/server/pantry'
+import {
+  assertPantryEnabled,
+  assertValidPantryLocation,
+  parsePantryExpiresAt,
+} from '$lib/server/pantry'
 
 const UpdatePantryItemSchema = z.object({
   productId: z.string().uuid().nullable().optional(),
@@ -65,7 +69,7 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
     if (body.quantityText !== undefined) updates.quantityText = body.quantityText
     if (body.percentRemaining !== undefined) updates.percentRemaining = body.percentRemaining
     if (body.expiresAt !== undefined) {
-      updates.expiresAt = body.expiresAt ? new Date(body.expiresAt) : null
+      updates.expiresAt = parsePantryExpiresAt(body.expiresAt)
     }
     if (body.autoRestock !== undefined) updates.autoRestock = body.autoRestock
     if (body.preferredStoreId !== undefined) updates.preferredStoreId = body.preferredStoreId

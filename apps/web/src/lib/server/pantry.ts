@@ -6,14 +6,14 @@ import {
 import { eq } from 'drizzle-orm'
 import { ApiError } from './http'
 
+export const MAX_PANTRY_EXPIRING_DAYS = 3650
+
 export interface HouseholdPantryConfig {
   pantryEnabled: boolean
   pantryLocations: PantryLocationConfig[]
 }
 
-/**
- * Returns the household's Digital Pantry feature flag and configured storage locations.
- */
+/** Return the pantry toggle and storage locations for a household. */
 export async function getHouseholdPantryConfig(
   db: MealPlanDb,
   householdId: string,
@@ -32,10 +32,7 @@ export async function getHouseholdPantryConfig(
   }
 }
 
-/**
- * Returns whether the household has opted into the Digital Pantry feature
- * in Family & Kitchen Settings (`households.pantry_enabled`, default `false`).
- */
+/** Return true when Digital Pantry is enabled for the household. */
 export async function isHouseholdPantryEnabled(
   db: MealPlanDb,
   householdId: string,
@@ -44,10 +41,7 @@ export async function isHouseholdPantryEnabled(
   return cfg.pantryEnabled
 }
 
-/**
- * Throws 403 when the household has not enabled the Digital Pantry feature.
- * Returns the household's resolved pantry locations for downstream validation.
- */
+/** Throw 403 when Digital Pantry is disabled, or return the configured locations. */
 export async function assertPantryEnabled(
   db: MealPlanDb,
   householdId: string,
@@ -63,9 +57,7 @@ export async function assertPantryEnabled(
   return cfg.pantryLocations
 }
 
-/**
- * Ensures a requested pantry location ID exists in the household's configured storage locations.
- */
+/** Return the normalized location ID, or throw 400 when the location is not configured. */
 export function assertValidPantryLocation(
   locationId: string,
   locations: readonly PantryLocationConfig[],
@@ -80,4 +72,45 @@ export function assertValidPantryLocation(
     )
   }
   return match.id
+}
+
+/** Parse a pantry expiresAt date string. Throw 400 on invalid calendar dates. */
+export function parsePantryExpiresAt(val: string | null | undefined): Date | null {
+  if (val === null || val === undefined || val === '') return null
+  if (/^\d{4}-\d{2}-\d{2}$/.test(val)) {
+    const dt = new Date(`${val}T00:00:00.000Z`)
+    if (Number.isNaN(dt.getTime()) || dt.toISOString().slice(0, 10) !== val) {
+      throw new ApiError(400, 'Invalid expiresAt date', { code: 'INVALID_EXPIRES_AT' })
+    }
+    return dt
+  }
+  const dt = new Date(val)
+  if (Number.isNaN(dt.getTime())) {
+    throw new ApiError(400, 'Invalid expiresAt date', { code: 'INVALID_EXPIRES_AT' })
+  }
+  return dt
+}
+
+/** Compute an expiry cutoff date bounded to MAX_PANTRY_EXPIRING_DAYS (3650 days). */
+export function computePantryExpiringCutoff(
+  raw: string | null | undefined,
+  nowMs: number = Date.now(),
+): Date | null {
+  if (!raw) return null
+  const days = Number(raw)
+  if (!Number.isFinite(days) || days <= 0) return null
+  const boundedDays = Math.min(days, MAX_PANTRY_EXPIRING_DAYS)
+  const cutoff = new Date(nowMs + boundedDays * 24 * 60 * 60 * 1000)
+  return Number.isNaN(cutoff.getTime()) ? null : cutoff
+}
+
+/** Return true when restocking must clear an expired or depleted expiresAt timestamp. */
+export function shouldClearRestockExpiry(
+  existing: { percentRemaining: number; expiresAt: Date | null },
+  now: Date,
+): boolean {
+  return (
+    existing.percentRemaining <= 0 ||
+    (existing.expiresAt !== null && existing.expiresAt.getTime() <= now.getTime())
+  )
 }

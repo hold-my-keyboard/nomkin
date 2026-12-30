@@ -197,6 +197,7 @@ describe('Digital Pantry toggle in recipe resolution and economics', () => {
     const outdoorId = slugifyPantryLocationId('Outdoor Fridge', defaults.map((l) => l.id))
     expect(outdoorId).toBe('outdoor_fridge')
     expect(slugifyPantryLocationId('Outdoor Fridge', [...defaults.map((l) => l.id), outdoorId])).toBe('outdoor_fridge_2')
+    expect(slugifyPantryLocationId('All')).not.toBe('all')
 
     const custom = resolveHouseholdPantryLocations([
       ...defaults,

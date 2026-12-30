@@ -10,7 +10,9 @@ import { ApiError, apiOk, handleApiError, parseJsonBody } from '$lib/server/http
 import {
   assertPantryEnabled,
   assertValidPantryLocation,
+  computePantryExpiringCutoff,
   getHouseholdPantryConfig,
+  parsePantryExpiresAt,
 } from '$lib/server/pantry'
 
 const CreatePantryItemSchema = z.object({
@@ -25,12 +27,6 @@ const CreatePantryItemSchema = z.object({
   autoRestock: z.boolean().default(false),
   preferredStoreId: z.string().uuid().nullable().optional(),
 })
-
-function parseDateOrNull(val: string | null | undefined): Date | null {
-  if (!val) return null
-  const dt = new Date(val)
-  return Number.isNaN(dt.getTime()) ? null : dt
-}
 
 export const GET: RequestHandler = async ({ locals, url }) => {
   try {
@@ -59,12 +55,9 @@ export const GET: RequestHandler = async ({ locals, url }) => {
     if (stockRole && ['anchor', 'flavor_multiplier', 'smart_snack', 'staple'].includes(stockRole)) {
       conditions.push(eq(pantryItems.stockRole, stockRole as typeof pantryItems.$inferSelect.stockRole))
     }
-    if (expiringDaysRaw) {
-      const days = Number(expiringDaysRaw)
-      if (Number.isFinite(days) && days > 0) {
-        const cutoff = new Date(Date.now() + days * 24 * 60 * 60 * 1000)
-        conditions.push(lte(pantryItems.expiresAt, cutoff))
-      }
+    const cutoff = computePantryExpiringCutoff(expiringDaysRaw)
+    if (cutoff) {
+      conditions.push(lte(pantryItems.expiresAt, cutoff))
     }
 
     const items = await db
@@ -132,7 +125,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
         stockRole: body.stockRole,
         quantityText: body.quantityText,
         percentRemaining: body.percentRemaining,
-        expiresAt: parseDateOrNull(body.expiresAt),
+        expiresAt: parsePantryExpiresAt(body.expiresAt),
         autoRestock: body.autoRestock,
         preferredStoreId: body.preferredStoreId ?? null,
         updatedAt: new Date(),

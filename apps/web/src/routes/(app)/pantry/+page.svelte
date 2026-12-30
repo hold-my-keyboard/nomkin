@@ -55,6 +55,7 @@
   ]
 
   const LOW_STOCK_PCT = 25
+  const ALL_LOCATIONS_FILTER = '__all__'
 
   const ADD_ROLES: SelectOption[] = ROLES.filter((r) => r.id !== 'all').map((r) => ({
     value: r.id,
@@ -66,7 +67,7 @@
   let items = $state<PantryItemDTO[]>([])
   let loading = $state(true)
   let enablingPantry = $state(false)
-  let locationFilter = $state<string>('all')
+  let locationFilter = $state<string>(ALL_LOCATIONS_FILTER)
   let roleFilter = $state<PantryItemDTO['stockRole'] | 'all'>('all')
 
   const configuredLocations = $derived<PantryLocationConfig[]>(appState.pantryLocations)
@@ -85,7 +86,7 @@
     return out
   })
   const locationTabs = $derived<TabItem[]>([
-    { value: 'all', label: 'All Locations' },
+    { value: ALL_LOCATIONS_FILTER, label: 'All Locations' },
     ...displayLocations.map((l) => ({ value: l.id, label: l.label })),
   ])
   const addLocations = $derived<SelectOption[]>(
@@ -203,7 +204,7 @@
 
   const filteredItems = $derived(
     items.filter((item) => {
-      if (locationFilter !== 'all' && item.location !== locationFilter) return false
+      if (locationFilter !== ALL_LOCATIONS_FILTER && item.location !== locationFilter) return false
       if (roleFilter !== 'all' && item.stockRole !== roleFilter) return false
       return true
     }),

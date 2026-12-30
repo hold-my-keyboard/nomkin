@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { and, asc, desc, eq, ilike, inArray, isNull, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, ilike, inArray, isNull, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import type { SecretScope } from '@meal-plan/ai/secrets'
 import {
@@ -1418,7 +1418,7 @@ async function findFastLocalActiveProduct(params: {
           .where(eq(households.id, householdId))
           .limit(1)
         if (hh?.pantryEnabled) {
-          const [pantryHit] = await db
+          const pantryHits = await db
             .select({ product: products })
             .from(pantryItems)
             .innerJoin(products, eq(pantryItems.productId, products.id))
@@ -1426,11 +1426,15 @@ async function findFastLocalActiveProduct(params: {
               and(
                 eq(pantryItems.householdId, householdId),
                 eq(pantryItems.canonicalKey, key),
+                gt(pantryItems.percentRemaining, 0),
                 eq(products.status, 'active'),
+                or(isNull(products.householdId), eq(products.householdId, householdId))!,
               ),
             )
+            .orderBy(desc(pantryItems.percentRemaining), desc(pantryItems.updatedAt))
             .limit(3)
-          if (pantryHit?.product) {
+          for (const pantryHit of pantryHits) {
+            if (!pantryHit?.product) continue
             const rec: StoredProductRecord = {
               ...pantryHit.product,
               micronutrients: pantryHit.product.micronutrients ?? {},

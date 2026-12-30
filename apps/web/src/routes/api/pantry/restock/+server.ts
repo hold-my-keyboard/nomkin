@@ -10,7 +10,7 @@ import { z } from 'zod'
 import { requireHousehold } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
 import { ApiError, apiOk, handleApiError, parseJsonBody } from '$lib/server/http'
-import { assertPantryEnabled } from '$lib/server/pantry'
+import { assertPantryEnabled, shouldClearRestockExpiry } from '$lib/server/pantry'
 
 const RestockFromGroceryListSchema = z.object({
   listId: z.string().uuid('Valid shopping list ID is required'),
@@ -94,6 +94,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
             quantityText: formatRestockQtyText(item.quantity, item.unit),
             productId: existing.productId ?? item.productId ?? null,
             preferredStoreId: existing.preferredStoreId ?? item.assignedStoreId ?? null,
+            ...(shouldClearRestockExpiry(existing, now) ? { expiresAt: null } : {}),
             updatedAt: now,
           })
           .where(and(eq(pantryItems.id, existing.id), eq(pantryItems.householdId, householdId)))

@@ -23,6 +23,7 @@ export function cloneDefaultPantryLocations(): PantryLocationConfig[] {
  */
 export function slugifyPantryLocationId(label: string, existingIds: Iterable<string> = []): string {
   const used = new Set(Array.from(existingIds, (id) => id.toLowerCase()))
+  used.add('all')
   const base =
     label
       .trim()

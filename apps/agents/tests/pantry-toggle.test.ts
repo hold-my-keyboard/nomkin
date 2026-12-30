@@ -3,10 +3,11 @@ import { AGENT_ROSTER } from '@meal-plan/ai'
 import { BrowserServiceClient } from '@meal-plan/crawler'
 import { createAgentDbRuntime } from '../src/db'
 import { createAgentDocsManager } from '../src/docs'
-import { createProviderManager } from '../src/providers'
-import { PARALLEL_READ_ONLY_TOOLS } from '../src/runner'
+import { createProviderManager, type ProviderManager } from '../src/providers'
+import { createAgentRunner, PARALLEL_READ_ONLY_TOOLS } from '../src/runner'
 import { createLocalStoreMatcher } from '../src/store-matcher'
 import { dispatchTool, type ToolExecutionContext } from '../src/tools'
+import { createVoiceService } from '../src/voice'
 
 const HH_ID = '11111111-1111-4111-8111-111111111111'
 const RECIPE_ID = '33333333-3333-4333-8333-333333333333'
@@ -378,5 +379,68 @@ describe('Digital Pantry kitchen config toggle in agents', () => {
     expect(overrideNeeds.summary.neededCount).toBe(2)
     expect(overrideNeeds.summary.haveItCount).toBe(0)
     expect(overrideNeeds.needs.find((n) => n.name === 'Chicken Breast')?.inPantry).toBe(true)
+  })
+
+  test('voice session gates pantry_lookup on household pantryEnabled toggle', async () => {
+    const { dbRuntime, docsManager, providers, browserClient } = makeEnv()
+    const voiceProviders = {
+      ...providers,
+      resolveSttProvider: async () => ({
+        ok: true,
+        verified: true,
+        providerId: 'test-stt',
+        model: 'whisper-1',
+        api: 'openai-stt',
+        baseUrl: 'https://example.test',
+        apiKey: 'test-key',
+        customHeaders: {},
+        label: 'Test STT',
+      }),
+      resolveVoiceProvider: async () => ({
+        ok: true,
+        verified: true,
+        providerId: 'test-tts',
+        model: 'tts-1',
+        voice: 'alloy',
+        api: 'openai-tts',
+        baseUrl: 'https://example.test',
+        apiKey: 'test-key',
+        customHeaders: {},
+        label: 'Test TTS',
+      }),
+      resolveChatExecution: async () => ({
+        ok: true,
+        providerId: 'test-chat',
+        modelId: 'test-model',
+      }),
+      hasReadyChatProvider: async () => true,
+    } as unknown as ProviderManager
+    const runner = createAgentRunner({ dbRuntime, docsManager, providers: voiceProviders, browserClient })
+    const voice = createVoiceService({
+      dbRuntime,
+      docsManager,
+      providers: voiceProviders,
+      runner,
+      browserClient,
+    })
+
+    const offSession = await voice.handleVoiceSession({
+      agentId: 'kitchen-chat',
+      mode: 'modular',
+      householdId: HH_ID,
+    })
+    expect(offSession.ok).toBe(true)
+    const offTools = (offSession as { tools?: Array<{ name: string }>; instructions?: string }).tools ?? []
+    expect(offTools.some((t) => t.name === 'pantry_lookup')).toBe(false)
+
+    dbRuntime.memory.householdPantryEnabled.set(HH_ID, true)
+    const onSession = await voice.handleVoiceSession({
+      agentId: 'kitchen-chat',
+      mode: 'modular',
+      householdId: HH_ID,
+    })
+    expect(onSession.ok).toBe(true)
+    const onTools = (onSession as { tools?: Array<{ name: string }>; instructions?: string }).tools ?? []
+    expect(onTools.some((t) => t.name === 'pantry_lookup')).toBe(true)
   })
 })

@@ -2,7 +2,13 @@ import { describe, expect, test } from 'bun:test'
 import { households, pantryItems } from '@meal-plan/db'
 import { getTableConfig } from 'drizzle-orm/pg-core'
 import { buildMealPlanGenerationPrompt } from '../src/lib/server/dietary-instructions'
-import { assertValidPantryLocation } from '../src/lib/server/pantry'
+import {
+  MAX_PANTRY_EXPIRING_DAYS,
+  assertValidPantryLocation,
+  computePantryExpiringCutoff,
+  parsePantryExpiresAt,
+  shouldClearRestockExpiry,
+} from '../src/lib/server/pantry'
 import * as pantryIdRoute from '../src/routes/api/pantry/[id]/+server'
 import * as pantryRestockRoute from '../src/routes/api/pantry/restock/+server'
 import * as pantryRoute from '../src/routes/api/pantry/+server'
@@ -88,5 +94,34 @@ describe('Digital Pantry schema default, API auth guards, and prompt integration
     expect(withPantryPrompt).toContain('On-hand Digital Pantry items')
     expect(withPantryPrompt).toContain('Chicken Breast')
     expect(withPantryPrompt).toContain('2026-12-24')
+  })
+
+  test('parsePantryExpiresAt rejects impossible calendar dates and accepts valid dates', () => {
+    expect(parsePantryExpiresAt(null)).toBeNull()
+    expect(parsePantryExpiresAt(undefined)).toBeNull()
+    expect(parsePantryExpiresAt('2026-12-31')?.toISOString().slice(0, 10)).toBe('2026-12-31')
+    expect(parsePantryExpiresAt('2026-12-31T12:00:00.000Z')?.toISOString()).toBe('2026-12-31T12:00:00.000Z')
+    expect(() => parsePantryExpiresAt('2026-99-99')).toThrow('Invalid expiresAt date')
+    expect(() => parsePantryExpiresAt('2026-02-31')).toThrow('Invalid expiresAt date')
+    expect(() => parsePantryExpiresAt('not-a-date')).toThrow('Invalid expiresAt date')
+  })
+
+  test('computePantryExpiringCutoff clamps huge values so Date never overflows', () => {
+    const now = Date.UTC(2026, 11, 30)
+    expect(computePantryExpiringCutoff(null, now)).toBeNull()
+    expect(computePantryExpiringCutoff('0', now)).toBeNull()
+    expect(computePantryExpiringCutoff('-5', now)).toBeNull()
+    const huge = computePantryExpiringCutoff('1e12', now)
+    expect(huge).not.toBeNull()
+    expect(Number.isNaN(huge!.getTime())).toBe(false)
+    expect(huge!.getTime()).toBe(now + MAX_PANTRY_EXPIRING_DAYS * 86_400_000)
+  })
+
+  test('shouldClearRestockExpiry clears expired or depleted items and preserves future dates', () => {
+    const now = new Date('2026-12-30T12:00:00.000Z')
+    expect(shouldClearRestockExpiry({ percentRemaining: 0, expiresAt: new Date('2027-01-10T00:00:00.000Z') }, now)).toBe(true)
+    expect(shouldClearRestockExpiry({ percentRemaining: 50, expiresAt: new Date('2026-12-20T00:00:00.000Z') }, now)).toBe(true)
+    expect(shouldClearRestockExpiry({ percentRemaining: 50, expiresAt: new Date('2027-01-10T00:00:00.000Z') }, now)).toBe(false)
+    expect(shouldClearRestockExpiry({ percentRemaining: 50, expiresAt: null }, now)).toBe(false)
   })
 })
