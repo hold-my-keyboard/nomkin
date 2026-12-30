@@ -340,9 +340,8 @@ export interface ProviderManager {
     scope?: SecretScope,
   ): Promise<{ ok: boolean; refreshed: boolean; expiresAt: number | null; error?: string }>
   /**
-   * Resolves the app's own OAuth client for PKCE flows (Google AI Ultra): the scoped provider row's
-   * `configJson.oauthClientId` + encrypted `oauthClientSecretEncrypted`, else the
-   * `GOOGLE_AI_ULTRA_CLIENT_ID` / `GOOGLE_AI_ULTRA_CLIENT_SECRET` env vars.
+   * Returns the Google AI Ultra OAuth client from the site provider row, else from the
+   * `GOOGLE_AI_ULTRA_CLIENT_ID` / `GOOGLE_AI_ULTRA_CLIENT_SECRET` env vars. Each source must give both values.
    */
   resolveOAuthClient(providerId: string, scope?: SecretScope): Promise<GoogleAiUltraClient | null>
   /** Returns the pi-ai OAuth implementation for a flow (injected test flow first), or an error. */
@@ -1333,6 +1332,10 @@ export function createProviderManager(
       fallbackModelInfo?.supportedEfforts ??
       (isReasoning ? supportedEffortsFromPiModel(catalogModel, true) : [])
     const serviceTiers = supportedServiceTiersForProvider(providerId, runtimeApi)
+
+    if (baseUrl.trim() && (runtimeApi === 'google-interactions' || runtimeApi === 'google-generative-ai')) {
+      baseUrl = normalizeGoogleBaseUrl(baseUrl)
+    }
 
     const piModel: Model<Api> = catalogModel
       ? {

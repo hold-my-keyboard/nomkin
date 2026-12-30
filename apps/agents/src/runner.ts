@@ -1245,10 +1245,10 @@ export function createAgentRunner(params: {
       return null
     }
 
-    // Option B: an unassigned site-scoped agent is disabled and must not auto-fallback.
+    // An unassigned site-scoped agent is disabled and must not auto-fallback within site scope.
     const siteAgentUnassigned = scope === 'site' && !overrides.providerId && !providerId.trim()
-    if (!resolved.ok && !overrides.providerId && !siteAgentUnassigned) {
-      const sameScopeFallback = await tryFallbackInScope(scope, providerId)
+    if (!resolved.ok && !overrides.providerId) {
+      const sameScopeFallback = siteAgentUnassigned ? null : await tryFallbackInScope(scope, providerId)
       if (sameScopeFallback) {
         resolved = sameScopeFallback
       } else if (
@@ -1259,8 +1259,10 @@ export function createAgentRunner(params: {
         // If Site Admin hasn't connected a site-wide chat provider yet, let Product Researcher
         // fall back cleanly to the caller's Family AI provider instead of failing!
         const hhScope = parseProviderScope(`household:${req.householdId}`)
-        const hhDirect = await providers.resolveChatExecution(providerId, effectiveModelId, hhScope)
-        if (hhDirect.ok) {
+        const hhDirect = providerId.trim()
+          ? await providers.resolveChatExecution(providerId, effectiveModelId, hhScope)
+          : null
+        if (hhDirect?.ok) {
           resolved = hhDirect
         } else {
           const hhFallback = await tryFallbackInScope(hhScope, providerId)

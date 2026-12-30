@@ -551,7 +551,7 @@
         {/if}
       </div>
 
-      {#if !hasSelectedActiveProvider}
+      {#if requestedProviderId.trim() && !hasSelectedActiveProvider}
         <p class="rounded-lg border border-warning/35 bg-warning/10 px-2 py-1.5 text-[11px] text-warning">
           Default provider “{requestedProviderId}” isn’t connected — using {currentProvider?.label}.
         </p>

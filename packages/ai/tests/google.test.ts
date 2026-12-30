@@ -332,5 +332,30 @@ describe('listGoogleModels / probeGoogleConnection', () => {
     expect(res.error).toContain('Method not found')
     expect(res.error).toContain('allowlisted')
     expect(res.error).toContain('Gemini API')
+
+    const modelNotFoundFetch = (async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url.includes('/models')) {
+        return new Response(
+          JSON.stringify({ error: { message: 'Request had insufficient authentication scopes.', status: 'PERMISSION_DENIED' } }),
+          { status: 403 },
+        )
+      }
+      return new Response(
+        JSON.stringify({ error: { code: 404, message: 'Model not found.', status: 'NOT_FOUND' } }),
+        { status: 404 },
+      )
+    }) as unknown as typeof fetch
+
+    const modelNotFound = await probeGoogleConnection({
+      mode: 'oauth',
+      accessToken: 'ya29.ultra',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      model: 'gemini-does-not-exist',
+      fetchImpl: modelNotFoundFetch,
+    })
+    expect(modelNotFound.ok).toBe(false)
+    expect(modelNotFound.error).toContain('Model not found')
+    expect(modelNotFound.error).not.toContain('allowlisted')
   })
 })

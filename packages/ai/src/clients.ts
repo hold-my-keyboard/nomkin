@@ -369,7 +369,7 @@ export async function probeGoogleConnection(params: {
     if (!res.ok) {
       const rawBody = await res.text().catch(() => '')
       let error = formatUpstreamError(res.status, rawBody)
-      if (res.status === 404 && /method not found|not_found/i.test(`${error} ${rawBody}`)) {
+      if (res.status === 404 && /method not found/i.test(`${error} ${rawBody}`)) {
         error = `${error} — Google AI Ultra OAuth requires a Google partner-allowlisted OAuth client for :createPerUserQuota. For self-hosted setups, use the Google AI (Gemini API) provider with an API key instead.`
       }
       return { ok: false, latencyMs, models: [], source: 'catalog', message: `Connection failed: ${error}`, error }

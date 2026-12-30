@@ -1060,7 +1060,7 @@ export function createAgentsApp(options?: CreateAgentsAppOptions) {
       const fallbackProvider = cfg?.providerId?.trim() || ''
       const fallbackModel = cfg?.modelId?.trim() || ''
 
-      // Option B: in site scope, an unassigned agent is disabled and must not run.
+      // In site scope, an unassigned agent is disabled and must not run.
       if (resolvedScope === 'site' && (!fallbackProvider || !fallbackModel)) {
         return null
       }

@@ -3342,4 +3342,43 @@ describe('Google AI (Gemini API key) & Google AI Ultra plan (OAuth PKCE + DPoP)'
 
     await ctx.close()
   })
+
+  test('resolveChatExecution normalizes trailing /interactions baseUrl on baseUrl, piModel.baseUrl, and providerInstance for Google APIs', async () => {
+    const ctx = makeTestApp()
+    const masterKey = getSecretsMasterKey()
+
+    await ctx.providers.saveProviderRecord({
+      id: 'google',
+      lane: 'chat',
+      label: 'Google Gemini API',
+      runtimeApi: 'google-generative-ai',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/interactions/',
+      authMode: 'api-key',
+      encryptedSecret: encryptSecret('AIza-test-key', masterKey, 'site'),
+      secretMask: 'AIza••••-key',
+      oauthAccountEmail: null,
+      oauthExpiresAt: null,
+      isCustom: false,
+      enabled: true,
+      verified: true,
+      lastTestedAt: null,
+      lastTestLatencyMs: null,
+      lastTestMessage: null,
+      lastTestError: null,
+      configJson: { modelIds: ['gemini-2.5-flash'], defaultModel: 'gemini-2.5-flash' },
+      updatedAt: new Date(),
+    })
+
+    const resolved = await ctx.providers.resolveChatExecution('google', 'gemini-2.5-flash', 'site')
+    expect(resolved.ok).toBe(true)
+    expect(resolved.baseUrl).toBe('https://generativelanguage.googleapis.com/v1beta')
+    expect(resolved.piModel.baseUrl).toBe('https://generativelanguage.googleapis.com/v1beta')
+    const registered = ctx.providers.models.getProvider(resolved.piModel.provider)
+    expect(registered).toBeDefined()
+    expect(registered?.baseUrl).toBe('https://generativelanguage.googleapis.com/v1beta')
+    const providerAuth = await registered?.auth?.apiKey?.resolve?.({} as never)
+    expect(providerAuth?.auth?.baseUrl).toBe('https://generativelanguage.googleapis.com/v1beta')
+
+    await ctx.close()
+  })
 })
