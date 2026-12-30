@@ -272,7 +272,10 @@
   </div>
 
   <!-- Everyday Family Workspace Nav -->
-  <nav aria-label="Workspace navigation" class="flex-1 overflow-y-auto px-3 py-3 space-y-3">
+  <nav
+    aria-label="Workspace navigation"
+    class={`px-3 py-3 space-y-3 ${isMobile || isChatRoute ? 'flex-1 min-h-0 overflow-y-auto' : 'flex-auto'}`}
+  >
     {#each navGroups as section (section.group)}
       <div class="space-y-1">
         <p class="px-2.5 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted">
@@ -448,7 +451,11 @@
 
 <div class={`flex bg-bg text-fg ${isChatRoute ? 'h-dvh overflow-hidden' : 'min-h-dvh'}`}>
   <!-- Desktop Left Workspace Sidebar -->
-  <aside class="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col border-r border-border bg-sidebar">
+  <aside
+    class={`hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col border-r border-border bg-sidebar ${
+      isChatRoute ? 'lg:h-full' : 'lg:sticky lg:bottom-0 lg:self-end lg:min-h-dvh'
+    }`}
+  >
     {@render sidebarBody(false)}
   </aside>
 

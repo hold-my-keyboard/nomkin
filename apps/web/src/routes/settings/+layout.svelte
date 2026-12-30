@@ -86,7 +86,10 @@
     </div>
   {/if}
 
-  <nav aria-label="Settings navigation" class="flex-1 overflow-y-auto px-3 py-3 space-y-4">
+  <nav
+    aria-label="Settings navigation"
+    class={`px-3 py-3 space-y-4 ${isMobile ? 'flex-1 min-h-0 overflow-y-auto' : 'flex-auto'}`}
+  >
     <div class="space-y-1">
       <p class="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
         Personal
@@ -166,7 +169,7 @@
 {/snippet}
 
 <div class="flex min-h-dvh bg-bg text-fg">
-  <aside class="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col border-r border-border bg-sidebar">
+  <aside class="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col lg:sticky lg:bottom-0 lg:self-end lg:min-h-dvh border-r border-border bg-sidebar">
     {@render sidebarBody(false)}
   </aside>
 
