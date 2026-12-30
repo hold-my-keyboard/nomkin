@@ -96,13 +96,19 @@ function decodeHtmlEntitiesBasic(input: string): string {
     .replace(/&gt;/gi, '>')
 }
 
-/** Validates an href strictly against `https://`, `http://`, or `mailto:`. */
-export function sanitizeHref(rawHref: string | null | undefined): string | null {
+export function sanitizeHref(
+  rawHref: string | null | undefined,
+  options?: { allowRelative?: boolean },
+): string | null {
   if (!rawHref) return null
   const decoded = decodeHtmlEntitiesBasic(rawHref)
   // Strip ASCII control chars, whitespace, and zero-width chars before protocol inspection
   const cleaned = decoded.replace(/[\u0000-\u001f\u007f\s]+/g, '').trim()
   if (!cleaned) return null
+  if (options?.allowRelative && /^\/(?![/\\])[^\s<>"']*$/i.test(cleaned)) {
+    if (/^\/api(?:\/|$)/i.test(cleaned)) return null
+    return cleaned
+  }
   if (/^https?:\/\//i.test(cleaned)) {
     try {
       const parsed = new URL(cleaned)
@@ -198,7 +204,7 @@ export function sanitizeMarkdownHtml(html: string): string {
     let serializedAttrs = ''
 
     if (tag === 'a') {
-      const safeHref = sanitizeHref(attrs.get('href'))
+      const safeHref = sanitizeHref(attrs.get('href'), { allowRelative: true })
       if (!safeHref) {
         // Unsafe link protocol (e.g. javascript:) — drop the <a> tag wrapper, keep inner text
         continue
@@ -208,7 +214,7 @@ export function sanitizeMarkdownHtml(html: string): string {
       if (title) serializedAttrs += ` title="${escapeHtml(decodeHtmlEntitiesBasic(title))}"`
       if (/^https?:\/\//i.test(safeHref)) {
         serializedAttrs += ' target="_blank" rel="noopener noreferrer"'
-      } else {
+      } else if (/^mailto:/i.test(safeHref)) {
         serializedAttrs += ' rel="noopener noreferrer"'
       }
     } else if (tag === 'th' || tag === 'td') {
@@ -252,12 +258,14 @@ const safeMarked = new Marked({
     },
     link(token: Tokens.Link) {
       const inner = this.parser.parseInline(token.tokens)
-      const safeHref = sanitizeHref(token.href)
+      const safeHref = sanitizeHref(token.href, { allowRelative: true })
       if (!safeHref) return inner
       const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : ''
       const targetAttr = /^https?:\/\//i.test(safeHref)
         ? ' target="_blank" rel="noopener noreferrer"'
-        : ' rel="noopener noreferrer"'
+        : /^mailto:/i.test(safeHref)
+          ? ' rel="noopener noreferrer"'
+          : ''
       return `<a href="${escapeHtml(safeHref)}"${titleAttr}${targetAttr}>${inner}</a>`
     },
   },
@@ -279,7 +287,7 @@ export function renderMarkdown(md: string): string {
       return DOMPurify.sanitize(sanitized, {
         ALLOWED_TAGS: [...ALLOWED_TAGS],
         ALLOWED_ATTR: ['href', 'title', 'target', 'rel', 'align', 'class'],
-        ALLOWED_URI_REGEXP: /^(?:https?:|mailto:)/i,
+        ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|\/(?![/\\]))/i,
         ALLOW_DATA_ATTR: false,
       })
     }

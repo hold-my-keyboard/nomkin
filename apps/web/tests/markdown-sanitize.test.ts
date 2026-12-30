@@ -84,6 +84,20 @@ describe('SSR Isomorphic Markdown Sanitizer (Stored XSS Defense)', () => {
       '<a href="https://www.seriouseats.com/tuna-salad" target="_blank" rel="noopener noreferrer">Serious Eats</a>',
     )
   })
+
+  test('preserves safe internal app links in markdown while blocking protocol-relative and /api paths', () => {
+    const html = renderMarkdown(
+      'See [View the full dinner plan](/meals), [Lunch](/log?date=2026-12-30&focus=abc-123), [bad](//evil.test/x), [bad2](/\\evil.test), and [logout](/api/auth/logout).',
+    )
+    expect(html).toContain('<a href="/meals">View the full dinner plan</a>')
+    expect(html).toContain('<a href="/log?date=2026-12-30&amp;focus=abc-123">Lunch</a>')
+    expect(html).not.toContain('evil.test')
+    expect(html).not.toContain('/api/auth/logout')
+    expect(sanitizeHref('/meals')).toBeNull()
+    expect(sanitizeHref('/meals', { allowRelative: true })).toBe('/meals')
+    expect(sanitizeHref('//evil.test', { allowRelative: true })).toBeNull()
+    expect(sanitizeHref('/api/auth/logout', { allowRelative: true })).toBeNull()
+  })
 })
 
 describe('Phase 1 Shared Contracts: Background Agents & Job Deep Links', () => {
