@@ -119,6 +119,31 @@ async function ensureUnconditionalPgObjects(sql: postgres.Sql): Promise<void> {
   `.catch(() => {})
 
   await sql`
+    ALTER TABLE agent_conversations
+    ADD COLUMN IF NOT EXISTS visibility text NOT NULL DEFAULT 'private'
+  `.catch(() => {})
+
+  await sql`
+    CREATE INDEX IF NOT EXISTS agent_conversations_household_visibility_idx
+    ON agent_conversations (household_id, kind, visibility, updated_at)
+  `.catch(() => {})
+
+  await sql`
+    ALTER TABLE agent_messages
+    ADD COLUMN IF NOT EXISTS sender_user_id uuid REFERENCES users(id) ON DELETE SET NULL
+  `.catch(() => {})
+
+  await sql`
+    ALTER TABLE agent_messages
+    ADD COLUMN IF NOT EXISTS sender_member_id uuid REFERENCES household_members(id) ON DELETE SET NULL
+  `.catch(() => {})
+
+  await sql`
+    ALTER TABLE agent_messages
+    ADD COLUMN IF NOT EXISTS sender_display_name text
+  `.catch(() => {})
+
+  await sql`
     CREATE UNIQUE INDEX IF NOT EXISTS users_email_lower_uidx
     ON users (lower(email))
   `.catch(() => {})

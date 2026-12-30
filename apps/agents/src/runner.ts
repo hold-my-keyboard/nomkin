@@ -122,6 +122,10 @@ export interface AgentTurnRequest {
    * Only applied when the conversation row is first created (never flips an existing thread).
    */
   conversationKind?: AgentConversationKind
+  visibility?: AgentConversationVisibility
+  senderUserId?: string | null
+  senderMemberId?: string | null
+  senderDisplayName?: string | null
   signal?: AbortSignal
   /** Optional per-step model timeout in ms (defaults to 90_000). */
   stepTimeoutMs?: number
@@ -131,6 +135,7 @@ export interface AgentTurnRequest {
 }
 
 export type AgentConversationKind = 'user_chat' | 'background_job'
+export type AgentConversationVisibility = 'private' | 'household'
 
 /**
  * Strictly stateless read-only tools safe for contiguous parallel execution (cap = 4).
@@ -250,6 +255,8 @@ export interface AgentRunner {
     agentId?: string
     enabledToolNames?: readonly string[] | ReadonlySet<string>
     hasWebTools?: boolean
+    visibility?: AgentConversationVisibility
+    senderDisplayName?: string | null
   }): Promise<Record<string, TemplateValue>>
   setRuntimeToolDeps?(deps: AgentRunnerToolDeps): void
 }
@@ -545,16 +552,56 @@ function formatHouseholdMembersSummary(
   return memberNotes.length > 0 ? `${roster} | ${memberNotes.join('; ')}` : roster
 }
 
+function getPediatricHouseholdMembers(
+  allMembers: readonly HouseholdMemberContextLike[],
+): HouseholdMemberContextLike[] {
+  return allMembers.filter((m) => isPediatricMember(m) || Boolean(m.isManagedProfile))
+}
+
+function buildSharedPediatricGuardrailText(childMembers: readonly HouseholdMemberContextLike[]): string {
+  const names = childMembers.map((m) => m.displayName).filter(Boolean)
+  const label = names.length > 0 ? ` (${names.join(', ')})` : ''
+  return `Shared family thread includes child profile${names.length === 1 ? '' : 's'}${label} — Pediatric growth-positive nutrition profile active: NEVER suggest calorie limits, calorie deficits, restrictive dieting, or weight loss for children.`
+}
+
+function buildRoomContext(params: {
+  visibility: AgentConversationVisibility
+  familyName: string
+  activeMember: string
+}): string {
+  if (params.visibility === 'household') {
+    return `a **shared family group chat** for **${params.familyName}** (latest message from **${params.activeMember}**). Every member of the household can read and post in this thread — address the family naturally, attribute who is speaking, and when logging food, glucose, or insulin always confirm or pass the right \`memberName\` rather than assuming the speaker.`
+  }
+  return `a **private 1-on-1 conversation** with **${params.activeMember}**. Never assume another family member can see this chat — if ${params.activeMember} wants to tell someone else in the family something, use the family messaging tools to send it directly to them.`
+}
+
+function formatUserTurnContent(
+  content: string,
+  visibility: AgentConversationVisibility,
+  senderDisplayName?: string | null,
+): string {
+  if (visibility !== 'household') return content
+  const speaker = senderDisplayName?.trim()
+  return speaker ? `[Speaker: ${speaker}]: ${content}` : content
+}
+
 function buildDietaryContextForHousehold(
   activeMember: HouseholdMemberContextLike | undefined,
   allMembers: readonly HouseholdMemberContextLike[],
-  opts: { useDietaryInstructionsOnly: boolean; includeOtherMembersMedical?: boolean },
+  opts: {
+    useDietaryInstructionsOnly: boolean
+    includeOtherMembersMedical?: boolean
+    isSharedHouseholdThread?: boolean
+  },
 ): string | null {
+  const sharedChildMembers = opts.isSharedHouseholdThread ? getPediatricHouseholdMembers(allMembers) : []
   if (opts.useDietaryInstructionsOnly) {
     const parts: string[] = []
+    let pediatricAdded = false
     if (activeMember) {
       if (isPediatricMember(activeMember)) {
         parts.push('Pediatric growth-positive nutrition profile — NEVER suggest calorie deficits or weight loss.')
+        pediatricAdded = true
       }
       const activeFormatted = formatDietaryInstructionsForPrompt(
         resolveEffectiveDietaryInstructions(activeMember),
@@ -562,6 +609,9 @@ function buildDietaryContextForHousehold(
       if (activeFormatted) {
         parts.push(activeFormatted)
       }
+    }
+    if (!pediatricAdded && sharedChildMembers.length > 0) {
+      parts.push(buildSharedPediatricGuardrailText(sharedChildMembers))
     }
     const otherNeeds: string[] = []
     for (const m of allMembers) {
@@ -578,6 +628,7 @@ function buildDietaryContextForHousehold(
   }
 
   const parts: string[] = []
+  let pediatricAdded = false
   if (activeMember) {
     const isChild = isPediatricMember(activeMember)
     if (activeMember.dailyCalorieTarget && !isChild) {
@@ -590,6 +641,7 @@ function buildDietaryContextForHousehold(
       )
     } else if (isChild) {
       parts.push('Pediatric growth-positive nutrition profile — NEVER suggest calorie deficits or weight loss.')
+      pediatricAdded = true
     }
     const activeDiabetes = formatDiabetesProfileSummary(activeMember.diabetesProfileJson)
     if (activeDiabetes) parts.push(activeDiabetes)
@@ -597,6 +649,9 @@ function buildDietaryContextForHousehold(
     if (activeMember.dislikes?.length) parts.push(`Dislikes: ${activeMember.dislikes.join(', ')}`)
     if (activeMember.medicalNotes?.length) parts.push(`Medical notes: ${activeMember.medicalNotes.join(', ')}`)
     if (activeMember.dietaryPreferences?.length) parts.push(`Preferences: ${activeMember.dietaryPreferences.join(', ')}`)
+  }
+  if (!pediatricAdded && sharedChildMembers.length > 0) {
+    parts.push(buildSharedPediatricGuardrailText(sharedChildMembers))
   }
 
   if (opts.includeOtherMembersMedical) {
@@ -626,6 +681,49 @@ export function createAgentRunner(params: {
   const { dbRuntime, docsManager, providers } = params
   const browserClient = params.browserClient ?? new BrowserServiceClient()
   let runtimeToolDeps: AgentRunnerToolDeps = { ...(params.runtimeToolDeps ?? {}) }
+  // Per-conversation mutex so concurrent turns on the same conversationId run sequentially.
+  const conversationLocks = new Map<string, Promise<void>>()
+
+  async function withConversationLock<T>(conversationId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = conversationLocks.get(conversationId) ?? Promise.resolve()
+    let release!: () => void
+    const current = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const tail = prev.then(() => current)
+    conversationLocks.set(conversationId, tail)
+    await prev
+    try {
+      return await fn()
+    } finally {
+      release()
+      if (conversationLocks.get(conversationId) === tail) {
+        conversationLocks.delete(conversationId)
+      }
+    }
+  }
+
+  async function resolveConversationVisibility(
+    conversationId: string,
+    explicit?: AgentConversationVisibility,
+  ): Promise<AgentConversationVisibility> {
+    if (explicit === 'household' || explicit === 'private') return explicit
+    return await dbRuntime.runSafe<AgentConversationVisibility>(
+      async (db) => {
+        if (!isUuid(conversationId)) {
+          return dbRuntime.memory.conversations.get(conversationId)?.visibility ?? 'private'
+        }
+        const [row] = await db
+          .select({ visibility: agentConversations.visibility })
+          .from(agentConversations)
+          .where(eq(agentConversations.id, conversationId))
+          .limit(1)
+        return row?.visibility === 'household' ? 'household' : 'private'
+      },
+      () => dbRuntime.memory.conversations.get(conversationId)?.visibility ?? 'private',
+    )
+  }
+
   const runnerApi: AgentRunner = {
     runTurn: (req) => runTurn(req),
     buildHouseholdTemplateValues: (opts) => buildHouseholdTemplateValues(opts),
@@ -643,7 +741,11 @@ export function createAgentRunner(params: {
     agentId?: string
     enabledToolNames?: readonly string[] | ReadonlySet<string>
     hasWebTools?: boolean
+    visibility?: AgentConversationVisibility
+    senderDisplayName?: string | null
   }): Promise<Record<string, TemplateValue>> {
+    const visibility: AgentConversationVisibility = opts.visibility === 'household' ? 'household' : 'private'
+    const isSharedHouseholdThread = visibility === 'household'
     const hasWebToolEnabled = (() => {
       if (opts.hasWebTools) return true
       if (!opts.enabledToolNames) return false
@@ -663,7 +765,7 @@ export function createAgentRunner(params: {
 
     const defaults: Record<string, TemplateValue> = {
       familyName: 'Your Family',
-      activeMember: 'Primary Household Member',
+      activeMember: opts.senderDisplayName?.trim() || 'Primary Household Member',
       familyMembers: 'No other family members recorded yet.',
       unreadMessagesNote: 'None',
       todayDate,
@@ -676,7 +778,13 @@ export function createAgentRunner(params: {
       travelRadiusMiles: 15,
       seasonalProduce,
       voiceMode: opts.voiceMode ? 'ACTIVE (keep responses short, natural, spoken-friendly)' : 'inactive (text chat)',
+      roomContext: '',
     }
+    defaults.roomContext = buildRoomContext({
+      visibility,
+      familyName: String(defaults.familyName),
+      activeMember: String(defaults.activeMember),
+    })
 
     const buildFromMemory = (): Record<string, TemplateValue> => {
       const out = { ...defaults }
@@ -717,8 +825,22 @@ export function createAgentRunner(params: {
         const pediatricTag = isChild ? ' [CHILD — GROWTH-POSITIVE ONLY]' : ''
         out.activeMember = `${member.displayName} (role: ${member.role}${pediatricTag})`
       }
-      const dietaryCtx = buildDietaryContextForHousehold(member, allMembers, { useDietaryInstructionsOnly })
+      const dietaryCtx = buildDietaryContextForHousehold(member, allMembers, {
+        useDietaryInstructionsOnly,
+        isSharedHouseholdThread,
+      })
       if (dietaryCtx) out.dietaryContext = dietaryCtx
+      if (isSharedHouseholdThread) {
+        const childMembers = getPediatricHouseholdMembers(allMembers)
+        if (childMembers.length > 0) {
+          out.sharedPediatricGuardrail = buildSharedPediatricGuardrailText(childMembers)
+        }
+      }
+      out.roomContext = buildRoomContext({
+        visibility,
+        familyName: String(out.familyName),
+        activeMember: String(out.activeMember),
+      })
       return out
     }
 
@@ -822,8 +944,22 @@ export function createAgentRunner(params: {
           out.activeMember = `${resolvedMember.displayName} (role: ${resolvedMember.role}${pediatricTag})`
         }
 
-        const dietaryCtx = buildDietaryContextForHousehold(resolvedMember, allDbMembers, { useDietaryInstructionsOnly })
+        const dietaryCtx = buildDietaryContextForHousehold(resolvedMember, allDbMembers, {
+          useDietaryInstructionsOnly,
+          isSharedHouseholdThread,
+        })
         if (dietaryCtx) out.dietaryContext = dietaryCtx
+        if (isSharedHouseholdThread) {
+          const childMembers = getPediatricHouseholdMembers(allDbMembers)
+          if (childMembers.length > 0) {
+            out.sharedPediatricGuardrail = buildSharedPediatricGuardrailText(childMembers)
+          }
+        }
+        out.roomContext = buildRoomContext({
+          visibility,
+          familyName: String(out.familyName),
+          activeMember: String(out.activeMember),
+        })
 
         if (isUuid(opts.householdId)) {
           const activeId = resolvedMember?.id ?? (isUuid(opts.memberId) ? opts.memberId : null)
@@ -853,7 +989,10 @@ export function createAgentRunner(params: {
     )
   }
 
-  async function loadConversationHistory(conversationId: string): Promise<PiMessage[]> {
+  async function loadConversationHistory(
+    conversationId: string,
+    visibility: AgentConversationVisibility,
+  ): Promise<PiMessage[]> {
     return await dbRuntime.runSafe(
       async (db) => {
         if (!isUuid(conversationId)) return []
@@ -869,7 +1008,11 @@ export function createAgentRunner(params: {
         return rows.map<PiMessage>((row) => {
           const ts = row.createdAt.getTime()
           if (row.role === 'user') {
-            return { role: 'user', content: row.content, timestamp: ts }
+            return {
+              role: 'user',
+              content: formatUserTurnContent(row.content, visibility, row.senderDisplayName),
+              timestamp: ts,
+            }
           }
           return {
             role: 'assistant',
@@ -895,7 +1038,11 @@ export function createAgentRunner(params: {
         return list.slice(-30).map<PiMessage>((row) => {
           const ts = row.createdAt.getTime()
           if (row.role === 'user') {
-            return { role: 'user', content: row.content, timestamp: ts }
+            return {
+              role: 'user',
+              content: formatUserTurnContent(row.content, visibility, row.senderDisplayName),
+              timestamp: ts,
+            }
           }
           return {
             role: 'assistant',
@@ -924,6 +1071,10 @@ export function createAgentRunner(params: {
     agentId: string
     householdId?: string
     userId?: string | null
+    visibility: AgentConversationVisibility
+    senderUserId?: string | null
+    senderMemberId?: string | null
+    senderDisplayName?: string | null
     userMessage: string
     attachments?: AgentTurnAttachment[]
     assistantMessage: string
@@ -937,6 +1088,7 @@ export function createAgentRunner(params: {
   }): Promise<void> {
     const now = new Date()
     const title = data.userMessage.trim().slice(0, 72) || 'New Conversation'
+    const normalizedSenderName = data.senderDisplayName?.trim() || null
 
     // Always store in memory fallback too
     if (!dbRuntime.memory.conversations.has(data.conversationId)) {
@@ -947,6 +1099,7 @@ export function createAgentRunner(params: {
           id: data.conversationId,
           agentId: data.agentId,
           title,
+          visibility: data.visibility,
           sessionOverrides: (data.sessionOverrides ?? {}) as Record<string, unknown>,
         },
         250,
@@ -961,6 +1114,9 @@ export function createAgentRunner(params: {
         id: randomUUID(),
         conversationId: data.conversationId,
         role: 'user',
+        senderUserId: data.senderUserId ?? null,
+        senderMemberId: data.senderMemberId ?? null,
+        senderDisplayName: normalizedSenderName,
         content: data.userMessage,
         providerId: null,
         modelId: null,
@@ -997,6 +1153,7 @@ export function createAgentRunner(params: {
             userId: isUuid(data.userId) ? data.userId : null,
             agentId: data.agentId,
             kind: data.kind,
+            visibility: data.visibility,
             title,
             sessionOverrides: (data.sessionOverrides ?? {}) as Record<string, unknown>,
             createdAt: now,
@@ -1014,6 +1171,9 @@ export function createAgentRunner(params: {
           {
             conversationId: data.conversationId,
             role: 'user',
+            senderUserId: isUuid(data.senderUserId) ? data.senderUserId : null,
+            senderMemberId: isUuid(data.senderMemberId) ? data.senderMemberId : null,
+            senderDisplayName: normalizedSenderName,
             content: data.userMessage,
             attachmentsJson: (data.attachments ?? []).map((a) => ({ mimeType: a.mimeType, filename: a.filename })),
             createdAt: now,
@@ -1037,6 +1197,10 @@ export function createAgentRunner(params: {
 
   async function runTurn(req: AgentTurnRequest): Promise<AgentTurnResponse> {
     const conversationId = req.conversationId && req.conversationId.trim() ? req.conversationId.trim() : randomUUID()
+    return await withConversationLock(conversationId, () => runTurnUnlocked(req, conversationId))
+  }
+
+  async function runTurnUnlocked(req: AgentTurnRequest, conversationId: string): Promise<AgentTurnResponse> {
     const agentConfig = await providers.getAgentConfig(req.agentId)
     if (!agentConfig) {
       return {
@@ -1120,6 +1284,8 @@ export function createAgentRunner(params: {
     const allowedFetchUrls = new Set(extractUrlsFromText(req.message))
 
     // Layer 1 (source) + Layer 2 (DB overrides) + Layer 3 (per-session overlays)
+    const visibility = await resolveConversationVisibility(conversationId, req.visibility)
+    const senderDisplayName = req.senderDisplayName?.trim() || null
     const effectiveTimeZone = resolveEffectiveTimeZone(req.timeZone)
     const registry = await docsManager.getEffectiveRegistry(req.sessionOverrides?.sections)
     const templateValues = await buildHouseholdTemplateValues({
@@ -1131,6 +1297,8 @@ export function createAgentRunner(params: {
       agentId: req.agentId,
       enabledToolNames: enabledToolSet,
       hasWebTools,
+      visibility,
+      senderDisplayName,
     })
 
     const renderedBasePrompt = docsManager.renderAgentSystemPrompt({
@@ -1141,11 +1309,17 @@ export function createAgentRunner(params: {
       extraSystemPrompt: req.sessionOverrides?.systemPrompt,
       includeToolDocs: false,
     })
+    const pediatricGuardrailBlock =
+      typeof templateValues.sharedPediatricGuardrail === 'string' &&
+      templateValues.sharedPediatricGuardrail.trim() &&
+      !renderedBasePrompt.includes('Pediatric growth-positive')
+        ? `\n\n## Shared Family Pediatric Safety\n${templateValues.sharedPediatricGuardrail.trim()}`
+        : ''
     const aiMemoriesBlock =
       typeof templateValues.aiMemoriesNote === 'string' && templateValues.aiMemoriesNote.trim()
         ? `\n\n## Remembered Family Preferences\n${templateValues.aiMemoriesNote.trim()}`
         : ''
-    const systemPrompt = `${renderedBasePrompt}${aiMemoriesBlock}`
+    const systemPrompt = `${renderedBasePrompt}${pediatricGuardrailBlock}${aiMemoriesBlock}`
 
     const normalizedAgentId = req.agentId.trim().toLowerCase()
     if (normalizedAgentId === 'product-researcher' && req.scope !== undefined && req.scope !== null) {
@@ -1305,6 +1479,10 @@ export function createAgentRunner(params: {
           agentId: req.agentId,
           householdId: req.householdId,
           userId: req.userId ?? null,
+          visibility,
+          senderUserId: req.senderUserId ?? null,
+          senderMemberId: req.senderMemberId ?? null,
+          senderDisplayName,
           userMessage: req.message,
           attachments: req.attachments,
           assistantMessage: `I couldn't connect to an AI provider right now (${providerErr}). Check **Family Settings › Family AI Providers** and try again.`,
@@ -1342,12 +1520,13 @@ export function createAgentRunner(params: {
       templateValues,
     })
 
-    const priorMessages = await loadConversationHistory(conversationId)
+    const priorMessages = await loadConversationHistory(conversationId, visibility)
     const imageAttachments = normalizeUserAttachments(req.attachments)
+    const formattedUserMessage = formatUserTurnContent(req.message, visibility, senderDisplayName)
     const userContent: UserMessage['content'] =
       imageAttachments.length > 0
-        ? [{ type: 'text', text: req.message } satisfies TextContent, ...imageAttachments]
-        : req.message
+        ? [{ type: 'text', text: formattedUserMessage } satisfies TextContent, ...imageAttachments]
+        : formattedUserMessage
 
     const messages: PiMessage[] = [
       ...priorMessages,
@@ -1965,6 +2144,10 @@ export function createAgentRunner(params: {
           agentId: req.agentId,
           householdId: req.householdId,
           userId: req.userId ?? null,
+          visibility,
+          senderUserId: req.senderUserId ?? null,
+          senderMemberId: req.senderMemberId ?? null,
+          senderDisplayName,
           userMessage: req.message,
           attachments: req.attachments,
           assistantMessage: persistedErrReply,
@@ -2005,6 +2188,10 @@ export function createAgentRunner(params: {
       agentId: req.agentId,
       householdId: req.householdId,
       userId: req.userId ?? null,
+      visibility,
+      senderUserId: req.senderUserId ?? null,
+      senderMemberId: req.senderMemberId ?? null,
+      senderDisplayName,
       userMessage: req.message,
       attachments: req.attachments,
       assistantMessage: finalResponseText,

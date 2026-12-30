@@ -336,6 +336,9 @@ export interface StoredConversationMessage {
   id: string
   conversationId: string
   role: 'user' | 'assistant'
+  senderUserId?: string | null
+  senderMemberId?: string | null
+  senderDisplayName?: string | null
   content: string
   providerId: string | null
   modelId: string | null
@@ -372,7 +375,16 @@ export interface InMemoryAgentStore {
   dishFamilies: Map<string, StoredDishFamilyRecord>
   recipeIngredients: Map<string, StoredRecipeIngredientRecord[]>
   householdRecipeBindings: Map<string, StoredHouseholdRecipeBindingRecord[]>
-  conversations: Map<string, { id: string; agentId: string; title: string; sessionOverrides: Record<string, unknown> }>
+  conversations: Map<
+    string,
+    {
+      id: string
+      agentId: string
+      title: string
+      visibility?: 'private' | 'household'
+      sessionOverrides: Record<string, unknown>
+    }
+  >
   messages: Map<string, StoredConversationMessage[]>
   familyMessages: Map<string, StoredFamilyMessageRecord>
   /** Household feature toggle map for in-memory test runs (default false when absent). */

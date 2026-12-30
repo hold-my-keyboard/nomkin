@@ -313,4 +313,25 @@ export interface VoiceSessionConfig {
   error?: string
 }
 
+export type ConversationVisibility = 'private' | 'household'
+
+export interface MobileConversationSummary {
+  id: string
+  agentId: string
+  title: string
+  userId?: string | null
+  visibility: ConversationVisibility
+  updatedAt: string
+}
+
+export interface MobileChatMessage {
+  id?: string
+  role: 'user' | 'assistant'
+  text: string
+  senderUserId?: string | null
+  senderMemberId?: string | null
+  senderDisplayName?: string | null
+  createdAt?: string
+}
+
 export type { DinnerwareProfile, ScaleReferenceKind }
