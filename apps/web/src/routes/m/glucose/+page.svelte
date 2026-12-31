@@ -17,6 +17,7 @@
     type InsulinKind,
   } from '@meal-plan/domain'
   import { Badge, Button, Card } from '@meal-plan/ui'
+  import { toDraftNumericString } from '$lib/client/draft-storage'
   import {
     AlertTriangle,
     ChevronDown,
@@ -193,7 +194,7 @@
   })
 
   const parsedValue = $derived.by(() => {
-    const raw = readingInput.trim()
+    const raw = toDraftNumericString(readingInput)
     if (!raw) return null
     const n = Number(raw)
     return Number.isFinite(n) && n > 0 ? n : null
@@ -208,7 +209,8 @@
   const isEnteredLow = $derived(liveMgDl !== null && liveMgDl < profile.targetLowMgDl)
   const isEnteredVeryHigh = $derived(liveMgDl !== null && liveMgDl >= profile.veryHighMgDl)
   const liveKetoneAlert = $derived.by(() => {
-    const k = Number(ketones.trim())
+    const kStr = toDraftNumericString(ketones)
+    const k = kStr ? Number(kStr) : NaN
     return Number.isFinite(k) && k >= 0.6 ? classifyKetones(k) : null
   })
 
@@ -241,10 +243,14 @@
     if (parsedValue === null || saving) return
     saving = true
     try {
-      const unitsNum = includeInsulin && insulinUnits.trim() ? Number(insulinUnits) : null
-      const carbsNum = carbsConsumed.trim() ? Number(carbsConsumed) : null
-      const rescueNum = rescueCarbs.trim() ? Number(rescueCarbs) : null
-      const ketonesNum = ketones.trim() ? Number(ketones) : null
+      const unitsStr = toDraftNumericString(insulinUnits)
+      const carbsStr = toDraftNumericString(carbsConsumed)
+      const rescueStr = toDraftNumericString(rescueCarbs)
+      const ketonesStr = toDraftNumericString(ketones)
+      const unitsNum = includeInsulin && unitsStr ? Number(unitsStr) : null
+      const carbsNum = carbsStr ? Number(carbsStr) : null
+      const rescueNum = rescueStr ? Number(rescueStr) : null
+      const ketonesNum = ketonesStr ? Number(ketonesStr) : null
 
       const res = await createGlucoseReading({
         memberId: selectedMemberId ?? undefined,
