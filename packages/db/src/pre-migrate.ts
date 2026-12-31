@@ -180,15 +180,26 @@ export async function runPreMigrate(databaseUrl?: string): Promise<void> {
 
     // 8. Clear legacy xai/grok-4 defaults on agent_configs when no enabled site xai provider exists
     if (hasAgentConfigs && hasAiProviders) {
-      const clearedDefaults = await sql`
-        UPDATE agent_configs
-        SET provider_id = '', model_id = ''
-        WHERE provider_id = 'xai'
-          AND model_id IN ('grok-4', 'grok-4-fast')
-          AND NOT EXISTS (
-            SELECT 1 FROM ai_providers WHERE id = 'xai' AND enabled = true
-          )
-      `
+      const hasEnvXai = Boolean(process.env.XAI_API_KEY?.trim())
+      const clearedDefaults = hasEnvXai
+        ? await sql`
+            UPDATE agent_configs
+            SET provider_id = '', model_id = ''
+            WHERE provider_id = 'xai'
+              AND model_id IN ('grok-4', 'grok-4-fast')
+              AND EXISTS (
+                SELECT 1 FROM ai_providers WHERE id = 'xai' AND enabled = false
+              )
+          `
+        : await sql`
+            UPDATE agent_configs
+            SET provider_id = '', model_id = ''
+            WHERE provider_id = 'xai'
+              AND model_id IN ('grok-4', 'grok-4-fast')
+              AND NOT EXISTS (
+                SELECT 1 FROM ai_providers WHERE id = 'xai' AND enabled = true
+              )
+          `
       if (clearedDefaults.count > 0) {
         console.log(
           `[pre-migrate] Cleared legacy xai default assignment on ${clearedDefaults.count} agent_configs row(s).`,
