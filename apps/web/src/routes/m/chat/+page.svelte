@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
-  import { ArrowUp, AudioWaveform, Loader2, Lock, Users } from '@lucide/svelte'
+  import { ArrowUp, AudioWaveform, Bug, Loader2, Lock, Users } from '@lucide/svelte'
   import { Badge, Card } from '@meal-plan/ui'
   import type { NomkinStaffId } from '$lib/client/nomkin-staff'
   import MarkdownView from '$lib/components/MarkdownView.svelte'
@@ -20,7 +20,7 @@
   const shell = useMobileShell()
 
   const CREW: ReadonlyArray<{
-    id: 'kitchen-chat' | 'fitness-coach' | 'quest-keeper' | 'meal-planner' | 'store-scout'
+    id: 'kitchen-chat' | 'fitness-coach' | 'quest-keeper' | 'meal-planner' | 'store-scout' | 'bug-reporter'
     name: string
     staffId: NomkinStaffId
     hint: string
@@ -30,6 +30,7 @@
     { id: 'quest-keeper', name: 'Tally', staffId: 'keeper', hint: 'Daily habits, streaks & checklists' },
     { id: 'meal-planner', name: 'Miso', staffId: 'chef', hint: 'Plan dinners & browse cookbooks' },
     { id: 'store-scout', name: 'Dash', staffId: 'shopper', hint: 'Local store deals & smart hauls' },
+    { id: 'bug-reporter', name: 'Dev', staffId: 'bugReporter', hint: 'Report bugs & UX issues' },
   ]
 
   let selectedAgentId = $state<(typeof CREW)[number]['id']>('kitchen-chat')
@@ -375,6 +376,9 @@
         >
           <NomkinPixelSprite staff={member.staffId} mood={active ? 'dance' : 'idle'} size="xs" />
           <span>{member.name}</span>
+          {#if member.id === 'bug-reporter'}
+            <Bug class="h-3 w-3 text-danger/80" />
+          {/if}
         </button>
       {/each}
     </div>

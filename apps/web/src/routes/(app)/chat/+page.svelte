@@ -11,6 +11,7 @@
     AudioWaveform,
     BookMarked,
     Brain,
+    Bug,
     CalendarDays,
     Camera,
     CheckCircle2,
@@ -38,6 +39,7 @@
     Trash2,
     Users,
     UtensilsCrossed,
+    Wrench,
     X,
   } from '@lucide/svelte'
   import {
@@ -78,10 +80,10 @@
   }
 
   interface AssistantDef {
-    id: 'kitchen-chat' | 'meal-planner' | 'store-scout' | 'fitness-coach' | 'quest-keeper'
+    id: 'kitchen-chat' | 'meal-planner' | 'store-scout' | 'fitness-coach' | 'quest-keeper' | 'bug-reporter'
     name: string
     role: string
-    staffId: 'chat' | 'chef' | 'shopper' | 'coach' | 'keeper'
+    staffId: 'chat' | 'chef' | 'shopper' | 'coach' | 'keeper' | 'bugReporter'
     cards: readonly StarterActionCard[]
   }
 
@@ -264,6 +266,42 @@
           prompt: 'Create a fun shared household checklist for evening reset.',
           icon: Sprout,
           iconTone: 'bg-success/12 text-success',
+        },
+      ],
+    },
+    {
+      id: 'bug-reporter',
+      name: 'Dev',
+      role: 'Report bugs & UX issues',
+      staffId: 'bugReporter',
+      cards: [
+        {
+          title: 'Report a Broken Feature',
+          preview: 'Something crashed, errored, or did not save properly',
+          prompt: 'I found a bug in the app and want to report it with repro steps.',
+          icon: Bug,
+          iconTone: 'bg-danger/12 text-danger',
+        },
+        {
+          title: 'Layout or Mobile Glitch',
+          preview: 'Overlapping text, cut-off buttons, or theme contrast issue',
+          prompt: 'I noticed a UI or layout issue on a page and want to file a report.',
+          icon: Wrench,
+          iconTone: 'bg-warning/12 text-warning',
+        },
+        {
+          title: 'AI Chat or Tool Issue',
+          preview: 'An assistant gave wrong data or a tool call failed',
+          prompt: 'An AI assistant did something unexpected and I want to file a bug report.',
+          icon: Brain,
+          iconTone: 'bg-primary/12 text-primary',
+        },
+        {
+          title: 'Check Open Reports',
+          preview: 'See recent bug reports already logged by our household',
+          prompt: 'List our recent bug reports so I can see if this issue is already logged.',
+          icon: CheckSquare,
+          iconTone: 'bg-level/12 text-level',
         },
       ],
     },
@@ -2290,6 +2328,9 @@
           >
             <NomkinPixelSprite staff={a.staffId} mood={active ? 'dance' : 'idle'} size="xs" />
             <span>{a.name}</span>
+            {#if a.id === 'bug-reporter'}
+              <Bug class="h-3 w-3 text-danger/80" />
+            {/if}
           </button>
         {/each}
       </div>

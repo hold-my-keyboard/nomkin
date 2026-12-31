@@ -168,6 +168,7 @@ export const PARALLEL_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'get_habits_today',
   'get_diabetes_profile',
   'get_glucose_summary',
+  'list_bug_reports',
 ])
 
 export const MAX_PARALLEL_READ_TOOLS = 4
@@ -267,6 +268,23 @@ export interface AgentRunner {
   setRuntimeToolDeps?(deps: AgentRunnerToolDeps): void
 }
 
+export function formatProviderErrorMessage(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return 'Model request failed.'
+  const isRateOrQuota = /\b429\b|resource_exhausted|rate[\s_-]?limit|too many requests|quota/i.test(trimmed)
+  if (!isRateOrQuota) return trimmed
+  const hasReadableGuidance =
+    /resets in\s+\d|not available on the .*plan|choose another model/i.test(trimmed)
+  const looksLikeRawPayload =
+    trimmed.includes('{') ||
+    /\b(RESOURCE_EXHAUSTED|rate_limit_exceeded|QuotaFailure|googleapis\.com)\b/i.test(trimmed) ||
+    /\n\s*at\s+\S+/m.test(trimmed)
+  if (looksLikeRawPayload && !hasReadableGuidance) {
+    return 'Rate limit reached on this AI model. Wait a minute for per-minute quota to reset, or switch to another model/provider in the header.'
+  }
+  return trimmed
+}
+
 function estimateTokens(text: string): number {
   return Math.max(1, Math.ceil(text.length / 4))
 }
@@ -354,7 +372,7 @@ function normalizeUserAttachments(attachments?: AgentTurnAttachment[]): ImageCon
   return images
 }
 
-function buildDeterministicToolFallback(
+export function buildDeterministicToolFallback(
   lastSuccessfulTool: { name: string; raw: unknown } | null,
   collectedLoggedItems: readonly LoggedItemSummary[],
   collectedFamilyMessages: readonly Record<string, unknown>[],
@@ -458,6 +476,32 @@ function buildDeterministicToolFallback(
       const updated = Number(r.updatedCount ?? 0)
       const title = String(r.listTitle ?? 'your grocery list')
       return `Updated **${title}** (+${added} added${updated > 0 ? `, ${updated} updated` : ''}).`
+    }
+
+    if (lastSuccessfulTool.name === 'create_bug_report') {
+      if (r.ok === true && r.bugReport && typeof r.bugReport === 'object') {
+        const report = r.bugReport as { title?: string; severity?: string }
+        const title = report.title ? `**${report.title}**` : 'your bug report'
+        const severity = report.severity ? ` (${report.severity})` : ''
+        return `Saved bug report ${title}${severity}. A site admin will review it.`
+      }
+      const errText = typeof r.error === 'string' && r.error.trim() ? ` ${r.error.trim()}` : ''
+      return `No bug report was saved.${errText}`
+    }
+
+    if (lastSuccessfulTool.name === 'list_bug_reports') {
+      const reports = Array.isArray(r.bugReports)
+        ? (r.bugReports as Array<{ title?: string; severity?: string; status?: string }>)
+        : []
+      const count = typeof r.count === 'number' ? r.count : reports.length
+      if (count === 0) {
+        return 'Checked existing bug reports: none found. No new bug report was saved.'
+      }
+      const lines = reports
+        .slice(0, 5)
+        .map((item) => `- **${item.title ?? 'Untitled report'}** (${item.severity ?? 'medium'}, ${item.status ?? 'open'})`)
+        .join('\n')
+      return `Listed **${count}** existing bug ${count === 1 ? 'report' : 'reports'} (no new bug report was saved):\n\n${lines}`
     }
 
     if (typeof r.immediateConfirmation === 'string' && r.immediateConfirmation.trim()) {
@@ -1965,7 +2009,7 @@ export function createAgentRunner(params: {
       }
 
       if (stepError || !assistantMsg) {
-        lastError = stepError || 'Model request failed.'
+        lastError = formatProviderErrorMessage(stepError || 'Model request failed.')
         break
       }
 

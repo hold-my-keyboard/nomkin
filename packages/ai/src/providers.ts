@@ -788,6 +788,20 @@ export const AGENT_ROSTER: readonly AgentRoleDefinition[] = [
       'send_family_message',
     ],
   },
+  {
+    id: 'bug-reporter',
+    label: 'Dev — Bug Reporter & Triage',
+    description: 'Helps household members capture reproducible bug reports with screenshots and context, saved to Admin Bug Reports for GitHub export.',
+    docId: 'profiles/bug-reporter',
+    defaultProvider: '',
+    defaultModel: '',
+    defaultEffort: 'low',
+    defaultSpeed: 'standard',
+    defaultTools: [
+      'create_bug_report',
+      'list_bug_reports',
+    ],
+  },
 ]
 
 const LEGACY_BACKGROUND_AGENT_ALIASES: readonly string[] = ['vision-analyzer']
