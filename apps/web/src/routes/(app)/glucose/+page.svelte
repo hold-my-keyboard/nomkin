@@ -28,6 +28,7 @@
     TabsList,
     TabsTrigger,
   } from '@meal-plan/ui'
+  import { toDraftNumericString } from '$lib/client/draft-storage'
   import {
     Activity,
     AlertTriangle,
@@ -266,7 +267,7 @@
 
   // Live numeric interpretation of Quick-Log input
   const parsedReadingNumber = $derived.by(() => {
-    const raw = readingInput.trim()
+    const raw = toDraftNumericString(readingInput)
     if (!raw) return null
     const n = Number(raw)
     return Number.isFinite(n) && n > 0 ? n : null
@@ -284,7 +285,8 @@
   const isEnteredLow = $derived(liveMgDl !== null && liveMgDl < profile.targetLowMgDl)
   const isEnteredVeryHigh = $derived(liveMgDl !== null && liveMgDl >= profile.veryHighMgDl)
   const liveKetoneAlert = $derived.by(() => {
-    const k = Number(quickKetones.trim())
+    const kStr = toDraftNumericString(quickKetones)
+    const k = kStr ? Number(kStr) : NaN
     return Number.isFinite(k) && k >= 0.6 ? classifyKetones(k) : null
   })
 
@@ -343,10 +345,14 @@
     if (parsedReadingNumber === null || savingReading) return
     savingReading = true
     try {
-      const unitsNum = quickInsulinUnits.trim() ? Number(quickInsulinUnits) : null
-      const carbsNum = quickCarbs.trim() ? Number(quickCarbs) : null
-      const rescueNum = quickRescueCarbs.trim() ? Number(quickRescueCarbs) : null
-      const ketonesNum = quickKetones.trim() ? Number(quickKetones) : null
+      const unitsStr = toDraftNumericString(quickInsulinUnits)
+      const carbsStr = toDraftNumericString(quickCarbs)
+      const rescueStr = toDraftNumericString(quickRescueCarbs)
+      const ketonesStr = toDraftNumericString(quickKetones)
+      const unitsNum = unitsStr ? Number(unitsStr) : null
+      const carbsNum = carbsStr ? Number(carbsStr) : null
+      const rescueNum = rescueStr ? Number(rescueStr) : null
+      const ketonesNum = ketonesStr ? Number(ketonesStr) : null
 
       const res = await createGlucoseReading({
         memberId: selectedMemberId ?? undefined,
@@ -429,7 +435,8 @@
     if (!Number.isFinite(unitsNum) || unitsNum <= 0 || savingInsulin) return
     savingInsulin = true
     try {
-      const carbsNum = insCarbsCovered.trim() ? Number(insCarbsCovered) : null
+      const carbsStr = toDraftNumericString(insCarbsCovered)
+      const carbsNum = carbsStr ? Number(carbsStr) : null
       await createInsulinLog({
         memberId: selectedMemberId ?? undefined,
         units: unitsNum,
@@ -833,7 +840,6 @@
                 step={inputUnit === 'mmol/L' ? '0.1' : '1'}
                 min={inputUnit === 'mmol/L' ? '1.1' : '20'}
                 max={inputUnit === 'mmol/L' ? '33.3' : '600'}
-                placeholder={inputUnit === 'mmol/L' ? '6.4' : '118'}
                 bind:value={readingInput}
                 required
                 class="h-14 w-full rounded-xl border-2 border-border bg-surface-raised px-4 pr-20 text-3xl font-extrabold text-fg tabular-nums focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/25 transition"
@@ -1720,7 +1726,7 @@
                   id="ins-units"
                   type="number"
                   inputmode="decimal"
-                  step="0.5"
+                  step="0.1"
                   min="0.1"
                   max="200"
                   required
@@ -1820,7 +1826,7 @@
                   size="sm"
                   variant="primary"
                   class="w-full h-9"
-                  disabled={!insUnits.trim() || savingInsulin}
+                  disabled={!toDraftNumericString(insUnits) || savingInsulin}
                 >
                   {savingInsulin ? 'Saving...' : 'Log Dose'}
                 </Button>
@@ -1929,7 +1935,6 @@
                   min="3.0"
                   max="20.0"
                   required
-                  placeholder="6.8"
                   bind:value={a1cValue}
                   class="h-9 w-full rounded-lg border border-border bg-surface px-2.5 text-xs font-bold text-fg tabular-nums focus:border-primary focus:outline-none"
                 />
@@ -1970,7 +1975,7 @@
                   size="sm"
                   variant="primary"
                   class="w-full h-9"
-                  disabled={!a1cValue.trim() || savingA1c}
+                  disabled={!toDraftNumericString(a1cValue) || savingA1c}
                 >
                   {savingA1c ? 'Saving...' : 'Save A1C'}
                 </Button>

@@ -17,6 +17,7 @@
     type InsulinKind,
   } from '@meal-plan/domain'
   import { Badge, Button, Card } from '@meal-plan/ui'
+  import { toDraftNumericString } from '$lib/client/draft-storage'
   import {
     AlertTriangle,
     ChevronDown,
@@ -193,7 +194,7 @@
   })
 
   const parsedValue = $derived.by(() => {
-    const raw = readingInput.trim()
+    const raw = toDraftNumericString(readingInput)
     if (!raw) return null
     const n = Number(raw)
     return Number.isFinite(n) && n > 0 ? n : null
@@ -208,7 +209,8 @@
   const isEnteredLow = $derived(liveMgDl !== null && liveMgDl < profile.targetLowMgDl)
   const isEnteredVeryHigh = $derived(liveMgDl !== null && liveMgDl >= profile.veryHighMgDl)
   const liveKetoneAlert = $derived.by(() => {
-    const k = Number(ketones.trim())
+    const kStr = toDraftNumericString(ketones)
+    const k = kStr ? Number(kStr) : NaN
     return Number.isFinite(k) && k >= 0.6 ? classifyKetones(k) : null
   })
 
@@ -241,10 +243,14 @@
     if (parsedValue === null || saving) return
     saving = true
     try {
-      const unitsNum = includeInsulin && insulinUnits.trim() ? Number(insulinUnits) : null
-      const carbsNum = carbsConsumed.trim() ? Number(carbsConsumed) : null
-      const rescueNum = rescueCarbs.trim() ? Number(rescueCarbs) : null
-      const ketonesNum = ketones.trim() ? Number(ketones) : null
+      const unitsStr = toDraftNumericString(insulinUnits)
+      const carbsStr = toDraftNumericString(carbsConsumed)
+      const rescueStr = toDraftNumericString(rescueCarbs)
+      const ketonesStr = toDraftNumericString(ketones)
+      const unitsNum = includeInsulin && unitsStr ? Number(unitsStr) : null
+      const carbsNum = carbsStr ? Number(carbsStr) : null
+      const rescueNum = rescueStr ? Number(rescueStr) : null
+      const ketonesNum = ketonesStr ? Number(ketonesStr) : null
 
       const res = await createGlucoseReading({
         memberId: selectedMemberId ?? undefined,
@@ -449,7 +455,6 @@
             step={inputUnit === 'mmol/L' ? '0.1' : '1'}
             min={inputUnit === 'mmol/L' ? '1.1' : '20'}
             max={inputUnit === 'mmol/L' ? '33.3' : '600'}
-            placeholder={inputUnit === 'mmol/L' ? '6.5' : '118'}
             bind:value={readingInput}
             required
             class="h-14 w-full rounded-xl border-2 border-border bg-surface-raised px-4 pr-16 text-3xl font-extrabold text-fg tabular-nums focus:border-primary focus:outline-none"
@@ -542,10 +547,9 @@
               id="m-ins-units"
               type="number"
               inputmode="decimal"
-              step="0.5"
+              step="0.1"
               min="0.1"
               max="200"
-              placeholder="4.0"
               bind:value={insulinUnits}
               class="h-10 w-full rounded-lg border border-border bg-surface px-2.5 text-sm font-bold text-fg tabular-nums"
             />
@@ -602,7 +606,6 @@
                   type="number"
                   inputmode="decimal"
                   min="0"
-                  placeholder="45"
                   bind:value={carbsConsumed}
                   class="h-9 w-full rounded-lg border border-border bg-surface px-2 text-xs text-fg tabular-nums"
                 />
@@ -619,7 +622,6 @@
                   type="number"
                   inputmode="decimal"
                   min="0"
-                  placeholder="15"
                   bind:value={rescueCarbs}
                   class={`h-9 w-full rounded-lg border px-2 text-xs text-fg tabular-nums ${
                     isEnteredLow ? 'border-danger bg-danger/5' : 'border-border bg-surface'
@@ -639,7 +641,6 @@
                   inputmode="decimal"
                   step="0.1"
                   min="0"
-                  placeholder="0.2"
                   bind:value={ketones}
                   class={`h-9 w-full rounded-lg border px-2 text-xs text-fg tabular-nums ${
                     isEnteredVeryHigh ? 'border-warning bg-warning/5' : 'border-border bg-surface'
