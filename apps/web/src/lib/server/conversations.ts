@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import {
   agentConversations,
   agentMessages,
@@ -185,6 +186,7 @@ export async function prepareConversationTurn(
   const sender = await resolveSenderProfile(db, params.householdId, params.user, params.memberId)
 
   let userMessageAlreadyPersisted = false
+  let userMessageId: string | null = null
   const trimmedMessage = params.message.trim()
   if (visibility === 'household' && conversationId) {
     if (trimmedMessage.length > 0) {
@@ -194,7 +196,9 @@ export async function prepareConversationTurn(
           ...(typeof a.mimeType === 'string' ? { mimeType: a.mimeType } : {}),
           ...(typeof a.filename === 'string' ? { filename: a.filename } : {}),
         }))
+      userMessageId = randomUUID()
       await db.insert(agentMessages).values({
+        id: userMessageId,
         conversationId,
         role: 'user',
         senderUserId: params.user.id,
@@ -217,5 +221,5 @@ export async function prepareConversationTurn(
     })
   }
 
-  return { conversationId, visibility, sender, userMessageAlreadyPersisted }
+  return { conversationId, visibility, sender, userMessageAlreadyPersisted, userMessageId }
 }

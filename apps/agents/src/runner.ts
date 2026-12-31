@@ -124,6 +124,7 @@ export interface AgentTurnRequest {
   conversationKind?: AgentConversationKind
   visibility?: AgentConversationVisibility
   userMessageAlreadyPersisted?: boolean
+  userMessageId?: string | null
   senderUserId?: string | null
   senderMemberId?: string | null
   senderDisplayName?: string | null
@@ -1028,14 +1029,25 @@ export function createAgentRunner(params: {
     )
   }
 
+  function filterQueuedUserRows<T extends { id?: string; role: string }>(
+    rows: T[],
+    excludeFromUserMessageId?: string | null,
+  ): T[] {
+    if (!excludeFromUserMessageId) return rows
+    const cutIdx = rows.findIndex((r) => r.id === excludeFromUserMessageId)
+    if (cutIdx < 0) return rows
+    return rows.filter((r, idx) => idx < cutIdx || (idx > cutIdx && r.role !== 'user'))
+  }
+
   async function loadConversationHistory(
     conversationId: string,
     visibility: AgentConversationVisibility,
+    excludeFromUserMessageId?: string | null,
   ): Promise<PiMessage[]> {
     return await dbRuntime.runSafe(
       async (db) => {
         if (!isUuid(conversationId)) return []
-        const rows = (
+        const rawRows = (
           await db
             .select()
             .from(agentMessages)
@@ -1043,6 +1055,7 @@ export function createAgentRunner(params: {
             .orderBy(desc(agentMessages.createdAt))
             .limit(30)
         ).reverse()
+        const rows = filterQueuedUserRows(rawRows, excludeFromUserMessageId)
 
         return rows.map<PiMessage>((row) => {
           const ts = row.createdAt.getTime()
@@ -1073,8 +1086,11 @@ export function createAgentRunner(params: {
         })
       },
       () => {
-        const list = dbRuntime.memory.messages.get(conversationId) ?? []
-        return list.slice(-30).map<PiMessage>((row) => {
+        const list = filterQueuedUserRows(
+          (dbRuntime.memory.messages.get(conversationId) ?? []).slice(-30),
+          excludeFromUserMessageId,
+        )
+        return list.map<PiMessage>((row) => {
           const ts = row.createdAt.getTime()
           if (row.role === 'user') {
             return {
@@ -1659,10 +1675,10 @@ export function createAgentRunner(params: {
       templateValues,
     })
 
-    const priorMessages = await loadConversationHistory(conversationId, visibility)
+    const priorMessages = await loadConversationHistory(conversationId, visibility, req.userMessageId)
     const imageAttachments = normalizeUserAttachments(req.attachments)
     const formattedUserMessage = formatUserTurnContent(req.message, visibility, senderDisplayName)
-    if (req.userMessageAlreadyPersisted && priorMessages.length > 0) {
+    if (req.userMessageAlreadyPersisted && !req.userMessageId && priorMessages.length > 0) {
       const lastPrior = priorMessages[priorMessages.length - 1]
       if (lastPrior?.role === 'user' && lastPrior.content === formattedUserMessage) {
         priorMessages.pop()

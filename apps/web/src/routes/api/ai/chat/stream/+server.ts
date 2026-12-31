@@ -48,6 +48,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
       visibility: conversationVisibility,
       sender,
       userMessageAlreadyPersisted,
+      userMessageId,
     } = await prepareConversationTurn(
       getDb(),
       {
@@ -99,6 +100,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
           senderMemberId: sender.senderMemberId,
           senderDisplayName: sender.senderDisplayName,
           userMessageAlreadyPersisted,
+          userMessageId: userMessageId ?? undefined,
           timeZone: clientTimeZone,
           message: body.message,
           attachments: body.attachments,
