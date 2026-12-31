@@ -60,8 +60,8 @@ export async function callAgentsJson<T = Record<string, unknown>>(
     const timedOut = err instanceof Error && err.name === 'TimeoutError'
     return {
       ok: false,
-      status: timedOut ? 504 : 503,
-      offline: !timedOut,
+      status: 503,
+      offline: true,
       timedOut,
       error: `Agents service unreachable at ${getAgentsUrl()}: ${err instanceof Error ? err.message : String(err)}`,
     }

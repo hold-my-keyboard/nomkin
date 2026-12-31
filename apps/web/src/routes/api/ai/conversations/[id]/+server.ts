@@ -111,6 +111,7 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
         type: 'visibility_changed',
         conversationId: updated.id,
         visibility: updated.visibility,
+        userId: updated.userId,
         at: new Date().toISOString(),
       })
     }
@@ -134,7 +135,7 @@ export const DELETE: RequestHandler = async ({ locals, params }) => {
       mode: 'admin',
     })
 
-    const nonOwnHouseholdDelete = existing.userId !== user.id
+    const nonOwnHouseholdDelete = existing.kind === 'user_chat' && existing.userId !== user.id
     const deleted = await db
       .delete(agentConversations)
       .where(

@@ -129,12 +129,17 @@
     }
     const onVisibilityChanged = (ev: MessageEvent) => {
       try {
-        const payload = JSON.parse(String(ev.data ?? '{}')) as { visibility?: ConversationVisibility }
+        const payload = JSON.parse(String(ev.data ?? '{}')) as {
+          visibility?: ConversationVisibility
+          userId?: string | null
+        }
         if (payload.visibility === 'private') {
           es.close()
-          if (conversationOwnerId !== shell.user?.id) {
+          const ownerId = payload.userId !== undefined ? payload.userId : conversationOwnerId
+          if (ownerId !== shell.user?.id) {
             resetToPrivateThread()
           } else {
+            conversationOwnerId = ownerId
             visibility = 'private'
           }
           void refreshFamilyThreads()

@@ -215,7 +215,7 @@ export const BACKGROUND_AGENT_IDS: readonly string[] = SHARED_BACKGROUND_AGENT_I
 export function defaultConversationKind(agentId: string, explicit?: AgentConversationKind): AgentConversationKind {
   if (explicit === 'user_chat' || explicit === 'background_job') return explicit
   const normalized = agentId.trim().toLowerCase()
-  return isBackgroundAgent(normalized) || normalized === 'store-scout' ? 'background_job' : 'user_chat'
+  return isBackgroundAgent(normalized) ? 'background_job' : 'user_chat'
 }
 
 export interface AgentTurnResponse {

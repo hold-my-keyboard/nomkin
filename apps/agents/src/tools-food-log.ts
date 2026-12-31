@@ -1895,16 +1895,17 @@ export async function resolveFoodLogMemberId(
   ctx: ToolExecutionContext,
   params: { memberId?: string; memberName?: string },
 ): Promise<{ ok: true; memberId: string } | { ok: false; error: string }> {
-  if (params.memberId?.trim()) {
-    return { ok: true, memberId: params.memberId.trim() }
-  }
+  const rawMemberId = params.memberId?.trim()
   const rawName = params.memberName?.trim()
-  if (!rawName) {
+  if (!rawMemberId && !rawName) {
     return { ok: true, memberId: ctx.memberId ?? 'default-member' }
   }
   const householdId = ctx.householdId
   if (!householdId) {
-    return { ok: false, error: `Could not find a household member matching "${rawName}".` }
+    if (rawMemberId && (!ctx.memberId || rawMemberId === ctx.memberId)) {
+      return { ok: true, memberId: rawMemberId }
+    }
+    return { ok: false, error: `Could not find a household member matching "${rawName ?? rawMemberId}".` }
   }
   const memFallback = (): Array<{ id: string; displayName: string }> => {
     const store = getAppWideMemoryStore(ctx.dbRuntime.memory)
@@ -1923,7 +1924,15 @@ export async function resolveFoodLogMemberId(
     },
     memFallback,
   )
-  const needle = rawName.toLowerCase()
+  if (rawMemberId) {
+    const matched = members.find((m) => m.id === rawMemberId)
+    if (matched) return { ok: true, memberId: matched.id }
+    if (members.length === 0 && ctx.memberId && rawMemberId === ctx.memberId) {
+      return { ok: true, memberId: rawMemberId }
+    }
+    return { ok: false, error: `Household member "${rawMemberId}" was not found in this household.` }
+  }
+  const needle = rawName!.toLowerCase()
   const exact = members.filter((m) => m.displayName.trim().toLowerCase() === needle)
   if (exact.length === 1) return { ok: true, memberId: exact[0]!.id }
   if (exact.length > 1) {

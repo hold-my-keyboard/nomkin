@@ -16,6 +16,7 @@ export type ConversationLiveEvent =
       type: 'visibility_changed'
       conversationId: string
       visibility: 'private' | 'household'
+      userId?: string | null
       at: string
     }
   | {

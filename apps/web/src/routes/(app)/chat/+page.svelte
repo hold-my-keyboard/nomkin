@@ -1078,14 +1078,21 @@
     }
     const onVisibilityChanged = (ev: MessageEvent) => {
       try {
-        const payload = JSON.parse(String(ev.data ?? '{}')) as { visibility?: ConversationVisibility }
+        const payload = JSON.parse(String(ev.data ?? '{}')) as {
+          visibility?: ConversationVisibility
+          userId?: string | null
+        }
         if (payload.visibility === 'private') {
           es.close()
-          if (activeConversation?.userId !== appState.user?.id) {
+          const ownerId = payload.userId !== undefined ? payload.userId : (activeConversation?.userId ?? null)
+          if (ownerId !== appState.user?.id) {
             abortActiveTurn()
             startNewChat(undefined, 'private')
           } else {
             draftVisibility = 'private'
+            conversations = conversations.map((c) =>
+              c.id === convId ? { ...c, visibility: 'private', userId: ownerId } : c,
+            )
           }
           void refreshConversations()
           return
