@@ -176,9 +176,11 @@ describe('Digital Pantry toggle in recipe resolution and economics', () => {
     const oilMatch = matchPantryItemForNeed({ productId: null, canonicalKey: 'olive oil', name: 'Olive Oil' }, idx)
     expect(oilMatch).toBeNull()
 
-    // Status resolution: pantry disabled -> needed; pantry enabled -> have_it; explicit override always wins
+    // Status resolution: pantry disabled -> needed; pantry enabled -> have_it; unset/null/empty does not override; explicit override wins
     expect(resolveEffectiveNeedStatus(undefined, true, false)).toBe('needed')
     expect(resolveEffectiveNeedStatus(undefined, true, true)).toBe('have_it')
+    expect(resolveEffectiveNeedStatus(null, true, true)).toBe('have_it')
+    expect(resolveEffectiveNeedStatus('', true, true)).toBe('have_it')
     expect(resolveEffectiveNeedStatus(undefined, false, true)).toBe('needed')
     expect(resolveEffectiveNeedStatus('needed', true, true)).toBe('needed')
     expect(resolveEffectiveNeedStatus('have_it', false, false)).toBe('have_it')

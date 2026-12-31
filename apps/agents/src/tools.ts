@@ -48,6 +48,7 @@ import {
   heuristicDecomposeCapture,
   normalizeCanonicalIngredientKey,
   proteinPer100Kcal,
+  resolveHouseholdPantryLocations,
   type MealPlanMemberTweak,
 } from '@meal-plan/domain'
 import {
@@ -1843,23 +1844,33 @@ const pantryLookupTool: RegisteredTool = {
       })
       .parse(rawArgs ?? {})
 
-    const pantryEnabled = await ctx.dbRuntime.runSafe(
+    const householdPantry = await ctx.dbRuntime.runSafe(
       async (db) => {
-        if (!isUuid(ctx.householdId)) return false
+        if (!isUuid(ctx.householdId)) return { pantryEnabled: false, pantryLocations: null }
         const [hh] = await db
-          .select({ pantryEnabled: households.pantryEnabled })
+          .select({
+            pantryEnabled: households.pantryEnabled,
+            pantryLocations: households.pantryLocations,
+          })
           .from(households)
           .where(eq(households.id, ctx.householdId))
           .limit(1)
-        return Boolean(hh?.pantryEnabled)
+        return {
+          pantryEnabled: Boolean(hh?.pantryEnabled),
+          pantryLocations: hh?.pantryLocations ?? null,
+        }
       },
-      () =>
-        Boolean(
+      () => ({
+        pantryEnabled: Boolean(
           ctx.householdId && ctx.dbRuntime.memory.householdPantryEnabled.get(ctx.householdId),
         ),
+        pantryLocations: ctx.householdId
+          ? (ctx.dbRuntime.memory.householdPantryLocations.get(ctx.householdId) ?? null)
+          : null,
+      }),
     )
 
-    if (!pantryEnabled) {
+    if (!householdPantry.pantryEnabled) {
       return {
         ok: true,
         pantryEnabled: false,
@@ -1868,6 +1879,8 @@ const pantryLookupTool: RegisteredTool = {
         note: 'Digital Pantry is disabled for this household in Family & Kitchen Settings.',
       }
     }
+
+    const resolvedLocations = resolveHouseholdPantryLocations(householdPantry.pantryLocations)
 
     const rows = await ctx.dbRuntime.runSafe(
       async (db) => {
@@ -1897,13 +1910,39 @@ const pantryLookupTool: RegisteredTool = {
     const needle = args.query?.toLowerCase().trim()
 
     const locationNeedle = args.location?.toLowerCase().trim()
+    const normalizedNeedle = locationNeedle
+      ? locationNeedle.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')
+      : ''
+    const matchedLocationIds = new Set<string>()
+    if (locationNeedle) {
+      for (const loc of resolvedLocations) {
+        const idLower = loc.id.toLowerCase()
+        const labelLower = loc.label.toLowerCase()
+        const labelSlug = labelLower.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')
+        const kindLower = (loc.kind ?? '').toLowerCase()
+        if (
+          idLower === locationNeedle ||
+          (normalizedNeedle && idLower === normalizedNeedle) ||
+          labelLower === locationNeedle ||
+          (normalizedNeedle && labelSlug === normalizedNeedle) ||
+          (kindLower && (kindLower === locationNeedle || (normalizedNeedle && kindLower === normalizedNeedle)))
+        ) {
+          matchedLocationIds.add(idLower)
+        }
+      }
+    }
 
     const filtered = rows
       .filter((item) => {
         if (locationNeedle) {
           const itemLoc = item.location.toLowerCase()
-          const normalizedNeedle = locationNeedle.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')
-          if (itemLoc !== locationNeedle && itemLoc !== normalizedNeedle) return false
+          if (
+            itemLoc !== locationNeedle &&
+            (!normalizedNeedle || itemLoc !== normalizedNeedle) &&
+            !matchedLocationIds.has(itemLoc)
+          ) {
+            return false
+          }
         }
         if (needle && !item.name.toLowerCase().includes(needle)) return false
         if (cutoffMs !== null && (!item.expiresAt || item.expiresAt.getTime() > cutoffMs)) return false

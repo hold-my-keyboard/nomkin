@@ -61,6 +61,7 @@
     productId: string | null
     currentPercent: number
     choice: PantryStepChoice
+    originalQuantityText: string
     quantityText: string
   }
 
@@ -293,6 +294,7 @@
           productId: p.productId ?? ing.resolved.productId ?? null,
           currentPercent: p.percentRemaining,
           choice: 'unchanged',
+          originalQuantityText: p.quantityText,
           quantityText: p.quantityText,
         })
       }
@@ -355,9 +357,13 @@
   }
 
   async function handleApplyPantryUpdates() {
-    const toUpdate = pantryRows.filter((r) => r.choice !== 'unchanged')
+    const toUpdate = pantryRows.filter((r) => {
+      const trimmedQty = r.quantityText.trim()
+      const qtyChanged = trimmedQty.length > 0 && trimmedQty !== r.originalQuantityText.trim()
+      return r.choice !== 'unchanged' || qtyChanged
+    })
     if (toUpdate.length === 0 || applyingPantry) {
-      appState.pushToast('Select a stock quick-step for any pantry item you want to update', 'info')
+      appState.pushToast('Select a stock quick-step or edit a quantity for any pantry item you want to update', 'info')
       return
     }
     applyingPantry = true

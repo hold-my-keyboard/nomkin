@@ -65,7 +65,7 @@ export interface MobileHousehold {
   zipCode?: string | null
   maxTravelMiles?: number
   weeklyGroceryBudgetCents?: number | null
-  pantryEnabled?: boolean
+  pantryEnabled: boolean
   dinnerwareProfiles: DinnerwareProfile[]
 }
 

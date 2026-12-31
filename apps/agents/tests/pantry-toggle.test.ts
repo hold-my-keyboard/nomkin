@@ -4,6 +4,7 @@ import { BrowserServiceClient } from '@meal-plan/crawler'
 import { createAgentDbRuntime } from '../src/db'
 import { createAgentDocsManager } from '../src/docs'
 import { createProviderManager, type ProviderManager } from '../src/providers'
+import { createRecipeHunter } from '../src/recipe-hunter'
 import { createAgentRunner, PARALLEL_READ_ONLY_TOOLS } from '../src/runner'
 import { createLocalStoreMatcher } from '../src/store-matcher'
 import { dispatchTool, type ToolExecutionContext } from '../src/tools'
@@ -109,6 +110,83 @@ describe('Digital Pantry kitchen config toggle in agents', () => {
     }
     expect(fridgeOnly.count).toBe(1)
     expect(fridgeOnly.items[0]?.id).toBe('p2')
+  })
+
+  test('pantry_lookup matches custom kitchen storage locations by id, label, and kind', async () => {
+    const { dbRuntime, ctx } = makeEnv()
+    dbRuntime.memory.householdPantryEnabled.set(HH_ID, true)
+    dbRuntime.memory.householdPantryLocations.set(HH_ID, [
+      { id: 'fridge', label: 'Fridge', kind: 'fridge' },
+      { id: 'outdoor_fridge', label: 'Outdoor Fridge', kind: 'fridge' },
+      { id: 'garage_deep_freeze', label: 'Garage Freezer', kind: 'freezer' },
+      { id: 'pantry', label: 'Pantry', kind: 'pantry' },
+    ])
+
+    dbRuntime.memory.pantryItems.push(
+      {
+        id: 'p-main-fridge',
+        householdId: HH_ID,
+        productId: null,
+        canonicalKey: 'milk',
+        name: 'Whole Milk',
+        location: 'fridge',
+        stockRole: 'staple',
+        quantityText: '1 gallon',
+        percentRemaining: 80,
+        expiresAt: new Date(Date.now() + 3 * 86_400_000),
+        autoRestock: true,
+      },
+      {
+        id: 'p-outdoor',
+        householdId: HH_ID,
+        productId: null,
+        canonicalKey: 'sparkling water',
+        name: 'Lime Sparkling Water',
+        location: 'outdoor_fridge',
+        stockRole: 'smart_snack',
+        quantityText: '12 cans',
+        percentRemaining: 100,
+        expiresAt: null,
+        autoRestock: false,
+      },
+      {
+        id: 'p-garage',
+        householdId: HH_ID,
+        productId: null,
+        canonicalKey: 'chicken thighs',
+        name: 'Frozen Chicken Thighs',
+        location: 'garage_deep_freeze',
+        stockRole: 'anchor',
+        quantityText: '4 lb',
+        percentRemaining: 100,
+        expiresAt: new Date(Date.now() + 30 * 86_400_000),
+        autoRestock: false,
+      },
+    )
+
+    // Match custom location by label even when id differs from slugified label
+    const byLabel = (await dispatchTool('pantry_lookup', { location: 'Garage Freezer' }, ctx)).raw as {
+      count: number
+      items: Array<{ id: string }>
+    }
+    expect(byLabel.count).toBe(1)
+    expect(byLabel.items[0]?.id).toBe('p-garage')
+
+    // Match custom location by kind ('freezer' matches garage_deep_freeze)
+    const byFreezerKind = (await dispatchTool('pantry_lookup', { location: 'freezer' }, ctx)).raw as {
+      count: number
+      items: Array<{ id: string }>
+    }
+    expect(byFreezerKind.count).toBe(1)
+    expect(byFreezerKind.items[0]?.id).toBe('p-garage')
+
+    // Match kind ('fridge' matches both built-in fridge and custom Outdoor Fridge)
+    const byFridgeKind = (await dispatchTool('pantry_lookup', { location: 'fridge' }, ctx)).raw as {
+      count: number
+      items: Array<{ id: string }>
+    }
+    expect(byFridgeKind.count).toBe(2)
+    expect(byFridgeKind.items.map((i) => i.id).sort()).toEqual(['p-main-fridge', 'p-outdoor'])
   })
 
   test('store-matcher ignores pantry when disabled and uses pantry_auto + pantryCoverage when enabled', async () => {
@@ -220,7 +298,7 @@ describe('Digital Pantry kitchen config toggle in agents', () => {
 
     const matcher = createLocalStoreMatcher({ dbRuntime, providers })
 
-    // Default off -> matches via catalog_auto, pantryCoverage is null
+    // Default off -> matches via catalog_auto, pantryCoverage is null, inPantry is false
     const offRes = await matcher.matchRecipe({
       recipeId: RECIPE_ID,
       householdId: HH_ID,
@@ -229,10 +307,11 @@ describe('Digital Pantry kitchen config toggle in agents', () => {
     expect(offRes.ok).toBe(true)
     if (offRes.ok) {
       expect(offRes.items[0]?.bindingSource).toBe('catalog_auto')
+      expect(offRes.items[0]?.inPantry).toBe(false)
       expect(offRes.economics.pantryCoverage).toBeNull()
     }
 
-    // Enable pantry -> force re-match -> pantry_auto & pantryCoverage populated
+    // Enable pantry -> force re-match -> pantry_auto, inPantry=true & pantryCoverage populated
     dbRuntime.memory.householdPantryEnabled.set(HH_ID, true)
     const onRes = await matcher.matchRecipe({
       recipeId: RECIPE_ID,
@@ -243,6 +322,7 @@ describe('Digital Pantry kitchen config toggle in agents', () => {
     expect(onRes.ok).toBe(true)
     if (onRes.ok) {
       expect(onRes.items[0]?.bindingSource).toBe('pantry_auto')
+      expect(onRes.items[0]?.inPantry).toBe(true)
       expect(onRes.economics.pantryCoverage).toEqual({
         inPantryCount: 1,
         totalNonStapleCount: 1,
@@ -250,6 +330,95 @@ describe('Digital Pantry kitchen config toggle in agents', () => {
       })
       expect(onRes.economics.outOfPocketToShopCents).toBe(0)
     }
+
+    // Depleted pantry item (percentRemaining = 0) -> inPantry is false even with existing pantry_auto binding
+    dbRuntime.memory.pantryItems[0]!.percentRemaining = 0
+    const depletedRes = await matcher.matchRecipe({
+      recipeId: RECIPE_ID,
+      householdId: HH_ID,
+      allowResearch: false,
+    })
+    expect(depletedRes.ok).toBe(true)
+    if (depletedRes.ok) {
+      expect(depletedRes.items[0]?.inPantry).toBe(false)
+    }
+  })
+
+  test('recipe-hunter with usePantry prioritizes soonest-expiring in-stock items of any role', async () => {
+    const { dbRuntime, providers } = makeEnv()
+    dbRuntime.memory.householdPantryEnabled.set(HH_ID, true)
+
+    const now = Date.now()
+    dbRuntime.memory.pantryItems.push(
+      {
+        id: 'p-no-expiry',
+        householdId: HH_ID,
+        productId: null,
+        canonicalKey: 'chicken breast',
+        name: 'Chicken Breast',
+        location: 'freezer',
+        stockRole: 'anchor',
+        quantityText: '2 lb',
+        percentRemaining: 100,
+        expiresAt: null,
+        autoRestock: false,
+      },
+      {
+        id: 'p-depleted',
+        householdId: HH_ID,
+        productId: null,
+        canonicalKey: 'milk',
+        name: 'Expired Empty Milk',
+        location: 'fridge',
+        stockRole: 'staple',
+        quantityText: '0',
+        percentRemaining: 0,
+        expiresAt: new Date(now + 1 * 86_400_000),
+        autoRestock: false,
+      },
+      {
+        id: 'p-soon-2',
+        householdId: HH_ID,
+        productId: null,
+        canonicalKey: 'cilantro',
+        name: 'Fresh Cilantro',
+        location: 'fridge',
+        stockRole: 'flavor_multiplier',
+        quantityText: '1 bunch',
+        percentRemaining: 80,
+        expiresAt: new Date(now + 3 * 86_400_000),
+        autoRestock: false,
+      },
+      {
+        id: 'p-soon-1',
+        householdId: HH_ID,
+        productId: null,
+        canonicalKey: 'baby spinach',
+        name: 'Baby Spinach',
+        location: 'fridge',
+        stockRole: 'smart_snack',
+        quantityText: '1 clamshell',
+        percentRemaining: 50,
+        expiresAt: new Date(now + 1 * 86_400_000),
+        autoRestock: false,
+      },
+    )
+
+    const hunter = createRecipeHunter({
+      dbRuntime,
+      providers,
+      searxngSearchFn: async () => ({ ok: true, hits: [] }),
+    })
+
+    const res = await hunter.hunt({
+      query: 'weeknight bowls',
+      householdId: HH_ID,
+      usePantry: true,
+      targetCount: 1,
+    })
+
+    expect(res.ok).toBe(true)
+    expect(res.queriesExecuted.some((q) => q.includes('with Baby Spinach Fresh Cilantro recipe'))).toBe(true)
   })
 
   test('get_meal_plan_needs and add_to_shopping_list(fromMealPlan) respect pantryEnabled both off and on (plus explicit overrides)', async () => {

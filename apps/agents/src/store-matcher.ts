@@ -1027,13 +1027,24 @@ export function createLocalStoreMatcher(deps: LocalStoreMatcherDependencies): Lo
     const defaultByKey = new Map(
       hhData.defaultRows.map((d) => [d.canonicalKey.trim().toLowerCase(), d]),
     )
+    const pantryByProductId = new Map<string, PantryMatchInput>()
     const pantryByKey = new Map<string, PantryMatchInput>()
     if (hhData.pantryEnabled) {
       for (const p of hhData.pantryRows) {
         if (p.percentRemaining <= 0) continue
+        if (p.productId && !pantryByProductId.has(p.productId)) {
+          pantryByProductId.set(p.productId, p)
+        }
         const key = p.canonicalKey?.trim().toLowerCase() || normalizeCanonicalIngredientKey(p.name)
         if (key && !pantryByKey.has(key)) pantryByKey.set(key, p)
       }
+    }
+
+    const isInPantry = (productId: string | null | undefined, canonicalKey: string): boolean => {
+      if (!hhData.pantryEnabled) return false
+      if (productId && pantryByProductId.has(productId)) return true
+      if (canonicalKey && pantryByKey.has(canonicalKey)) return true
+      return false
     }
 
     const itemsByIngId = new Map<string, MatchedIngredientItemResult>()
@@ -1060,6 +1071,7 @@ export function createLocalStoreMatcher(deps: LocalStoreMatcherDependencies): Lo
           priceCents: null,
           confidence: null,
           lockedByUser: false,
+          inPantry: false,
         }
         itemsByIngId.set(ing.id, item)
         emit({ type: 'item', item })
@@ -1086,6 +1098,7 @@ export function createLocalStoreMatcher(deps: LocalStoreMatcherDependencies): Lo
           priceCents: null,
           confidence: existing.confidence ?? 1,
           lockedByUser: true,
+          inPantry: isInPantry(existing.productId, canonicalKey),
         }
         itemsByIngId.set(ing.id, item)
         step1MatchedCount++
@@ -1116,6 +1129,7 @@ export function createLocalStoreMatcher(deps: LocalStoreMatcherDependencies): Lo
             priceCents: picked.listing?.salePriceCents ?? picked.listing?.priceCents ?? null,
             confidence: existing.confidence ?? 0.9,
             lockedByUser: false,
+            inPantry: isInPantry(prod.id, canonicalKey),
           }
           itemsByIngId.set(ing.id, item)
           step1MatchedCount++
@@ -1223,6 +1237,7 @@ export function createLocalStoreMatcher(deps: LocalStoreMatcherDependencies): Lo
           priceCents: chosenPriceCents,
           confidence: chosenConfidence,
           lockedByUser: false,
+          inPantry: isInPantry(chosenProd.id, canonicalKey),
         }
         itemsByIngId.set(ing.id, item)
         step1MatchedCount++
@@ -1243,6 +1258,7 @@ export function createLocalStoreMatcher(deps: LocalStoreMatcherDependencies): Lo
           priceCents: null,
           confidence: null,
           lockedByUser: false,
+          inPantry: isInPantry(null, canonicalKey),
         }
         itemsByIngId.set(ing.id, item)
         unmatchedForStep2.push(ing)
@@ -1339,6 +1355,7 @@ export function createLocalStoreMatcher(deps: LocalStoreMatcherDependencies): Lo
                 priceCents: candidate.priceCents,
                 confidence: candidate.confidence,
                 lockedByUser: false,
+                inPantry: isInPantry(candidate.productId, canonicalKey),
               }
               itemsByIngId.set(ing.id, updatedItem)
               if (!isDetachedBackground) {

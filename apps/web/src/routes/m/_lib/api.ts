@@ -235,6 +235,7 @@ export async function fetchAuthMe(): Promise<{ auth: AuthMeResponse | null; unau
         maxTravelMiles: typeof householdRaw.maxTravelMiles === 'number' ? householdRaw.maxTravelMiles : 15,
         weeklyGroceryBudgetCents:
           typeof householdRaw.weeklyGroceryBudgetCents === 'number' ? householdRaw.weeklyGroceryBudgetCents : null,
+        pantryEnabled: Boolean(householdRaw.pantryEnabled),
         dinnerwareProfiles: Array.isArray(householdRaw.dinnerwareProfiles)
           ? (householdRaw.dinnerwareProfiles as MobileHousehold['dinnerwareProfiles'])
           : [

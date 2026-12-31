@@ -36,6 +36,10 @@ Finalize an asynchronous **Research & Solidify** job on an existing single-item 
 
 Search the curated evidence-based **Clinical Nutrition & Habit Knowledge Base** (`nutrition_knowledge_docs` + peer-reviewed seed corpus covering protein leverage, satiety index, liquid calorie leaks, NOVA ultra-processed metabolic trials, fiber/glycemic/AHA targets, and AAP pediatric nutrition guidelines). Always cite the returned `citation` when making clinical recommendations.
 
+## Tool: pantry_lookup
+
+Inspect the household's Digital Pantry inventory (`pantry_items`) when Digital Pantry is enabled in Family & Kitchen Settings. Supports filtering by `location` (matching built-in or kitchen-configured custom storage location IDs, labels, or kinds such as `fridge`, `freezer`, `pantry`, `counter`, or custom spaces like `Outdoor Fridge`), `query` (item name), and `expiringWithinDays`. Returns matching items ordered soonest-expiry-first with quantities, `percentRemaining`, stocking roles (`anchor`, `flavor_multiplier`, `smart_snack`, `staple`), and `autoRestock` flags.
+
 ## Tool: recipe_search
 
 Search Family and Global Official cookbooks (`recipes`) by keyword, `effortLevel` (`quick_15`, `weeknight_30`, `batch_prep`, `weekend`), `equipment` tag, or `maxCalories`. Returns macros per serving, prep/cook times, kid-friendly score, and per-member tweak notes.

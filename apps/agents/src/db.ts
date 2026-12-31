@@ -16,7 +16,7 @@ import {
   type RecipeScope,
   type UserMacroLocks,
 } from '@meal-plan/db'
-import type { MealPlanMemberTweak } from '@meal-plan/domain'
+import type { MealPlanMemberTweak, PantryLocationConfig } from '@meal-plan/domain'
 import type { AgentEffort, AgentSpeed, AuthMode, ProviderLane } from '@meal-plan/ai'
 
 export type MeiliClient = ReturnType<typeof createMeiliClient>
@@ -377,6 +377,8 @@ export interface InMemoryAgentStore {
   familyMessages: Map<string, StoredFamilyMessageRecord>
   /** Household feature toggle map for in-memory test runs (default false when absent). */
   householdPantryEnabled: Map<string, boolean>
+  /** Household custom pantry storage locations map for in-memory test runs. */
+  householdPantryLocations: Map<string, PantryLocationConfig[]>
   pantryItems: Array<{
     id: string
     householdId: string
@@ -480,6 +482,7 @@ export function createInMemoryAgentStore(): InMemoryAgentStore {
     messages: new Map(),
     familyMessages: new Map(),
     householdPantryEnabled: new Map(),
+    householdPantryLocations: new Map(),
     pantryItems: [],
     recipes: [],
     mealPlanEntries: [],

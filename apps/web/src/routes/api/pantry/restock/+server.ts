@@ -1,11 +1,11 @@
 import type { RequestHandler } from './$types'
-import { pantryItems, shoppingListItems, shoppingLists } from '@meal-plan/db'
+import { localStores, pantryItems, products, shoppingListItems, shoppingLists } from '@meal-plan/db'
 import {
   inferPantryLocationFromAisle,
   normalizeCanonicalIngredientKey,
   resolveInferredPantryLocation,
 } from '@meal-plan/domain'
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray, isNull, or } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireHousehold } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
@@ -61,6 +61,42 @@ export const POST: RequestHandler = async ({ locals, request }) => {
       })
     }
 
+    const candidateProductIds = [
+      ...new Set(checkedItems.map((i) => i.productId).filter((id): id is string => Boolean(id))),
+    ]
+    const candidateStoreIds = [
+      ...new Set(checkedItems.map((i) => i.assignedStoreId).filter((id): id is string => Boolean(id))),
+    ]
+
+    const [validProductRows, validStoreRows] = await Promise.all([
+      candidateProductIds.length > 0
+        ? db
+            .select({ id: products.id })
+            .from(products)
+            .where(
+              and(
+                inArray(products.id, candidateProductIds),
+                eq(products.status, 'active'),
+                or(isNull(products.householdId), eq(products.householdId, householdId)),
+              ),
+            )
+        : Promise.resolve([]),
+      candidateStoreIds.length > 0
+        ? db
+            .select({ id: localStores.id })
+            .from(localStores)
+            .where(
+              and(
+                inArray(localStores.id, candidateStoreIds),
+                eq(localStores.householdId, householdId),
+              ),
+            )
+        : Promise.resolve([]),
+    ])
+
+    const validProductIds = new Set(validProductRows.map((p) => p.id))
+    const validStoreIds = new Set(validStoreRows.map((s) => s.id))
+
     const byProductId = new Map<string, typeof pantryItems.$inferSelect>()
     const byCanonicalKey = new Map<string, typeof pantryItems.$inferSelect>()
     for (const p of existingPantry) {
@@ -77,13 +113,18 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     const now = new Date()
 
     for (const item of checkedItems) {
+      const validProductId =
+        item.productId && validProductIds.has(item.productId) ? item.productId : null
+      const validStoreId =
+        item.assignedStoreId && validStoreIds.has(item.assignedStoreId) ? item.assignedStoreId : null
+
       const canonicalKey =
         item.canonicalKey?.trim().toLowerCase() ||
         normalizeCanonicalIngredientKey(item.name) ||
         item.name.trim().toLowerCase()
 
       const existing =
-        (item.productId ? byProductId.get(item.productId) : undefined) ??
+        (validProductId ? byProductId.get(validProductId) : undefined) ??
         (canonicalKey ? byCanonicalKey.get(canonicalKey) : undefined)
 
       if (existing) {
@@ -92,14 +133,17 @@ export const POST: RequestHandler = async ({ locals, request }) => {
           .set({
             percentRemaining: 100,
             quantityText: formatRestockQtyText(item.quantity, item.unit),
-            productId: existing.productId ?? item.productId ?? null,
-            preferredStoreId: existing.preferredStoreId ?? item.assignedStoreId ?? null,
+            productId: validProductId ?? existing.productId ?? null,
+            preferredStoreId: existing.preferredStoreId ?? validStoreId ?? null,
             ...(shouldClearRestockExpiry(existing, now) ? { expiresAt: null } : {}),
             updatedAt: now,
           })
           .where(and(eq(pantryItems.id, existing.id), eq(pantryItems.householdId, householdId)))
           .returning()
         if (updated) {
+          if (existing.productId && updated.productId !== existing.productId) {
+            byProductId.delete(existing.productId)
+          }
           if (updated.productId) byProductId.set(updated.productId, updated)
           if (canonicalKey) byCanonicalKey.set(canonicalKey, updated)
         }
@@ -109,7 +153,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
           .insert(pantryItems)
           .values({
             householdId,
-            productId: item.productId ?? null,
+            productId: validProductId,
             canonicalKey,
             name: item.name,
             location: resolveInferredPantryLocation(
@@ -121,7 +165,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
             percentRemaining: 100,
             expiresAt: null,
             autoRestock: false,
-            preferredStoreId: item.assignedStoreId ?? null,
+            preferredStoreId: validStoreId,
             updatedAt: now,
           })
           .returning()

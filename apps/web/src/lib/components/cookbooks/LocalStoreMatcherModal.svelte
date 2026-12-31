@@ -228,9 +228,11 @@
     if (item.status === 'locked' || item.lockedByUser) {
       return { label: 'Locked Selection', tone: 'primary' }
     }
+    if (item.inPantry) {
+      return { label: 'In Pantry', tone: 'success' }
+    }
     switch (item.bindingSource) {
       case 'pantry_auto':
-        return { label: 'In Pantry', tone: 'success' }
       case 'prior_binding':
       case 'user_selected':
         return { label: 'Household Staple', tone: 'primary' }
@@ -684,10 +686,10 @@
                 <div class="flex flex-wrap items-center gap-1.5">
                   <span class="font-semibold text-fg">{item.canonicalName}</span>
                   <Badge tone={badge.tone}>
-                    {#if item.bindingSource === 'ai_researched'}
-                      <Sparkles class="h-3 w-3" />
-                    {:else if item.lockedByUser || item.status === 'locked'}
+                    {#if item.lockedByUser || item.status === 'locked'}
                       <Lock class="h-3 w-3" />
+                    {:else if !item.inPantry && item.bindingSource === 'ai_researched'}
+                      <Sparkles class="h-3 w-3" />
                     {/if}
                     {badge.label}
                   </Badge>

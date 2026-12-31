@@ -1355,7 +1355,7 @@ export async function rollbackRecipeToRevision(
 }
 
 /* ============================================================================
- * 4-Tier Household Hydration (Macros, Local Bindings, Cost & Variants)
+ * Household Hydration (Macros, Local Bindings, Cost & Variants)
  * ============================================================================ */
 
 export interface HydratedRecipeIngredient extends RecipeIngredientRow {

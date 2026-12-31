@@ -19,7 +19,7 @@
  *      `AbortSignal` cancellation plumbing, and unified `ai_jobs` tracking.
  */
 
-import { and, desc, eq, isNull, or } from 'drizzle-orm'
+import { and, desc, eq, gt, isNull, or, sql } from 'drizzle-orm'
 import {
   extractRecipeFromUrl,
   isBlockedRecipeSourceUrl,
@@ -655,9 +655,16 @@ export function createRecipeHunter(deps: RecipeHunterDependencies): RecipeHunter
                   canonicalKey: pantryItems.canonicalKey,
                   stockRole: pantryItems.stockRole,
                   percentRemaining: pantryItems.percentRemaining,
+                  expiresAt: pantryItems.expiresAt,
                 })
                 .from(pantryItems)
-                .where(eq(pantryItems.householdId, req.householdId))
+                .where(
+                  and(
+                    eq(pantryItems.householdId, req.householdId),
+                    gt(pantryItems.percentRemaining, 0),
+                  ),
+                )
+                .orderBy(sql`${pantryItems.expiresAt} ASC NULLS LAST`)
             : []
 
           const allergies = new Set<string>()
@@ -673,7 +680,7 @@ export function createRecipeHunter(deps: RecipeHunterDependencies): RecipeHunter
             if (p.percentRemaining <= 0) continue
             const k = (p.canonicalKey || p.name).trim().toLowerCase()
             if (k) pantryKeySet.add(k)
-            if (p.stockRole === 'anchor' && p.name.trim()) {
+            if (p.name.trim()) {
               pantryAnchors.push(p.name.trim())
             }
           }
@@ -694,12 +701,19 @@ export function createRecipeHunter(deps: RecipeHunterDependencies): RecipeHunter
           const pantryKeySet = new Set<string>()
           const pantryAnchors: string[] = []
           if (pantryEnabled) {
-            for (const p of dbRuntime.memory.pantryItems) {
-              if (req.householdId && p.householdId !== req.householdId) continue
-              if (p.percentRemaining <= 0) continue
+            const inStock = dbRuntime.memory.pantryItems
+              .filter(
+                (p) => (!req.householdId || p.householdId === req.householdId) && p.percentRemaining > 0,
+              )
+              .sort((a, b) => {
+                const ta = a.expiresAt ? a.expiresAt.getTime() : Number.MAX_SAFE_INTEGER
+                const tb = b.expiresAt ? b.expiresAt.getTime() : Number.MAX_SAFE_INTEGER
+                return ta - tb
+              })
+            for (const p of inStock) {
               const k = (p.canonicalKey || p.name).trim().toLowerCase()
               if (k) pantryKeySet.add(k)
-              if (p.stockRole === 'anchor' && p.name.trim()) pantryAnchors.push(p.name.trim())
+              if (p.name.trim()) pantryAnchors.push(p.name.trim())
             }
           }
           return {

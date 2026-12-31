@@ -573,11 +573,14 @@ export function matchPantryItemForNeed(
  * - Otherwise defaults to `'needed'`.
  */
 export function resolveEffectiveNeedStatus<T extends 'needed' | 'have_it' | 'skipped'>(
-  explicitStatus: T | null | undefined,
+  explicitStatus: T | '' | null | undefined,
   inPantry: boolean,
   pantryEnabled: boolean,
 ): T {
-  if (explicitStatus) return explicitStatus
+  const normalized = typeof explicitStatus === 'string' ? explicitStatus.trim() : ''
+  if (normalized === 'needed' || normalized === 'have_it' || normalized === 'skipped') {
+    return normalized as T
+  }
   if (pantryEnabled && inPantry) return 'have_it' as T
   return 'needed' as T
 }

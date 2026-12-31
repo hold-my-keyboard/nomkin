@@ -5,7 +5,6 @@
     Card,
     Dialog,
     Select,
-    Switch,
     Tabs,
     VoiceInput,
     type SelectOption,
@@ -108,7 +107,6 @@
   let newRole = $state<PantryItemDTO['stockRole']>('anchor')
   let newQty = $state('1')
   let newExpires = $state('')
-  let newAutoRestock = $state(true)
   let adding = $state(false)
 
   // Low stock -> shopping list
@@ -198,8 +196,25 @@
 
   function daysUntilExpiry(iso: string | null): number | null {
     if (!iso) return null
-    const diff = new Date(iso).getTime() - Date.now()
-    return Math.ceil(diff / (1000 * 60 * 60 * 24))
+    const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso)
+    let expYear: number
+    let expMonth: number
+    let expDay: number
+    if (match) {
+      expYear = Number(match[1])
+      expMonth = Number(match[2])
+      expDay = Number(match[3])
+    } else {
+      const parsed = new Date(iso)
+      if (Number.isNaN(parsed.getTime())) return null
+      expYear = parsed.getUTCFullYear()
+      expMonth = parsed.getUTCMonth() + 1
+      expDay = parsed.getUTCDate()
+    }
+    const now = new Date()
+    const expUtcMs = Date.UTC(expYear, expMonth - 1, expDay)
+    const todayUtcMs = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
+    return Math.round((expUtcMs - todayUtcMs) / 86_400_000)
   }
 
   const filteredItems = $derived(
@@ -232,7 +247,6 @@
         quantityText: newQty.trim() || '1',
         percentRemaining: 100,
         expiresAt: newExpires ? new Date(newExpires).toISOString() : null,
-        autoRestock: newAutoRestock,
       })
       newName = ''
       newExpires = ''
@@ -289,18 +303,6 @@
       item.quantityText = prevText
       item.percentRemaining = prevPct
       appState.pushToast(err instanceof Error ? err.message : 'Could not update quantity', 'danger')
-    }
-  }
-
-  async function setAutoRestock(item: PantryItemDTO, next: boolean) {
-    const prev = item.autoRestock
-    item.autoRestock = next
-    try {
-      await api.updatePantryItem(item.id, { autoRestock: next })
-      appState.pushToast(next ? `Auto-restock enabled for ${item.name}` : `Auto-restock disabled`, 'info', 2200)
-    } catch (err) {
-      item.autoRestock = prev
-      appState.pushToast(err instanceof Error ? err.message : 'Update failed', 'danger')
     }
   }
 
@@ -409,7 +411,8 @@
     const usable = items.filter((i) => i.percentRemaining > 0)
     const lines = usable.map((i) => {
       const d = daysUntilExpiry(i.expiresAt)
-      const exp = d === null ? '' : d <= 0 ? ', EXPIRED/use today' : `, expires in ${d}d`
+      const exp =
+        d === null ? '' : d < 0 ? ', EXPIRED' : d === 0 ? ', expires today' : `, expires in ${d}d`
       return `- ${i.name} (${i.location}, qty ${i.quantityText}, ${i.percentRemaining}% left${exp})`
     })
     const kids = appState.members.some((m) => m.role === 'child')
@@ -667,7 +670,7 @@
 {:else}
 <div class="space-y-5">
   <!-- Summary Metrics -->
-  <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+  <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
     <Card>
       <p class="text-[11px] text-muted uppercase font-semibold">Total Stocked</p>
       <p class="mt-1 text-2xl font-bold text-fg tabular-nums">{items.length}</p>
@@ -682,12 +685,6 @@
       <p class="text-[11px] text-muted uppercase font-semibold">Running Low (≤ {LOW_STOCK_PCT}%)</p>
       <p class={`mt-1 text-2xl font-bold tabular-nums ${lowStockCount > 0 ? 'text-danger' : 'text-fg'}`}>
         {lowStockCount}
-      </p>
-    </Card>
-    <Card>
-      <p class="text-[11px] text-muted uppercase font-semibold">Auto-Restock Active</p>
-      <p class="mt-1 text-2xl font-bold text-primary tabular-nums">
-        {items.filter((i) => i.autoRestock).length}
       </p>
     </Card>
   </div>
@@ -745,7 +742,7 @@
         </Button>
       </div>
 
-      <div class="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs items-end">
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs items-end">
         <div class="space-y-1">
           <span class="text-[11px] text-muted block">Location</span>
           <Select
@@ -775,10 +772,6 @@
           <span class="text-[11px] text-muted">Expires On (optional)</span>
           <input type="date" bind:value={newExpires} class="h-9 min-w-0 w-full rounded-lg border border-input bg-surface-raised px-2.5 text-fg" />
         </label>
-
-        <div class="col-span-2 sm:col-span-1 flex h-9 items-center rounded-lg border border-border bg-surface-raised px-3">
-          <Switch bind:checked={newAutoRestock} label="Auto-Restock" />
-        </div>
       </div>
     </div>
   </Card>
@@ -845,9 +838,15 @@
                 <Badge tone="danger"><AlertTriangle class="h-3 w-3" /> {item.percentRemaining === 0 ? 'Out of stock' : 'Low stock'}</Badge>
               {/if}
               {#if expDays !== null}
-                <Badge tone={expDays <= 0 ? 'danger' : expiring ? 'warning' : 'neutral'}>
+                <Badge tone={expDays < 0 ? 'danger' : expiring ? 'warning' : 'neutral'}>
                   <Clock class="h-3 w-3" />
-                  {expDays <= 0 ? 'Expired' : expDays === 1 ? 'Expires tomorrow' : `Expires in ${expDays} days`}
+                  {expDays < 0
+                    ? 'Expired'
+                    : expDays === 0
+                      ? 'Expires today'
+                      : expDays === 1
+                        ? 'Expires tomorrow'
+                        : `Expires in ${expDays} days`}
                 </Badge>
               {/if}
               {#if isFrozenPantryLocation(item.location, configuredLocations)}
@@ -907,28 +906,20 @@
           </div>
 
           {#snippet footer()}
-            <div class="flex flex-wrap items-center justify-between gap-2 w-full">
-              <Switch
-                checked={item.autoRestock}
-                label="Auto-Restock"
-                onchange={(next) => setAutoRestock(item, next)}
-              />
-
-              <div class="flex items-center gap-1.5">
-                <Button size="sm" variant="secondary" onclick={() => sendToShoppingList(item)}>
-                  <ShoppingCart class="h-3.5 w-3.5" /> List
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onclick={() => removeItem(item.id)}
-                  title="Remove item"
-                  aria-label={`Remove ${item.name}`}
-                >
-                  <Trash2 class="h-3.5 w-3.5 text-danger" />
-                </Button>
-              </div>
+            <div class="flex flex-wrap items-center justify-end gap-1.5 w-full">
+              <Button size="sm" variant="secondary" onclick={() => sendToShoppingList(item)}>
+                <ShoppingCart class="h-3.5 w-3.5" /> List
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onclick={() => removeItem(item.id)}
+                title="Remove item"
+                aria-label={`Remove ${item.name}`}
+              >
+                <Trash2 class="h-3.5 w-3.5 text-danger" />
+              </Button>
             </div>
           {/snippet}
         </Card>

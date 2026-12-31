@@ -196,9 +196,8 @@ export async function hydrateSingleFoodLog(
 }
 
 /**
- * Instantiates scaled `food_log_items` from a saved Recipe (`global` or `household`)
- * using the 4-tier household binding resolver (`resolveRecipeIngredientsForHousehold`),
- * storing exact consumed amounts scaled by `servings / recipe.servings`.
+ * Instantiates scaled `food_log_items` from a saved recipe using `resolveRecipeIngredientsForHousehold`,
+ * storing consumed amounts scaled by `servings / recipe.servings`.
  */
 export async function instantiateRecipeFoodLogItems(
   db: MealPlanDb,
