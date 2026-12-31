@@ -685,9 +685,10 @@ describe('Pip Full-App Tools, Family Messaging & Bulletproof Runner', () => {
     expect(capturedSystemPrompt).toContain('Ryan (owner), Sarah (adult), Leo (child)')
     expect(capturedSystemPrompt).toContain('Family Inbox Status')
 
-    // Step 1 & Step 2 had tools enabled; Step 3 (synthesis) explicitly passed tools: undefined & reasoning: undefined!
+    // Step 1 and Step 2 have lazy-loaded tools enabled. Step 3 passes no tools and no reasoning.
     expect(observedToolCounts.length).toBe(3)
-    expect(observedToolCounts[0]).toBeGreaterThanOrEqual(20)
+    expect(observedToolCounts[0]).toBeGreaterThanOrEqual(5)
+    expect(observedToolCounts[0]).toBeLessThan(20)
     expect(observedToolCounts[2]).toBeUndefined()
     expect(observedReasonings[2]).toBeUndefined()
 
