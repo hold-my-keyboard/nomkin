@@ -2,7 +2,7 @@ import type { RequestHandler } from './$types'
 import { bugReports, householdMembers } from '@meal-plan/db'
 import { and, eq } from 'drizzle-orm'
 import { canManageBugReport, UpdateBugReportSchema } from '$lib/bug-reports'
-import { requireHousehold } from '$lib/server/auth'
+import { requireHousehold, requireUser } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
 import { ApiError, apiOk, handleApiError, isUuid, parseJsonBody } from '$lib/server/http'
 
@@ -25,12 +25,18 @@ async function resolveHouseholdRole(
   return null
 }
 
+const ADMIN_TRIAGE_STATUSES = new Set<string>(['triaged', 'exported', 'resolved'])
+
 async function loadAuthorizedBugReport(locals: App.Locals, id: string | undefined) {
   if (!isUuid(id)) {
     throw new ApiError(400, 'Invalid bug report id', { code: 'INVALID_ID' })
   }
 
-  const { user, householdId } = await requireHousehold(locals)
+  const user = requireUser(locals)
+  let householdId: string | null = null
+  if (!user.isAdmin) {
+    ;({ householdId } = await requireHousehold(locals))
+  }
   const db = getDb()
 
   const [existing] = await db
@@ -47,7 +53,7 @@ async function loadAuthorizedBugReport(locals: App.Locals, id: string | undefine
     throw new ApiError(404, 'Bug report not found', { code: 'NOT_FOUND' })
   }
 
-  const householdRole = await resolveHouseholdRole(locals, householdId, user.id)
+  const householdRole = householdId ? await resolveHouseholdRole(locals, householdId, user.id) : null
   const allowed = canManageBugReport(
     {
       userId: user.id,
@@ -64,13 +70,26 @@ async function loadAuthorizedBugReport(locals: App.Locals, id: string | undefine
     })
   }
 
-  return { db, existing }
+  return { db, existing, user }
 }
 
 export const PATCH: RequestHandler = async ({ locals, params, request }) => {
   try {
-    const { db, existing } = await loadAuthorizedBugReport(locals, params.id)
+    const { db, existing, user } = await loadAuthorizedBugReport(locals, params.id)
     const body = await parseJsonBody(request, UpdateBugReportSchema)
+
+    if (!user.isAdmin) {
+      if (body.githubIssueUrl !== undefined) {
+        throw new ApiError(403, 'Only site admins can update githubIssueUrl', {
+          code: 'FORBIDDEN',
+        })
+      }
+      if (body.status !== undefined && ADMIN_TRIAGE_STATUSES.has(body.status)) {
+        throw new ApiError(403, 'Only site admins can set triage statuses', {
+          code: 'FORBIDDEN',
+        })
+      }
+    }
 
     const patch: Partial<typeof bugReports.$inferInsert> = {
       updatedAt: new Date(),

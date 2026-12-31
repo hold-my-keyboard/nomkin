@@ -7,6 +7,7 @@ export type NomkinStaffId =
   | 'chat'
   | 'coach'
   | 'keeper'
+  | 'bugReporter'
 
 export type NomkinMood =
   | 'idle'
@@ -138,6 +139,20 @@ export const NOMKIN_STAFF: Record<NomkinStaffId, NomkinStaffMember> = {
       'Keeping the family village humming!',
     ],
   },
+  bugReporter: {
+    id: 'bugReporter',
+    name: 'Dev',
+    role: 'Bug Reporter',
+    sprite: '/brand/staff/keeper.png',
+    defaultMood: 'think',
+    bubbleAccent: 'border-danger/45',
+    quips: [
+      'Reproducing the issue step by step…',
+      'Capturing details for the bug report…',
+      'Checking open reports for duplicates…',
+      'Logging your bug report cleanly!',
+    ],
+  },
 }
 
 export const NOMKIN_STAFF_LIST: readonly NomkinStaffMember[] = Object.values(NOMKIN_STAFF)
@@ -157,6 +172,8 @@ export function staffForAgentId(agentId: string | null | undefined): NomkinStaff
       return NOMKIN_STAFF.coach
     case 'quest-keeper':
       return NOMKIN_STAFF.keeper
+    case 'bug-reporter':
+      return NOMKIN_STAFF.bugReporter
     case 'recipe-hunter':
     case 'recipe-canonicalizer':
       return NOMKIN_STAFF.scribe

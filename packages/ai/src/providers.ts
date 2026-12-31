@@ -800,7 +800,6 @@ export const AGENT_ROSTER: readonly AgentRoleDefinition[] = [
     defaultTools: [
       'create_bug_report',
       'list_bug_reports',
-      'get_household_overview',
     ],
   },
 ]

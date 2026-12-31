@@ -319,6 +319,9 @@
       if (!httpRes.ok) {
         throw new Error(res.error || 'Could not reach crew right now.')
       }
+      if (res.ok === false) {
+        throw new Error(res.error || 'Something went wrong.')
+      }
       if (res.conversationId) {
         if (!conversationId) conversationOwnerId = shell.user?.id ?? null
         conversationId = res.conversationId

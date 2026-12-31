@@ -2,8 +2,13 @@ import { describe, expect, test } from 'bun:test'
 import { AGENT_ROSTER } from '@meal-plan/ai'
 import { BrowserServiceClient } from '@meal-plan/crawler'
 import { createAgentsApp } from '../src/app'
-import { formatProviderErrorMessage, PARALLEL_READ_ONLY_TOOLS } from '../src/runner'
+import {
+  buildDeterministicToolFallback,
+  formatProviderErrorMessage,
+  PARALLEL_READ_ONLY_TOOLS,
+} from '../src/runner'
 import { dispatchTool, TOOL_REGISTRY, type ToolExecutionContext } from '../src/tools'
+import { getBugReportMemoryStore } from '../src/tools/bug-reports'
 import { getAppWideMemoryStore } from '../src/tools-app-wide'
 
 const HH_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -77,9 +82,11 @@ function makeCtx(
 }
 
 describe('bug-reporter tools, profile, and error formatting', () => {
-  test('registers bug-reporter default tools in TOOL_REGISTRY with expected scopes and parallelism', () => {
+  test('registers bug-reporter default tools in TOOL_REGISTRY without get_household_overview', () => {
     const profile = AGENT_ROSTER.find((a) => a.id === 'bug-reporter')
     expect(profile).toBeDefined()
+    expect(profile!.defaultTools).toEqual(['create_bug_report', 'list_bug_reports'])
+    expect(profile!.defaultTools).not.toContain('get_household_overview')
     for (const toolName of profile!.defaultTools) {
       expect(TOOL_REGISTRY[toolName]).toBeDefined()
     }
@@ -89,12 +96,12 @@ describe('bug-reporter tools, profile, and error formatting', () => {
     expect(PARALLEL_READ_ONLY_TOOLS.has('create_bug_report')).toBe(false)
   })
 
-  test('create_bug_report and list_bug_reports work in memory mode with household scoping', async () => {
+  test('create_bug_report returns ok: false when DB is unavailable and enforces field length limits', async () => {
     const app = makeTestApp()
     seedHousehold(app)
     const ctx = makeCtx(app)
 
-    const created = await dispatchTool(
+    const unavailable = await dispatchTool(
       'create_bug_report',
       {
         title: 'Shopping list checkmarks reset after refresh',
@@ -108,38 +115,106 @@ describe('bug-reporter tools, profile, and error formatting', () => {
       },
       ctx,
     )
-    expect(created.ok).toBe(true)
-    const createdRaw = created.raw as {
-      ok: boolean
-      bugReport: {
-        id: string
-        title: string
-        severity: string
-        category: string
-        status: string
-        adminUrl: string
-      }
-    }
-    expect(createdRaw.ok).toBe(true)
-    expect(createdRaw.bugReport.id).toBeTruthy()
-    expect(createdRaw.bugReport.title).toBe('Shopping list checkmarks reset after refresh')
-    expect(createdRaw.bugReport.severity).toBe('high')
-    expect(createdRaw.bugReport.category).toBe('sync')
-    expect(createdRaw.bugReport.status).toBe('open')
-    expect(createdRaw.bugReport.adminUrl).toBe('/admin/bugs')
+    expect(unavailable.ok).toBe(false)
+    const unavailableRaw = unavailable.raw as { ok: boolean; error: string }
+    expect(unavailableRaw.ok).toBe(false)
+    expect(unavailableRaw.error).toContain('database is unavailable')
+    expect(unavailableRaw.error).toContain('no bug report was saved')
+    expect(getBugReportMemoryStore(app.dbRuntime.memory)).toHaveLength(0)
 
-    const second = await dispatchTool(
+    const tooLongDescription = await dispatchTool(
       'create_bug_report',
+      { title: 'Too long description', description: 'a'.repeat(10001) },
+      ctx,
+    )
+    expect(tooLongDescription.ok).toBe(false)
+
+    const tooLongRepro = await dispatchTool(
+      'create_bug_report',
+      { title: 'Too long repro', description: 'Valid', reproSteps: 'a'.repeat(10001) },
+      ctx,
+    )
+    expect(tooLongRepro.ok).toBe(false)
+
+    const tooLongExpected = await dispatchTool(
+      'create_bug_report',
+      { title: 'Too long expected', description: 'Valid', expectedBehavior: 'a'.repeat(4001) },
+      ctx,
+    )
+    expect(tooLongExpected.ok).toBe(false)
+
+    const tooLongActual = await dispatchTool(
+      'create_bug_report',
+      { title: 'Too long actual', description: 'Valid', actualBehavior: 'a'.repeat(4001) },
+      ctx,
+    )
+    expect(tooLongActual.ok).toBe(false)
+
+    const tooLongPageUrl = await dispatchTool(
+      'create_bug_report',
+      { title: 'Too long URL', description: 'Valid', pageUrl: '/' + 'a'.repeat(1000) },
+      ctx,
+    )
+    expect(tooLongPageUrl.ok).toBe(false)
+
+    const missingHousehold = await dispatchTool(
+      'create_bug_report',
+      { title: 'Missing hh', description: 'Should fail without householdId' },
+      makeCtx(app, { householdId: undefined }),
+    )
+    expect(missingHousehold.ok).toBe(false)
+  })
+
+  test('list_bug_reports scopes by household and status', async () => {
+    const app = makeTestApp()
+    seedHousehold(app)
+    const ctx = makeCtx(app)
+    const now = new Date().toISOString()
+
+    getBugReportMemoryStore(app.dbRuntime.memory).push(
       {
+        id: '11111111-1111-4111-8111-111111111111',
+        householdId: HH_ID,
+        reporterUserId: USER_ID,
+        reporterMemberId: MEMBER_ID,
+        reporterDisplayName: 'Aaron',
+        title: 'Shopping list checkmarks reset after refresh',
+        description: 'Checked grocery items revert to unchecked when reloading /shopping.',
+        reproSteps: null,
+        expectedBehavior: null,
+        actualBehavior: null,
+        pageUrl: '/shopping',
+        severity: 'high',
+        category: 'sync',
+        status: 'open',
+        conversationId: CONV_UUID,
+        githubIssueUrl: null,
+        metadataJson: {},
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: '22222222-2222-4222-8222-222222222222',
+        householdId: HH_ID,
+        reporterUserId: USER_ID,
+        reporterMemberId: MEMBER_ID,
+        reporterDisplayName: 'Aaron',
         title: 'Chat scroll jumps on mobile',
         description: 'Long replies jump to the top on iOS Safari.',
+        reproSteps: null,
+        expectedBehavior: null,
+        actualBehavior: null,
+        pageUrl: null,
+        severity: 'medium',
+        category: 'other',
+        status: 'open',
+        conversationId: null,
+        githubIssueUrl: null,
+        metadataJson: {},
+        createdAt: now,
+        updatedAt: now,
       },
-      makeCtx(app, { sessionId: 'non-uuid-session' }),
     )
-    expect(second.ok).toBe(true)
-    const secondRaw = second.raw as { bugReport: { severity: string; category: string } }
-    expect(secondRaw.bugReport.severity).toBe('medium')
-    expect(secondRaw.bugReport.category).toBe('other')
 
     const listed = await dispatchTool('list_bug_reports', { status: 'open', limit: 10 }, ctx)
     expect(listed.ok).toBe(true)
@@ -170,16 +245,9 @@ describe('bug-reporter tools, profile, and error formatting', () => {
     const resolvedList = await dispatchTool('list_bug_reports', { status: 'resolved' }, ctx)
     expect(resolvedList.ok).toBe(true)
     expect((resolvedList.raw as { count: number }).count).toBe(0)
-
-    const missingHousehold = await dispatchTool(
-      'create_bug_report',
-      { title: 'Missing hh', description: 'Should fail without householdId' },
-      makeCtx(app, { householdId: undefined }),
-    )
-    expect(missingHousehold.ok).toBe(false)
   })
 
-  test('renders profiles/bug-reporter with familyName and roomContext', async () => {
+  test('renders profiles/bug-reporter with currentTime, privacy notice, and no /admin/bugs link', async () => {
     const app = makeTestApp()
     seedHousehold(app)
     const registry = await app.docsManager.getEffectiveRegistry()
@@ -195,12 +263,16 @@ describe('bug-reporter tools, profile, and error formatting', () => {
       agentId: 'bug-reporter',
       registry,
       templateValues: privateValues,
-      enabledToolNames: ['create_bug_report', 'list_bug_reports', 'get_household_overview'],
+      enabledToolNames: ['create_bug_report', 'list_bug_reports'],
       includeToolDocs: false,
     })
     expect(privatePrompt).toContain('Smith Family')
     expect(privatePrompt).toContain('a **private 1-on-1 conversation**')
-    expect(privatePrompt).toContain('/admin/bugs')
+    expect(privatePrompt).toContain('all household members and the site admins can read the report')
+    expect(privatePrompt).toContain('site admin reviews the report')
+    expect(privatePrompt).not.toContain('/admin/bugs')
+    expect(privatePrompt).not.toContain('{{nowClock}}')
+    expect(privatePrompt).not.toContain('{{currentTime}}')
     expect(privatePrompt).not.toContain('{{roomContext}}')
     expect(privatePrompt).not.toContain('{{familyName}}')
 
@@ -215,14 +287,14 @@ describe('bug-reporter tools, profile, and error formatting', () => {
       agentId: 'bug-reporter',
       registry,
       templateValues: sharedValues,
-      enabledToolNames: ['create_bug_report', 'list_bug_reports', 'get_household_overview'],
+      enabledToolNames: ['create_bug_report', 'list_bug_reports'],
       includeToolDocs: false,
     })
     expect(sharedPrompt).toContain('a **shared family group chat**')
     expect(sharedPrompt).not.toContain('{{roomContext}}')
   })
 
-  test('formatProviderErrorMessage turns raw Gemini 429 RESOURCE_EXHAUSTED JSON into a friendly message', () => {
+  test('formatProviderErrorMessage formats raw 429 JSON while preserving readable Google AI Ultra messages', () => {
     const rawGemini429 = JSON.stringify({
       error: {
         code: 429,
@@ -237,7 +309,61 @@ describe('bug-reporter tools, profile, and error formatting', () => {
     expect(formatted).not.toContain('RESOURCE_EXHAUSTED')
     expect(formatted).not.toContain('type.googleapis.com')
 
+    const ultraQuotaMsg = 'Google AI Ultra quota reached for gemini-2.5-pro. Resets in 12d 4h.'
+    expect(formatProviderErrorMessage(ultraQuotaMsg)).toBe(ultraQuotaMsg)
+
+    const ultraPlanMsg = 'gemini-2.5-pro is not available on the Google AI Ultra plan. Choose another model.'
+    expect(formatProviderErrorMessage(ultraPlanMsg)).toBe(ultraPlanMsg)
+
     expect(formatProviderErrorMessage('Network connection reset')).toBe('Network connection reset')
     expect(formatProviderErrorMessage('   ')).toBe('Model request failed.')
+  })
+
+  test('buildDeterministicToolFallback handles list_bug_reports and create_bug_report accurately', () => {
+    const listedEmpty = buildDeterministicToolFallback(
+      { name: 'list_bug_reports', raw: { ok: true, count: 0, bugReports: [] } },
+      [],
+      [],
+    )
+    expect(listedEmpty).toContain('No new bug report was saved')
+
+    const listedSome = buildDeterministicToolFallback(
+      {
+        name: 'list_bug_reports',
+        raw: {
+          ok: true,
+          count: 1,
+          bugReports: [{ title: 'Broken button', severity: 'high', status: 'open' }],
+        },
+      },
+      [],
+      [],
+    )
+    expect(listedSome).toContain('Listed **1** existing bug report')
+    expect(listedSome).toContain('no new bug report was saved')
+    expect(listedSome).toContain('Broken button')
+
+    const createdOk = buildDeterministicToolFallback(
+      {
+        name: 'create_bug_report',
+        raw: { ok: true, bugReport: { title: 'Broken button', severity: 'high' } },
+      },
+      [],
+      [],
+    )
+    expect(createdOk).toContain('Saved bug report')
+    expect(createdOk).toContain('Broken button')
+    expect(createdOk).not.toContain('/admin/bugs')
+
+    const createdFail = buildDeterministicToolFallback(
+      {
+        name: 'create_bug_report',
+        raw: { ok: false, error: 'The database is unavailable, so no bug report was saved.' },
+      },
+      [],
+      [],
+    )
+    expect(createdFail).toContain('No bug report was saved')
+    expect(createdFail).not.toContain('Saved bug report')
   })
 })

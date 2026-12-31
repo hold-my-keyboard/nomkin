@@ -5,7 +5,8 @@ import {
   BUG_REPORT_STATUSES,
   CreateBugReportSchema,
 } from '$lib/bug-reports'
-import { requireHousehold } from '$lib/server/auth'
+import { requireHousehold, requireUser } from '$lib/server/auth'
+import { assertConversationAccess } from '$lib/server/conversations'
 import { getDb } from '$lib/server/db'
 import { ApiError, apiOk, handleApiError, parseJsonBody } from '$lib/server/http'
 
@@ -20,13 +21,17 @@ function parseStatusFilter(raw: string | null): BugReportStatus | null {
 
 export const GET: RequestHandler = async ({ locals, url }) => {
   try {
-    const { user, householdId } = await requireHousehold(locals)
+    const user = requireUser(locals)
     const includeAll = user.isAdmin && url.searchParams.get('all') === '1'
+    let householdId: string | null = null
+    if (!includeAll) {
+      ;({ householdId } = await requireHousehold(locals))
+    }
     const statusFilter = parseStatusFilter(url.searchParams.get('status'))
     const db = getDb()
 
     const conds: SQL[] = []
-    if (!includeAll) {
+    if (!includeAll && householdId) {
       conds.push(eq(bugReports.householdId, householdId))
     }
     if (statusFilter) {
@@ -56,6 +61,15 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     const { user, householdId } = await requireHousehold(locals)
     const body = await parseJsonBody(request, CreateBugReportSchema)
     const db = getDb()
+
+    if (body.conversationId) {
+      await assertConversationAccess(db, {
+        conversationId: body.conversationId,
+        user,
+        householdId,
+        mode: 'read',
+      })
+    }
 
     const [member] = await db
       .select({

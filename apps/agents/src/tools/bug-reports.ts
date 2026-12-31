@@ -1,7 +1,7 @@
-import { randomUUID } from 'node:crypto'
 import { and, desc, eq } from 'drizzle-orm'
 import { z } from 'zod'
 import {
+  agentConversations,
   bugReports,
   householdMembers,
   type BugReportCategory,
@@ -51,11 +51,11 @@ const STATUS_VALUES = ['open', 'triaged', 'exported', 'resolved'] as const
 
 const CreateBugReportArgsSchema = z.object({
   title: z.string().trim().min(3).max(200),
-  description: z.string().trim().min(1),
-  reproSteps: z.string().trim().min(1).optional(),
-  expectedBehavior: z.string().trim().min(1).optional(),
-  actualBehavior: z.string().trim().min(1).optional(),
-  pageUrl: z.string().trim().min(1).optional(),
+  description: z.string().trim().min(1).max(10000),
+  reproSteps: z.string().trim().min(1).max(10000).optional(),
+  expectedBehavior: z.string().trim().min(1).max(4000).optional(),
+  actualBehavior: z.string().trim().min(1).max(4000).optional(),
+  pageUrl: z.string().trim().min(1).max(1000).optional(),
   severity: z.enum(SEVERITY_VALUES).default('medium'),
   category: z.enum(CATEGORY_VALUES).default('other'),
 })
@@ -132,9 +132,32 @@ export const createBugReportTool: RegisteredTool = {
     const reporterUserId = isUuid(ctx.userId) ? ctx.userId : null
     const reporterMemberId = isUuid(ctx.memberId) ? ctx.memberId : null
 
-    const saved = await ctx.dbRuntime.runSafe(
+    type CreateBugReportResult =
+      | {
+          ok: true
+          bugReport: {
+            id: string
+            title: string
+            severity: BugReportSeverity
+            category: BugReportCategory
+            status: BugReportStatus
+            adminUrl: string
+          }
+        }
+      | { ok: false; error: string }
+
+    return await ctx.dbRuntime.runSafe<CreateBugReportResult>(
       async (db) => {
         if (!isUuid(householdId)) throw new Error('UUID_REQUIRED')
+        let verifiedConversationId: string | null = null
+        if (conversationId) {
+          const [conv] = await db
+            .select({ id: agentConversations.id })
+            .from(agentConversations)
+            .where(and(eq(agentConversations.id, conversationId), eq(agentConversations.householdId, householdId)))
+            .limit(1)
+          verifiedConversationId = conv?.id ?? null
+        }
         const [inserted] = await db
           .insert(bugReports)
           .values({
@@ -151,55 +174,27 @@ export const createBugReportTool: RegisteredTool = {
             severity: args.severity,
             category: args.category,
             status: 'open',
-            conversationId,
+            conversationId: verifiedConversationId,
           })
           .returning()
         if (!inserted) throw new Error('INSERT_FAILED')
         return {
-          id: inserted.id,
-          title: inserted.title,
-          severity: inserted.severity,
-          category: inserted.category,
-          status: inserted.status,
-          adminUrl: '/admin/bugs',
+          ok: true,
+          bugReport: {
+            id: inserted.id,
+            title: inserted.title,
+            severity: inserted.severity,
+            category: inserted.category,
+            status: inserted.status,
+            adminUrl: '/admin/bugs',
+          },
         }
       },
-      () => {
-        const now = new Date().toISOString()
-        const record: StoredBugReportRecord = {
-          id: randomUUID(),
-          householdId,
-          reporterUserId: ctx.userId ?? null,
-          reporterMemberId: ctx.memberId ?? null,
-          reporterDisplayName,
-          title: args.title,
-          description: args.description,
-          reproSteps: args.reproSteps ?? null,
-          expectedBehavior: args.expectedBehavior ?? null,
-          actualBehavior: args.actualBehavior ?? null,
-          pageUrl: args.pageUrl ?? null,
-          severity: args.severity,
-          category: args.category,
-          status: 'open',
-          conversationId,
-          githubIssueUrl: null,
-          metadataJson: {},
-          createdAt: now,
-          updatedAt: now,
-        }
-        getBugReportMemoryStore(ctx.dbRuntime.memory).push(record)
-        return {
-          id: record.id,
-          title: record.title,
-          severity: record.severity,
-          category: record.category,
-          status: record.status,
-          adminUrl: '/admin/bugs',
-        }
-      },
+      () => ({
+        ok: false,
+        error: 'The database is unavailable, so no bug report was saved.',
+      }),
     )
-
-    return { ok: true, bugReport: saved }
   },
 }
 

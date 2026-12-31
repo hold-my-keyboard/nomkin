@@ -35,13 +35,23 @@ const optionalNullableUuid = z
   .optional()
   .transform((v) => (v && v.length > 0 ? v : null))
 
-const patchOptionalNullableHttpUrl = z
+function isValidGitHubUrl(v: string): boolean {
+  if (v === '') return true
+  try {
+    const parsed = new URL(v)
+    return parsed.protocol === 'https:' && parsed.hostname === 'github.com'
+  } catch {
+    return false
+  }
+}
+
+const patchOptionalNullableGitHubUrl = z
   .union([
     z
       .string()
       .trim()
       .max(1000)
-      .refine((v) => v === '' || /^https?:\/\//i.test(v), 'Must be an http(s) URL'),
+      .refine(isValidGitHubUrl, 'Must be an https://github.com URL'),
     z.null(),
   ])
   .optional()
@@ -65,7 +75,7 @@ export const UpdateBugReportSchema = z
     status: z.enum(BUG_REPORT_STATUSES).optional(),
     severity: z.enum(BUG_REPORT_SEVERITIES).optional(),
     category: z.enum(BUG_REPORT_CATEGORIES).optional(),
-    githubIssueUrl: patchOptionalNullableHttpUrl,
+    githubIssueUrl: patchOptionalNullableGitHubUrl,
     title: z.string().trim().min(3, 'Title must be at least 3 characters').max(200).optional(),
     description: z.string().trim().min(5, 'Description must be at least 5 characters').max(10000).optional(),
     reproSteps: patchOptionalNullableText(10000),
@@ -79,7 +89,7 @@ export const UpdateBugReportSchema = z
 export interface BugReportActor {
   userId: string
   isAdmin: boolean
-  householdId: string
+  householdId: string | null
   householdRole?: 'owner' | 'adult' | 'child' | null
 }
 
@@ -90,7 +100,7 @@ export interface BugReportOwnership {
 
 export function canManageBugReport(actor: BugReportActor, report: BugReportOwnership): boolean {
   if (actor.isAdmin) return true
-  if (report.householdId !== actor.householdId) return false
+  if (!actor.householdId || report.householdId !== actor.householdId) return false
   if (actor.householdRole === 'owner') return true
   if (report.reporterUserId && report.reporterUserId === actor.userId) return true
   return false
@@ -111,7 +121,11 @@ export interface BugReportExportInput {
   createdAt?: string | Date | null
 }
 
-export function formatBugReportMarkdown(report: BugReportExportInput): string {
+export function formatBugReportMarkdown(
+  report: BugReportExportInput,
+  options?: { includeReporter?: boolean },
+): string {
+  const includeReporter = options?.includeReporter ?? true
   const lines: string[] = [
     '## Summary',
     report.description.trim(),
@@ -124,7 +138,9 @@ export function formatBugReportMarkdown(report: BugReportExportInput): string {
   if (report.status) {
     lines.push(`- **Status:** ${report.status}`)
   }
-  lines.push(`- **Reporter:** ${report.reporterDisplayName?.trim() || 'Unknown'}`)
+  if (includeReporter) {
+    lines.push(`- **Reporter:** ${report.reporterDisplayName?.trim() || 'Unknown'}`)
+  }
   if (report.pageUrl?.trim()) {
     lines.push(`- **Page URL:** ${report.pageUrl.trim()}`)
   }
@@ -154,7 +170,7 @@ export function buildGitHubIssueUrl(
   report: BugReportExportInput,
   baseUrl = GITHUB_ISSUES_NEW_URL,
 ): string {
-  const rawBody = formatBugReportMarkdown(report)
+  const rawBody = formatBugReportMarkdown(report, { includeReporter: false })
   const body =
     rawBody.length > MAX_GITHUB_BODY_CHARS
       ? `${rawBody.slice(0, MAX_GITHUB_BODY_CHARS - 20)}\n\n…(truncated)`
