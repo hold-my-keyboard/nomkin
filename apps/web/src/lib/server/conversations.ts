@@ -140,6 +140,7 @@ export async function prepareConversationTurn(
   visibility: AgentConversationVisibility
   sender: ResolvedSenderProfile
   userMessageAlreadyPersisted: boolean
+  userMessageId: string | null
 }> {
   let conversationId = params.conversationId ?? null
   let visibility: AgentConversationVisibility = params.visibility
