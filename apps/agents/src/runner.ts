@@ -519,7 +519,7 @@ export function buildDeterministicToolFallback(
     return `Updated [${last.title}](/log?date=${encodeURIComponent(last.logDate)}&focus=${encodeURIComponent(last.id)}) (${Math.round(last.calories)} kcal, ${last.proteinG}g protein).`
   }
 
-  return "Done — let me know what you'd like to do next!"
+  return 'I could not finish that response. Please check your log or try again.'
 }
 
 interface HouseholdMemberContextLike {
@@ -2267,9 +2267,21 @@ export function createAgentRunner(params: {
       }
     }
 
-    // Bulletproof empty-response guard: if the tool loop ended with no visible reply and no error,
+    const ranAnyTool = Boolean(
+      lastSuccessfulTool ||
+      collectedLoggedItems.length > 0 ||
+      collectedFamilyMessages.length > 0 ||
+      trace.some((entry) => entry.kind === 'tool'),
+    )
+
+    if (!finalResponseText.trim() && !lastError && !ranAnyTool) {
+      lastError =
+        'The AI model returned an empty response and did not run any actions. Nothing was saved. Try again or switch models in the header.'
+    }
+
+    // Bulletproof empty-response guard: if tools ran and the loop ended with no visible reply and no error,
     // run ONE final no-tools synthesis turn so the model always gives a direct human answer.
-    if (!finalResponseText.trim() && !lastError) {
+    if (!finalResponseText.trim() && !lastError && ranAnyTool) {
       const synthStep = stepsExecuted + 1
       messages.push({
         role: 'user',

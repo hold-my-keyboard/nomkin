@@ -150,7 +150,7 @@ describe('Pip Full-App Tools, Family Messaging & Bulletproof Runner', () => {
     const kitchenChat = AGENT_ROSTER.find((a) => a.id === 'kitchen-chat')
     expect(kitchenChat).toBeDefined()
     expect(kitchenChat!.label).toBe('Pip — Kitchen Buddy')
-    expect(kitchenChat!.defaultTools.length).toBeGreaterThanOrEqual(33)
+    expect(kitchenChat!.defaultTools.length).toBe(21)
 
     const missing = kitchenChat!.defaultTools.filter((toolName) => !TOOL_REGISTRY[toolName])
     expect(missing).toEqual([])
@@ -682,7 +682,7 @@ describe('Pip Full-App Tools, Family Messaging & Bulletproof Runner', () => {
 
     // Step 1 & Step 2 had tools enabled; Step 3 (synthesis) explicitly passed tools: undefined & reasoning: undefined!
     expect(observedToolCounts.length).toBe(3)
-    expect(observedToolCounts[0]).toBeGreaterThanOrEqual(33)
+    expect(observedToolCounts[0]).toBeGreaterThanOrEqual(20)
     expect(observedToolCounts[2]).toBeUndefined()
     expect(observedReasonings[2]).toBeUndefined()
 
@@ -905,5 +905,31 @@ describe('Pip Full-App Tools, Family Messaging & Bulletproof Runner', () => {
     expect(isPediatricMember({ role: 'child', isManagedProfile: true, birthYear: 2019, goalKind: 'child_growth' })).toBe(true)
     expect(isPediatricMember({ role: 'adult', isManagedProfile: false, birthYear: new Date().getFullYear() - 10 })).toBe(true)
     expect(isPediatricMember({ role: 'adult', goalKind: 'child_growth' })).toBe(true)
+  })
+
+  test('9. runner returns ok:false and never claims Done when model returns empty text with zero tool calls', async () => {
+    const app = makeTestApp()
+    seedHouseholdFixtures(app)
+
+    const faux = fauxProvider({
+      provider: 'xai',
+      models: [{ id: 'grok-4', reasoning: false, input: ['text'], contextWindow: 128000 }],
+    })
+    app.providers.registerRuntimeProvider(faux.provider, TEST_HH_SCOPE)
+    await app.providers.updateAgentConfig('kitchen-chat', { providerId: 'xai', modelId: 'grok-4' })
+    faux.setResponses([fauxAssistantMessage([], { stopReason: 'stop' })])
+
+    const res = await app.runner.runTurn({
+      agentId: 'kitchen-chat',
+      householdId: TEST_HH_ID,
+      memberId: TEST_RYAN_MEMBER_ID,
+      userId: TEST_RYAN_USER_ID,
+      message: 'Log blood sugar 75 for Bill',
+    })
+
+    expect(res.ok).toBe(false)
+    expect(res.error).toContain('Nothing was saved')
+    expect(res.response).not.toContain('Done')
+    await app.close()
   })
 })
