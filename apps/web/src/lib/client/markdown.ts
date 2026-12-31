@@ -13,7 +13,8 @@ import DOMPurify from 'dompurify'
  *      pre, blockquote, hr, table, thead, tbody, tr, th, td, a.
  *    - Strips <form>, <input>, <svg>, <iframe>, <img>, <details>, <script>, <style>, etc.
  *    - Strips ALL event handlers (`on*`), `style`, and non-allowlisted attributes.
- *    - Restricts `<a href>` strictly to `https:`, `http:`, and `mailto:` URLs (blocking
+ *    - Restricts `<a href>` to `https:`, `http:`, `mailto:`, and safe in-app paths
+ *      starting with a single `/` (blocking `/api`, protocol-relative `//`, and
  *      `javascript:`, `data:`, `vbscript:`, entity-encoded or whitespace-obfuscated URIs).
  *    - Enforces `target="_blank" rel="noopener noreferrer"` on external links.
  * 4. On CSR, additionally passes output through DOMPurify with the same strict allowlist
@@ -105,9 +106,30 @@ export function sanitizeHref(
   // Strip ASCII control chars, whitespace, and zero-width chars before protocol inspection
   const cleaned = decoded.replace(/[\u0000-\u001f\u007f\s]+/g, '').trim()
   if (!cleaned) return null
-  if (options?.allowRelative && /^\/(?![/\\])[^\s<>"']*$/i.test(cleaned)) {
-    if (/^\/api(?:\/|$)/i.test(cleaned)) return null
-    return cleaned
+  if (options?.allowRelative && /^\/(?![/\\])[^\s<>"'\\]*$/i.test(cleaned)) {
+    try {
+      const parsed = new URL(cleaned, 'https://nomkin.invalid')
+      if (parsed.origin !== 'https://nomkin.invalid' || parsed.pathname.startsWith('//')) {
+        return null
+      }
+      const decodedPath = decodeURIComponent(parsed.pathname)
+      if (decodedPath.includes('\\') || decodedPath.startsWith('//')) {
+        return null
+      }
+      const reResolved = new URL(decodedPath, 'https://nomkin.invalid')
+      if (
+        reResolved.origin !== 'https://nomkin.invalid' ||
+        reResolved.pathname.startsWith('//') ||
+        /^\/api(?:\/|$)/i.test(parsed.pathname) ||
+        /^\/api(?:\/|$)/i.test(decodedPath) ||
+        /^\/api(?:\/|$)/i.test(reResolved.pathname)
+      ) {
+        return null
+      }
+      return `${parsed.pathname}${parsed.search}${parsed.hash}`
+    } catch {
+      return null
+    }
   }
   if (/^https?:\/\//i.test(cleaned)) {
     try {
@@ -287,6 +309,7 @@ export function renderMarkdown(md: string): string {
       return DOMPurify.sanitize(sanitized, {
         ALLOWED_TAGS: [...ALLOWED_TAGS],
         ALLOWED_ATTR: ['href', 'title', 'target', 'rel', 'align', 'class'],
+        ADD_URI_SAFE_ATTR: ['target', 'rel', 'align'],
         ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|\/(?![/\\]))/i,
         ALLOW_DATA_ATTR: false,
       })
