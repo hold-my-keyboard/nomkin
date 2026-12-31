@@ -1726,7 +1726,7 @@
                   id="ins-units"
                   type="number"
                   inputmode="decimal"
-                  step="0.5"
+                  step="0.1"
                   min="0.1"
                   max="200"
                   required
