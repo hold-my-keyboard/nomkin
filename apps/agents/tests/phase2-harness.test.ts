@@ -31,14 +31,14 @@ function makeToolCtx(app: ReturnType<typeof makeTestApp>, householdId?: string):
 }
 
 describe('Phase 2 Agent Harness Hardening & Crew Roster', () => {
-  test('AGENT_ROSTER includes Bolt (fitness-coach) & Tally (quest-keeper) with xai default and markdown docs', async () => {
+  test('AGENT_ROSTER includes Bolt (fitness-coach) & Tally (quest-keeper) unassigned by default with markdown docs', async () => {
     const app = makeTestApp()
     const bolt = AGENT_ROSTER.find((a) => a.id === 'fitness-coach')
     const tally = AGENT_ROSTER.find((a) => a.id === 'quest-keeper')
     expect(bolt).toBeDefined()
-    expect(bolt?.defaultProvider).toBe('xai')
+    expect(bolt?.defaultProvider).toBe('')
     expect(tally).toBeDefined()
-    expect(tally?.defaultProvider).toBe('xai')
+    expect(tally?.defaultProvider).toBe('')
 
     const docs = await app.docsManager.listDocs()
     expect(docs.some((d) => d.id === 'profiles/fitness-coach')).toBe(true)

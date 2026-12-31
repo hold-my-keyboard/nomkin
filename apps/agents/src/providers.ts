@@ -33,6 +33,7 @@ import {
   isValidProviderUrl,
   listGoogleModels,
   listOpenAICompatModels,
+  normalizeGoogleBaseUrl,
   normalizeOAuthProviderId,
   readOAuthClientConfig,
   sanitizeCustomHeaders,
@@ -339,9 +340,8 @@ export interface ProviderManager {
     scope?: SecretScope,
   ): Promise<{ ok: boolean; refreshed: boolean; expiresAt: number | null; error?: string }>
   /**
-   * Resolves the app's own OAuth client for PKCE flows (Google AI Ultra): the scoped provider row's
-   * `configJson.oauthClientId` + encrypted `oauthClientSecretEncrypted`, else the
-   * `GOOGLE_AI_ULTRA_CLIENT_ID` / `GOOGLE_AI_ULTRA_CLIENT_SECRET` env vars.
+   * Returns the Google AI Ultra OAuth client from the site provider row, else from the
+   * `GOOGLE_AI_ULTRA_CLIENT_ID` / `GOOGLE_AI_ULTRA_CLIENT_SECRET` env vars. Each source must give both values.
    */
   resolveOAuthClient(providerId: string, scope?: SecretScope): Promise<GoogleAiUltraClient | null>
   /** Returns the pi-ai OAuth implementation for a flow (injected test flow first), or an error. */
@@ -480,10 +480,21 @@ export function createProviderManager(
     const current = await getAgentConfig(agentId)
     if (!current) return null
 
+    const rawProviderId = patch.providerId !== undefined ? patch.providerId.trim() : current.providerId.trim()
+    const rawModelId =
+      rawProviderId === ''
+        ? ''
+        : patch.modelId !== undefined
+          ? patch.modelId.trim()
+          : current.modelId.trim()
+    if (rawProviderId && !rawModelId) {
+      throw new Error('modelId is required when providerId is assigned')
+    }
+
     const next: StoredAgentConfigRecord = {
       agentId,
-      providerId: patch.providerId ?? current.providerId,
-      modelId: patch.modelId ?? current.modelId,
+      providerId: rawProviderId,
+      modelId: rawModelId,
       effort: patch.effort ?? current.effort,
       speed: patch.speed ?? current.speed,
       decisionProviderId: patch.decisionProviderId !== undefined ? patch.decisionProviderId : current.decisionProviderId,
@@ -761,33 +772,26 @@ export function createProviderManager(
 
   async function resolveOAuthClient(
     providerId: string,
-    rawScope: SecretScope = 'site',
+    _rawScope: SecretScope = 'site',
   ): Promise<GoogleAiUltraClient | null> {
-    const scope = parseProviderScope(rawScope)
-    const record = await getProviderRecord(providerId, scope)
-    const cfg = readOAuthClientConfig(record?.configJson)
-    const storedSecret = cfg.oauthClientSecretEncrypted
-      ? safeDecrypt(cfg.oauthClientSecretEncrypted, getSecretsMasterKey(), scope)
+    // The Google OAuth app client belongs strictly to Site Admin (never household configJson),
+    // and clientId/clientSecret must come as a complete pair from the same source (site DB or env).
+    const siteRecord = await getProviderRecord(providerId, 'site').catch(() => null)
+    const siteCfg = readOAuthClientConfig(siteRecord?.configJson)
+    const siteClientId = siteCfg.oauthClientId?.trim() || null
+    const siteClientSecret = siteCfg.oauthClientSecretEncrypted
+      ? safeDecrypt(siteCfg.oauthClientSecretEncrypted, getSecretsMasterKey(), 'site')?.trim() || null
       : null
-    // The Google client identifies this app (Google approves each app's client), not a user, so the
-    // deployment-wide site record or env client is a valid fallback for household scopes too.
-    let siteClientId: string | null = null
-    let siteClientSecret: string | null = null
-    if (scope !== 'site' && (!cfg.oauthClientId || !storedSecret?.trim())) {
-      const siteRecord = await getProviderRecord(providerId, 'site').catch(() => null)
-      const siteCfg = readOAuthClientConfig(siteRecord?.configJson)
-      siteClientId = siteCfg.oauthClientId ?? null
-      siteClientSecret = siteCfg.oauthClientSecretEncrypted
-        ? safeDecrypt(siteCfg.oauthClientSecretEncrypted, getSecretsMasterKey(), 'site')?.trim() || null
-        : null
+    if (siteClientId && siteClientSecret) {
+      return { clientId: siteClientId, clientSecret: siteClientSecret }
     }
     const envId = providerId === 'google-ai-ultra' ? process.env.GOOGLE_AI_ULTRA_CLIENT_ID?.trim() || null : null
     const envSecret =
       providerId === 'google-ai-ultra' ? process.env.GOOGLE_AI_ULTRA_CLIENT_SECRET?.trim() || null : null
-    const clientId = cfg.oauthClientId ?? siteClientId ?? envId
-    const clientSecret = storedSecret?.trim() || siteClientSecret || envSecret
-    if (!clientId || !clientSecret) return null
-    return { clientId, clientSecret }
+    if (envId && envSecret) {
+      return { clientId: envId, clientSecret: envSecret }
+    }
+    return null
   }
 
   async function resolveOAuthImpl(
@@ -1085,6 +1089,36 @@ export function createProviderManager(
     rawScope: SecretScope = 'site',
   ): Promise<ResolvedChatExecution> {
     const scope = parseProviderScope(rawScope)
+    if (!providerId.trim()) {
+      const piModel: Model<Api> = {
+        id: '',
+        name: '',
+        api: 'openai-completions',
+        provider: runtimeProviderIdForScope(scope, 'unassigned'),
+        baseUrl: '',
+        reasoning: false,
+        input: ['text'],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 128_000,
+        maxTokens: 8192,
+      }
+      return {
+        ok: false,
+        providerId: '',
+        providerLabel: 'Unassigned',
+        modelId: '',
+        runtimeApi: 'openai-completions',
+        baseUrl: '',
+        apiKey: null,
+        authSource: 'unconfigured',
+        piModel,
+        supportedEfforts: [],
+        contextWindow: 128_000,
+        visionCapable: false,
+        verified: false,
+        error: 'No AI provider is assigned to this agent.',
+      }
+    }
     const allowEnv = scope === 'site'
     const runtimeProviderId = runtimeProviderIdForScope(scope, providerId)
 
@@ -1179,6 +1213,37 @@ export function createProviderManager(
       (providerId === 'openai-codex' ? 'https://chatgpt.com/backend-api' : builtin?.defaultBaseUrl) ??
       ''
 
+    if (!modelId.trim()) {
+      const piModel: Model<Api> = {
+        id: '',
+        name: '',
+        api: (dbRecord?.runtimeApi as ChatProviderApi | undefined) ?? builtin?.runtimeApi ?? 'openai-completions',
+        provider: runtimeProviderId,
+        baseUrl: dbRecord?.baseUrl ?? builtin?.defaultBaseUrl ?? '',
+        reasoning: false,
+        input: ['text'],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 128_000,
+        maxTokens: 8192,
+      }
+      return {
+        ok: false,
+        providerId,
+        providerLabel: dbRecord?.label ?? builtin?.label ?? providerId,
+        modelId: '',
+        runtimeApi: piModel.api as ChatProviderApi,
+        baseUrl: piModel.baseUrl,
+        apiKey: null,
+        authSource: 'unconfigured',
+        piModel,
+        supportedEfforts: [],
+        contextWindow: 128_000,
+        visionCapable: false,
+        verified: false,
+        error: `No model is configured for provider "${dbRecord?.label ?? builtin?.label ?? providerId}" (${providerId}).`,
+      }
+    }
+
     const label = dbRecord?.label ?? builtin?.label ?? providerId
     const masterKey = getSecretsMasterKey()
 
@@ -1211,7 +1276,7 @@ export function createProviderManager(
             baseUrl = 'https://chatgpt.com/backend-api'
           } else if (providerId === 'google-ai-ultra') {
             runtimeApi = 'google-interactions'
-            baseUrl = dbRecord.baseUrl || builtin?.defaultBaseUrl || 'https://generativelanguage.googleapis.com/v1beta'
+            baseUrl = normalizeGoogleBaseUrl(dbRecord.baseUrl || builtin?.defaultBaseUrl)
           }
         }
       }
@@ -1268,13 +1333,20 @@ export function createProviderManager(
       (isReasoning ? supportedEffortsFromPiModel(catalogModel, true) : [])
     const serviceTiers = supportedServiceTiersForProvider(providerId, runtimeApi)
 
+    if (baseUrl.trim() && (runtimeApi === 'google-interactions' || runtimeApi === 'google-generative-ai')) {
+      baseUrl = normalizeGoogleBaseUrl(baseUrl)
+    }
+
     const piModel: Model<Api> = catalogModel
       ? {
           ...catalogModel,
           id: modelId,
           api: runtimeApi,
           provider: runtimeProviderId,
-          baseUrl: baseUrl || catalogModel.baseUrl,
+          baseUrl:
+            runtimeApi === 'google-interactions' || runtimeApi === 'google-generative-ai'
+              ? normalizeGoogleBaseUrl(baseUrl || catalogModel.baseUrl)
+              : baseUrl || catalogModel.baseUrl,
           reasoning: isReasoning,
           input: visionCapable ? ['text', 'image'] : ['text'],
           contextWindow,
@@ -1284,7 +1356,10 @@ export function createProviderManager(
           name: fallbackModelInfo?.label ?? modelId,
           api: runtimeApi,
           provider: runtimeProviderId,
-          baseUrl: baseUrl || 'https://api.x.ai/v1',
+          baseUrl:
+            runtimeApi === 'google-interactions' || runtimeApi === 'google-generative-ai'
+              ? normalizeGoogleBaseUrl(baseUrl)
+              : baseUrl || 'https://api.x.ai/v1',
           reasoning: isReasoning,
           input: visionCapable ? ['text', 'image'] : ['text'],
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },

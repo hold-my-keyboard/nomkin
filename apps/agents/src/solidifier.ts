@@ -2036,11 +2036,8 @@ export function createLogSolidifier(params: {
         Boolean(scopedChatExec?.ok) ||
         (!resolvedOverrides.providerId && scope !== 'site' && (await providers.hasReadyChatProvider(scope)))
 
-      if (!canRunAgent && !resolvedOverrides.providerId && scope !== 'site') {
-        const siteChatExec =
-          effectiveProviderId && effectiveModelId
-            ? await providers.resolveChatExecution(effectiveProviderId, effectiveModelId, 'site')
-            : null
+      if (!canRunAgent && !resolvedOverrides.providerId && scope !== 'site' && effectiveProviderId && effectiveModelId) {
+        const siteChatExec = await providers.resolveChatExecution(effectiveProviderId, effectiveModelId, 'site')
         const siteReady = Boolean(siteChatExec?.ok) || (await providers.hasReadyChatProvider('site'))
         if (siteReady) {
           effectiveScope = 'site'

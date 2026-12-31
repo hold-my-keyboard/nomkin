@@ -421,6 +421,7 @@ describe('Pipeline 2 — Recipe Canonicalizer & Dedup Engine', () => {
       provider: 'xai',
       models: [{ id: 'grok-4', reasoning: false }],
     })
+    await env.providers.updateAgentConfig('recipe-canonicalizer', { providerId: 'xai', modelId: 'grok-4' })
     faux.setResponses([
       fauxAssistantMessage([
         fauxText(
@@ -851,6 +852,7 @@ describe('Cookbook Agent Tools, Runner Parallelism & Markdown Docs', () => {
       fauxAssistantMessage([fauxText('All three checks completed in order.')]),
     ])
     env.providers.registerRuntimeProvider(faux.provider, 'site')
+    await env.providers.updateAgentConfig('kitchen-chat', { providerId: 'xai', modelId: 'grok-4' })
 
     const turn = await env.runner.runTurn({
       agentId: 'kitchen-chat',
