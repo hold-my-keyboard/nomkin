@@ -90,6 +90,7 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
       .set({
         ...(body.title !== undefined ? { title: body.title } : {}),
         ...(body.visibility !== undefined ? { visibility: body.visibility } : {}),
+        ...(body.visibility === 'private' && existing.userId === null ? { userId: user.id } : {}),
         ...(body.memorySummary !== undefined ? { memorySummary: body.memorySummary } : {}),
         ...(safeOverrides !== undefined ? { sessionOverrides: safeOverrides } : {}),
         updatedAt: new Date(),

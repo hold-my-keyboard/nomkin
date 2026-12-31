@@ -1709,6 +1709,9 @@ export function createAgentRunner(params: {
           userMessageAlreadyPersisted: req.userMessageAlreadyPersisted,
         })
       }
+      if (!persisted && req.userMessageAlreadyPersisted && req.userMessageId) {
+        await rollbackPrePersistedUserMessage(conversationId, req.userMessageId)
+      }
       return {
         ok: false,
         persisted,
@@ -2384,6 +2387,9 @@ export function createAgentRunner(params: {
           userMessageAlreadyPersisted: req.userMessageAlreadyPersisted,
         })
       }
+      if (!persisted && req.userMessageAlreadyPersisted && req.userMessageId) {
+        await rollbackPrePersistedUserMessage(conversationId, req.userMessageId)
+      }
       return {
         ok: false,
         persisted,
@@ -2429,6 +2435,35 @@ export function createAgentRunner(params: {
       kind: conversationKind,
       userMessageAlreadyPersisted: req.userMessageAlreadyPersisted,
     })
+
+    if (!persisted && req.userMessageAlreadyPersisted && req.userMessageId) {
+      await rollbackPrePersistedUserMessage(conversationId, req.userMessageId)
+    }
+
+    if (
+      conversationKind === 'user_chat' &&
+      !persisted &&
+      (visibility === 'household' || req.userMessageAlreadyPersisted)
+    ) {
+      return {
+        ok: false,
+        persisted: false,
+        httpStatus: 403,
+        conversationId,
+        response: '',
+        reasoning: '',
+        provider: resolved.providerId,
+        model: resolved.modelId,
+        effort: clampedEffort,
+        speed,
+        trace: [],
+        productCards: [],
+        loggedItems: [],
+        contextTokens: latestContextTokens,
+        contextWindow: resolved.contextWindow,
+        error: 'You no longer have access to this conversation.',
+      }
+    }
 
     return {
       ok: true,

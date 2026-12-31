@@ -153,6 +153,7 @@ export async function prepareConversationTurn(
       householdId: params.householdId,
       mode: 'post',
     })
+    const sender = await resolveSenderProfile(db, params.householdId, params.user, params.memberId)
     visibility = existing.visibility ?? 'private'
     const nonCreatorHousehold = existing.userId !== params.user.id
     const updatedRows = await db
@@ -171,26 +172,61 @@ export async function prepareConversationTurn(
       .returning({ id: agentConversations.id, visibility: agentConversations.visibility })
     if (!updatedRows[0]) throw new ApiError(404, 'Conversation not found')
     visibility = updatedRows[0].visibility ?? visibility
-  } else {
-    const title =
-      params.message.length > 64 ? `${params.message.slice(0, 61).trim()}...` : params.message
-    const [created] = await db
-      .insert(agentConversations)
-      .values({
-        householdId: params.householdId,
-        userId: params.user.id,
-        agentId: params.agentId,
-        kind: 'user_chat',
-        visibility: params.visibility,
-        title,
-        sessionOverrides: params.safeOverrides ?? {},
-      })
-      .returning({ id: agentConversations.id })
-    conversationId = created?.id ?? null
+    return await persistHouseholdUserTurn(db, {
+      conversationId,
+      visibility,
+      sender,
+      user: params.user,
+      message: params.message,
+      attachments: params.attachments,
+    })
   }
 
   const sender = await resolveSenderProfile(db, params.householdId, params.user, params.memberId)
+  const title =
+    params.message.length > 64 ? `${params.message.slice(0, 61).trim()}...` : params.message
+  const [created] = await db
+    .insert(agentConversations)
+    .values({
+      householdId: params.householdId,
+      userId: params.user.id,
+      agentId: params.agentId,
+      kind: 'user_chat',
+      visibility: params.visibility,
+      title,
+      sessionOverrides: params.safeOverrides ?? {},
+    })
+    .returning({ id: agentConversations.id })
+  conversationId = created?.id ?? null
 
+  return await persistHouseholdUserTurn(db, {
+    conversationId,
+    visibility,
+    sender,
+    user: params.user,
+    message: params.message,
+    attachments: params.attachments,
+  })
+}
+
+async function persistHouseholdUserTurn(
+  db: MealPlanDb,
+  params: {
+    conversationId: string | null
+    visibility: AgentConversationVisibility
+    sender: ResolvedSenderProfile
+    user: ConversationAccessUser
+    message: string
+    attachments?: unknown[]
+  },
+): Promise<{
+  conversationId: string | null
+  visibility: AgentConversationVisibility
+  sender: ResolvedSenderProfile
+  userMessageAlreadyPersisted: boolean
+  userMessageId: string | null
+}> {
+  const { conversationId, visibility, sender } = params
   let userMessageAlreadyPersisted = false
   let userMessageId: string | null = null
   const trimmedMessage = params.message.trim()

@@ -134,17 +134,6 @@ async function ensureUnconditionalPgObjects(sql: postgres.Sql): Promise<void> {
   `.catch(() => {})
 
   await sql`
-    UPDATE agent_messages am
-    SET sender_user_id = ac.user_id
-    FROM agent_conversations ac
-    WHERE am.conversation_id = ac.id
-      AND am.role = 'user'
-      AND am.sender_user_id IS NULL
-      AND ac.user_id IS NOT NULL
-      AND ac.visibility = 'private'
-  `.catch(() => {})
-
-  await sql`
     ALTER TABLE agent_messages
     ADD COLUMN IF NOT EXISTS sender_member_id uuid REFERENCES household_members(id) ON DELETE SET NULL
   `.catch(() => {})
@@ -900,6 +889,30 @@ async function seedExercisesStep(sql: ReturnType<typeof postgres>): Promise<void
   }
 }
 
+async function backfillLegacyAgentMessageSenderUserId(sql: postgres.Sql): Promise<void> {
+  const id = 'backfill_legacy_agent_message_sender_user_id_v1'
+  if (await hasMigration(sql, id)) return
+
+  await sql.begin(async (tx) => {
+    await tx.unsafe(`
+      UPDATE agent_messages am
+      SET sender_user_id = ac.user_id
+      FROM agent_conversations ac
+      WHERE am.conversation_id = ac.id
+        AND am.role = 'user'
+        AND am.sender_user_id IS NULL
+        AND am.sender_member_id IS NULL
+        AND am.sender_display_name IS NULL
+        AND ac.user_id IS NOT NULL
+        AND ac.visibility = 'private'
+    `)
+    await tx.unsafe(
+      `INSERT INTO schema_data_migrations (id) VALUES ($1) ON CONFLICT (id) DO NOTHING`,
+      [id],
+    )
+  })
+}
+
 export async function runPostMigrate(databaseUrl?: string): Promise<void> {
   const url =
     databaseUrl ?? process.env.DATABASE_URL ?? 'postgres://mealplan:mealplan_dev@localhost:5435/mealplan'
@@ -915,6 +928,7 @@ export async function runPostMigrate(databaseUrl?: string): Promise<void> {
     await backfillRecipesStep(sql)
     await backfillFoodLogEntryKindStep(sql)
     await backfillHouseholdCountryCodeStep(sql)
+    await backfillLegacyAgentMessageSenderUserId(sql)
     const quarantinedIds = [
       ...(await quarantineLegacyAssembledProductsStep(sql)),
       ...(await quarantineBrokenUsdaProductsStep(sql)),

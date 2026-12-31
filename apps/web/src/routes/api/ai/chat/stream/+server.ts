@@ -135,6 +135,8 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     let clientDisconnected = false
     let upstreamDoneReceived = false
     let upstreamErrorReceived = false
+    let upstreamPersisted = true
+    let currentSseEvent = ''
     let sseCarry = ''
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
@@ -156,8 +158,20 @@ export const POST: RequestHandler = async ({ locals, request }) => {
               const lines = chunkText.split(/\r?\n/)
               sseCarry = lines.pop() ?? ''
               for (const line of lines) {
-                if (line.startsWith('event: done')) upstreamDoneReceived = true
-                if (line.startsWith('event: error')) upstreamErrorReceived = true
+                if (line.startsWith('event:')) {
+                  currentSseEvent = line.slice('event:'.length).trim()
+                  if (currentSseEvent === 'done') upstreamDoneReceived = true
+                  if (currentSseEvent === 'error') upstreamErrorReceived = true
+                } else if (line.startsWith('data:') && currentSseEvent === 'done') {
+                  try {
+                    const parsed = JSON.parse(line.slice('data:'.length).trim()) as { persisted?: boolean }
+                    if (parsed && parsed.persisted === false) upstreamPersisted = false
+                  } catch {
+                    // ignore malformed JSON
+                  }
+                } else if (line.trim() === '') {
+                  currentSseEvent = ''
+                }
               }
               if (!clientDisconnected) {
                 try {
@@ -183,7 +197,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
           }
         } finally {
           if (
-            (!upstreamDoneReceived || upstreamErrorReceived) &&
+            (!upstreamDoneReceived || upstreamErrorReceived || !upstreamPersisted) &&
             userMessageAlreadyPersisted &&
             conversationId &&
             userMessageId

@@ -93,10 +93,10 @@ export const POST: RequestHandler = async ({ locals, request }) => {
           timeoutMs: 120_000,
         },
       )
-      const is4xx = !agentRes.ok && agentRes.status >= 400 && agentRes.status < 500
       if (
-        is4xx ||
-        (agentRes.ok && agentRes.data?.ok === false && agentRes.data?.persisted !== true)
+        (!agentRes.ok && !agentRes.timedOut && agentRes.data?.persisted !== true) ||
+        agentRes.data?.persisted === false ||
+        (agentRes.data?.ok === false && agentRes.data?.persisted !== true)
       ) {
         shouldRollback = true
       }
