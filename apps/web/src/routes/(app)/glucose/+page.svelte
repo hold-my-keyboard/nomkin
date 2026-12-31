@@ -833,7 +833,6 @@
                 step={inputUnit === 'mmol/L' ? '0.1' : '1'}
                 min={inputUnit === 'mmol/L' ? '1.1' : '20'}
                 max={inputUnit === 'mmol/L' ? '33.3' : '600'}
-                placeholder={inputUnit === 'mmol/L' ? '6.4' : '118'}
                 bind:value={readingInput}
                 required
                 class="h-14 w-full rounded-xl border-2 border-border bg-surface-raised px-4 pr-20 text-3xl font-extrabold text-fg tabular-nums focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/25 transition"
@@ -1929,7 +1928,6 @@
                   min="3.0"
                   max="20.0"
                   required
-                  placeholder="6.8"
                   bind:value={a1cValue}
                   class="h-9 w-full rounded-lg border border-border bg-surface px-2.5 text-xs font-bold text-fg tabular-nums focus:border-primary focus:outline-none"
                 />

@@ -449,7 +449,6 @@
             step={inputUnit === 'mmol/L' ? '0.1' : '1'}
             min={inputUnit === 'mmol/L' ? '1.1' : '20'}
             max={inputUnit === 'mmol/L' ? '33.3' : '600'}
-            placeholder={inputUnit === 'mmol/L' ? '6.5' : '118'}
             bind:value={readingInput}
             required
             class="h-14 w-full rounded-xl border-2 border-border bg-surface-raised px-4 pr-16 text-3xl font-extrabold text-fg tabular-nums focus:border-primary focus:outline-none"
@@ -545,7 +544,6 @@
               step="0.5"
               min="0.1"
               max="200"
-              placeholder="4.0"
               bind:value={insulinUnits}
               class="h-10 w-full rounded-lg border border-border bg-surface px-2.5 text-sm font-bold text-fg tabular-nums"
             />
@@ -602,7 +600,6 @@
                   type="number"
                   inputmode="decimal"
                   min="0"
-                  placeholder="45"
                   bind:value={carbsConsumed}
                   class="h-9 w-full rounded-lg border border-border bg-surface px-2 text-xs text-fg tabular-nums"
                 />
@@ -619,7 +616,6 @@
                   type="number"
                   inputmode="decimal"
                   min="0"
-                  placeholder="15"
                   bind:value={rescueCarbs}
                   class={`h-9 w-full rounded-lg border px-2 text-xs text-fg tabular-nums ${
                     isEnteredLow ? 'border-danger bg-danger/5' : 'border-border bg-surface'
@@ -639,7 +635,6 @@
                   inputmode="decimal"
                   step="0.1"
                   min="0"
-                  placeholder="0.2"
                   bind:value={ketones}
                   class={`h-9 w-full rounded-lg border px-2 text-xs text-fg tabular-nums ${
                     isEnteredVeryHigh ? 'border-warning bg-warning/5' : 'border-border bg-surface'
