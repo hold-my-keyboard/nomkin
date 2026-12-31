@@ -95,6 +95,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
           userId: user.id,
           scope: householdScope(householdId),
           memberId: sender.contextMemberId ?? undefined,
+          conversationKind: 'user_chat',
           visibility: conversationVisibility,
           senderUserId: user.id,
           senderMemberId: sender.senderMemberId,

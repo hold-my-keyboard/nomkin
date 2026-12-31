@@ -215,7 +215,7 @@ export const BACKGROUND_AGENT_IDS: readonly string[] = SHARED_BACKGROUND_AGENT_I
 export function defaultConversationKind(agentId: string, explicit?: AgentConversationKind): AgentConversationKind {
   if (explicit === 'user_chat' || explicit === 'background_job') return explicit
   const normalized = agentId.trim().toLowerCase()
-  return isBackgroundAgent(normalized) ? 'background_job' : 'user_chat'
+  return isBackgroundAgent(normalized) || normalized === 'store-scout' ? 'background_job' : 'user_chat'
 }
 
 export interface AgentTurnResponse {
@@ -1345,12 +1345,13 @@ export function createAgentRunner(params: {
   }
 
   async function runTurnUnlocked(req: AgentTurnRequest, conversationId: string): Promise<AgentTurnResponse> {
-    const conversationKind = defaultConversationKind(req.agentId, req.conversationKind)
+    let conversationKind = defaultConversationKind(req.agentId, req.conversationKind)
     let dbVisibilityOverride: AgentConversationVisibility | undefined
     const db = dbRuntime.getDb()
-    if (db && isUuid(conversationId) && conversationKind === 'user_chat') {
+    if (db && isUuid(conversationId)) {
       const [convRow] = await db
         .select({
+          kind: agentConversations.kind,
           householdId: agentConversations.householdId,
           userId: agentConversations.userId,
           visibility: agentConversations.visibility,
@@ -1359,17 +1360,45 @@ export function createAgentRunner(params: {
         .where(eq(agentConversations.id, conversationId))
         .limit(1)
 
-      if (convRow) {
-        if (
-          (convRow.householdId ?? null) !== (req.householdId ?? null) ||
-          (convRow.visibility === 'private' && req.userId && convRow.userId !== req.userId)
-        ) {
+      if (convRow?.kind === 'user_chat') {
+        conversationKind = 'user_chat'
+      }
+
+      if (conversationKind === 'user_chat') {
+        if (convRow) {
+          if (
+            (convRow.householdId ?? null) !== (req.householdId ?? null) ||
+            (convRow.visibility === 'private' && req.userId && convRow.userId !== req.userId)
+          ) {
+            if (req.userMessageAlreadyPersisted && req.userMessageId) {
+              await rollbackPrePersistedUserMessage(conversationId, req.userMessageId)
+            }
+            return {
+              ok: false,
+              httpStatus: 403,
+              conversationId,
+              response: '',
+              reasoning: '',
+              provider: '',
+              model: '',
+              effort: null,
+              speed: 'standard',
+              trace: [],
+              productCards: [],
+              loggedItems: [],
+              contextTokens: 0,
+              contextWindow: 128_000,
+              error: 'You no longer have access to this conversation.',
+            }
+          }
+          dbVisibilityOverride = convRow.visibility === 'household' ? 'household' : 'private'
+        } else if (req.visibility === 'household' || req.userMessageAlreadyPersisted) {
           if (req.userMessageAlreadyPersisted && req.userMessageId) {
             await rollbackPrePersistedUserMessage(conversationId, req.userMessageId)
           }
           return {
             ok: false,
-            httpStatus: 403,
+            httpStatus: 404,
             conversationId,
             response: '',
             reasoning: '',
@@ -1382,30 +1411,8 @@ export function createAgentRunner(params: {
             loggedItems: [],
             contextTokens: 0,
             contextWindow: 128_000,
-            error: 'You no longer have access to this conversation.',
+            error: 'This conversation was deleted.',
           }
-        }
-        dbVisibilityOverride = convRow.visibility === 'household' ? 'household' : 'private'
-      } else if (req.visibility === 'household' || req.userMessageAlreadyPersisted) {
-        if (req.userMessageAlreadyPersisted && req.userMessageId) {
-          await rollbackPrePersistedUserMessage(conversationId, req.userMessageId)
-        }
-        return {
-          ok: false,
-          httpStatus: 404,
-          conversationId,
-          response: '',
-          reasoning: '',
-          provider: '',
-          model: '',
-          effort: null,
-          speed: 'standard',
-          trace: [],
-          productCards: [],
-          loggedItems: [],
-          contextTokens: 0,
-          contextWindow: 128_000,
-          error: 'This conversation was deleted.',
         }
       }
     }
