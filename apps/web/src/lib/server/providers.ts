@@ -1430,7 +1430,9 @@ export async function verifyProviderConnection(
       const headers: Record<string, string> = {
         Authorization: `Bearer ${params.apiKey}`,
         'Content-Type': 'application/json',
-        Accept: 'application/json',
+        Accept: 'text/event-stream',
+        'OpenAI-Beta': 'responses=experimental',
+        originator: 'pi',
         ...cleanCustomHeaders,
       }
       if (params.oauthAccountId) {
@@ -1442,14 +1444,26 @@ export async function verifyProviderConnection(
         headers,
         body: JSON.stringify({
           model: probeModel,
-          input: [{ role: 'user', content: 'ping' }],
+          instructions: 'Reply with OK.',
+          input: [{ role: 'user', content: [{ type: 'input_text', text: 'ping' }] }],
           store: false,
+          stream: true,
         }),
         signal: AbortSignal.timeout(8000),
       })
       const latencyMs = Date.now() - started
       if (!res.ok) {
-        const error = `HTTP ${res.status} ${res.statusText}`
+        let detail = ''
+        try {
+          const text = await res.text()
+          const parsed = JSON.parse(text) as { detail?: string; error?: { message?: string } }
+          detail = parsed.detail || parsed.error?.message || ''
+        } catch {
+          // Ignore non-JSON error bodies
+        }
+        const error = detail
+          ? `HTTP ${res.status} ${res.statusText}: ${detail}`
+          : `HTTP ${res.status} ${res.statusText}`
         return {
           ok: false,
           source: 'catalog',
@@ -1459,6 +1473,7 @@ export async function verifyProviderConnection(
           error,
         }
       }
+      res.body?.cancel().catch(() => {})
       return {
         ok: true,
         source: 'catalog',

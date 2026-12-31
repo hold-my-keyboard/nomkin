@@ -869,10 +869,15 @@ describe('Capabilities API, Voice Session gating & Transcribe prompt alignment',
 
     try {
       const seenUrls: string[] = []
-      fetchSpy = spyOn(globalThis, 'fetch').mockImplementation((async (input: string | URL | Request) => {
+      let codexRequestInit: RequestInit | undefined
+      fetchSpy = spyOn(globalThis, 'fetch').mockImplementation((async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
         seenUrls.push(url)
         if (url.endsWith('/codex/responses')) {
+          codexRequestInit = init
           return new Response('Unauthorized', { status: 401, statusText: 'Unauthorized' })
         }
         if (url.endsWith('/systemone')) {
@@ -908,6 +913,18 @@ describe('Capabilities API, Voice Session gating & Transcribe prompt alignment',
       expect(codexBody.verified).toBe(false)
       expect(seenUrls).toContain('https://chatgpt.com/backend-api/codex/responses')
       expect(rows.get('openai')?.verified).toBe(false)
+      const codexHeaders = codexRequestInit?.headers as Record<string, string> | undefined
+      expect(codexHeaders?.Accept).toBe('text/event-stream')
+      expect(codexHeaders?.['OpenAI-Beta']).toBe('responses=experimental')
+      expect(codexHeaders?.['chatgpt-account-id']).toBe('acct-1')
+      const codexPayload = JSON.parse(String(codexRequestInit?.body ?? '{}')) as {
+        stream?: boolean
+        store?: boolean
+        instructions?: string
+      }
+      expect(codexPayload.stream).toBe(true)
+      expect(codexPayload.store).toBe(false)
+      expect(codexPayload.instructions).toBeTruthy()
 
       // 2. Decision API probes /systemone
       const decRes = await handleTestAdminProvider(
