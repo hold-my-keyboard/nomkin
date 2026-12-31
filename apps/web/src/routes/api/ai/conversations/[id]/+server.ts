@@ -84,6 +84,7 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
         ? (sanitizeSessionOverrides(body.sessionOverrides, { isSiteAdmin: user.isAdmin }) ?? {})
         : undefined
 
+    const canManageNonOwnHousehold = existing.userId !== user.id
     const [updated] = await db
       .update(agentConversations)
       .set({
@@ -93,7 +94,13 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
         ...(safeOverrides !== undefined ? { sessionOverrides: safeOverrides } : {}),
         updatedAt: new Date(),
       })
-      .where(and(eq(agentConversations.id, params.id), eq(agentConversations.householdId, householdId)))
+      .where(
+        and(
+          eq(agentConversations.id, params.id),
+          eq(agentConversations.householdId, householdId),
+          ...(canManageNonOwnHousehold ? [eq(agentConversations.visibility, 'household')] : []),
+        ),
+      )
       .returning()
 
     if (!updated) throw new ApiError(404, 'Conversation not found')
@@ -126,9 +133,16 @@ export const DELETE: RequestHandler = async ({ locals, params }) => {
       mode: 'admin',
     })
 
+    const nonOwnHouseholdDelete = existing.userId !== user.id
     const deleted = await db
       .delete(agentConversations)
-      .where(and(eq(agentConversations.id, params.id), eq(agentConversations.householdId, householdId)))
+      .where(
+        and(
+          eq(agentConversations.id, params.id),
+          eq(agentConversations.householdId, householdId),
+          ...(nonOwnHouseholdDelete ? [eq(agentConversations.visibility, 'household')] : []),
+        ),
+      )
       .returning({ id: agentConversations.id })
 
     if (deleted.length === 0) throw new ApiError(404, 'Conversation not found')

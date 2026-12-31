@@ -130,8 +130,12 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 
     // Forward upstream SSE stream with an initial `conversation` event so the client binds conversationId immediately
     const encoder = new TextEncoder()
+    const decoder = new TextDecoder()
     const reader = upstreamRes.body.getReader()
     let clientDisconnected = false
+    let upstreamDoneReceived = false
+    let upstreamErrorReceived = false
+    let sseCarry = ''
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         try {
@@ -147,15 +151,25 @@ export const POST: RequestHandler = async ({ locals, request }) => {
           while (true) {
             const { done, value } = await reader.read()
             if (done) break
-            if (value && !clientDisconnected) {
-              try {
-                controller.enqueue(value)
-              } catch {
-                clientDisconnected = true
+            if (value) {
+              const chunkText = sseCarry + decoder.decode(value, { stream: true })
+              const lines = chunkText.split(/\r?\n/)
+              sseCarry = lines.pop() ?? ''
+              for (const line of lines) {
+                if (line.startsWith('event: done')) upstreamDoneReceived = true
+                if (line.startsWith('event: error')) upstreamErrorReceived = true
+              }
+              if (!clientDisconnected) {
+                try {
+                  controller.enqueue(value)
+                } catch {
+                  clientDisconnected = true
+                }
               }
             }
           }
         } catch (err) {
+          upstreamErrorReceived = true
           if (!clientDisconnected) {
             try {
               controller.enqueue(
@@ -168,6 +182,14 @@ export const POST: RequestHandler = async ({ locals, request }) => {
             }
           }
         } finally {
+          if (
+            (!upstreamDoneReceived || upstreamErrorReceived) &&
+            userMessageAlreadyPersisted &&
+            conversationId &&
+            userMessageId
+          ) {
+            await rollbackPersistedUserMessage(getDb(), conversationId, userMessageId)
+          }
           emitTurnDone()
           try {
             reader.releaseLock()

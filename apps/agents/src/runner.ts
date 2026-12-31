@@ -220,6 +220,7 @@ export function defaultConversationKind(agentId: string, explicit?: AgentConvers
 
 export interface AgentTurnResponse {
   ok: boolean
+  persisted?: boolean
   httpStatus?: number
   conversationId: string
   response: string
@@ -1143,7 +1144,7 @@ export function createAgentRunner(params: {
     sessionOverrides?: AgentSessionOverrides
     kind: AgentConversationKind
     userMessageAlreadyPersisted?: boolean
-  }): Promise<void> {
+  }): Promise<boolean> {
     const now = new Date()
     const title = data.userMessage.trim().slice(0, 72) || 'New Conversation'
     const normalizedSenderName = data.senderDisplayName?.trim() || null
@@ -1200,9 +1201,9 @@ export function createAgentRunner(params: {
     })
     setBoundedMapEntry(dbRuntime.memory.messages, data.conversationId, memMsgs, 250)
 
-    await dbRuntime.runSafe(
+    return await dbRuntime.runSafe<boolean>(
       async (db) => {
-        if (!isUuid(data.conversationId)) return
+        if (!isUuid(data.conversationId)) return false
         const mustAlreadyExist = data.visibility === 'household' || Boolean(data.userMessageAlreadyPersisted)
         if (mustAlreadyExist) {
           const [updated] = await db
@@ -1222,7 +1223,7 @@ export function createAgentRunner(params: {
               ),
             )
             .returning({ id: agentConversations.id })
-          if (!updated) return
+          if (!updated) return false
         } else {
           await db
             .insert(agentConversations)
@@ -1272,8 +1273,9 @@ export function createAgentRunner(params: {
           createdAt: new Date(now.getTime() + 1),
         })
         await db.insert(agentMessages).values(rowsToInsert)
+        return true
       },
-      () => undefined,
+      () => true,
     )
   }
 
@@ -1315,12 +1317,13 @@ export function createAgentRunner(params: {
         req.lockTimeoutMs ?? 25_000,
       )
     } catch (err) {
+      if (req.userMessageAlreadyPersisted && req.userMessageId) {
+        await rollbackPrePersistedUserMessage(conversationId, req.userMessageId)
+      }
       if (err instanceof ConversationLockTimeoutError) {
-        if (req.userMessageAlreadyPersisted && req.userMessageId) {
-          await rollbackPrePersistedUserMessage(conversationId, req.userMessageId)
-        }
         return {
           ok: false,
+          persisted: false,
           httpStatus: 409,
           conversationId,
           response: '',
@@ -1409,8 +1412,12 @@ export function createAgentRunner(params: {
 
     const agentConfig = await providers.getAgentConfig(req.agentId)
     if (!agentConfig) {
+      if (req.userMessageAlreadyPersisted && req.userMessageId) {
+        await rollbackPrePersistedUserMessage(conversationId, req.userMessageId)
+      }
       return {
         ok: false,
+        persisted: false,
         conversationId,
         response: '',
         reasoning: '',
@@ -1678,8 +1685,9 @@ export function createAgentRunner(params: {
 
     if (!resolved.ok) {
       const providerErr = resolved.error ?? `Provider "${providerId}" is not configured.`
+      let persisted = false
       if (conversationKind === 'user_chat') {
-        await persistTurn({
+        persisted = await persistTurn({
           conversationId,
           agentId: req.agentId,
           householdId: req.householdId,
@@ -1703,6 +1711,7 @@ export function createAgentRunner(params: {
       }
       return {
         ok: false,
+        persisted,
         conversationId,
         response: '',
         reasoning: '',
@@ -2351,8 +2360,9 @@ export function createAgentRunner(params: {
         : partialActionNote
           ? `${partialActionNote}\n\n*(Hit an issue finishing my reply: ${lastError})*`
           : `I ran into an issue answering that (${lastError}). Try sending another message or check your provider connection.`
+      let persisted = false
       if (conversationKind === 'user_chat') {
-        await persistTurn({
+        persisted = await persistTurn({
           conversationId,
           agentId: req.agentId,
           householdId: req.householdId,
@@ -2376,6 +2386,7 @@ export function createAgentRunner(params: {
       }
       return {
         ok: false,
+        persisted,
         conversationId,
         response: finalResponseText || partialActionNote,
         reasoning: combinedReasoning,
@@ -2397,7 +2408,7 @@ export function createAgentRunner(params: {
       }
     }
 
-    await persistTurn({
+    const persisted = await persistTurn({
       conversationId,
       agentId: req.agentId,
       householdId: req.householdId,
@@ -2421,6 +2432,7 @@ export function createAgentRunner(params: {
 
     return {
       ok: true,
+      persisted,
       conversationId,
       response: finalResponseText,
       reasoning: combinedReasoning,

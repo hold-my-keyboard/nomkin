@@ -141,6 +141,7 @@ async function ensureUnconditionalPgObjects(sql: postgres.Sql): Promise<void> {
       AND am.role = 'user'
       AND am.sender_user_id IS NULL
       AND ac.user_id IS NOT NULL
+      AND ac.visibility = 'private'
   `.catch(() => {})
 
   await sql`

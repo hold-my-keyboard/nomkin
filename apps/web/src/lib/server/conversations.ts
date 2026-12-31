@@ -154,7 +154,8 @@ export async function prepareConversationTurn(
       mode: 'post',
     })
     visibility = existing.visibility ?? 'private'
-    await db
+    const nonCreatorHousehold = existing.userId !== params.user.id
+    const updatedRows = await db
       .update(agentConversations)
       .set({
         updatedAt: new Date(),
@@ -164,8 +165,12 @@ export async function prepareConversationTurn(
         and(
           eq(agentConversations.id, conversationId),
           eq(agentConversations.householdId, params.householdId),
+          ...(nonCreatorHousehold ? [eq(agentConversations.visibility, 'household')] : []),
         ),
       )
+      .returning({ id: agentConversations.id, visibility: agentConversations.visibility })
+    if (!updatedRows[0]) throw new ApiError(404, 'Conversation not found')
+    visibility = updatedRows[0].visibility ?? visibility
   } else {
     const title =
       params.message.length > 64 ? `${params.message.slice(0, 61).trim()}...` : params.message
