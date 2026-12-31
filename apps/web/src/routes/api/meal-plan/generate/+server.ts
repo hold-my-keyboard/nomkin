@@ -1,8 +1,8 @@
 import type { RequestHandler } from './$types'
-import { householdMembers, households, recipes, storeDeals } from '@meal-plan/db'
+import { householdMembers, households, pantryItems, recipes, storeDeals } from '@meal-plan/db'
 import { formatLocalDateKey } from '@meal-plan/domain'
 import { getSeasonalProduceForMonth } from '@meal-plan/stores'
-import { eq } from 'drizzle-orm'
+import { asc, eq } from 'drizzle-orm'
 import { z } from 'zod'
 import { callAgentsJson } from '$lib/server/agents-proxy'
 import { requireHousehold } from '$lib/server/auth'
@@ -16,6 +16,7 @@ const GenerateMealPlanSchema = z.object({
   weekStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   days: z.number().int().min(1).max(14).default(7),
   notes: z.string().max(2000).optional(),
+  prioritizePantry: z.boolean().optional(),
   kidFriendly: z.boolean().optional(),
   sessionOverrides: z.record(z.string(), z.unknown()).optional(),
 })
@@ -28,17 +29,15 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     const db = getDb()
 
     const [householdRow, members, cookbook, deals] = await Promise.all([
-      body.weekStart
-        ? Promise.resolve([] as Array<{ timezone: string | null }>)
-        : Promise.resolve()
-            .then(() =>
-              db
-                .select({ timezone: households.timezone })
-                .from(households)
-                .where(eq(households.id, householdId))
-                .limit(1),
-            )
-            .catch(() => [] as Array<{ timezone: string | null }>),
+      Promise.resolve()
+        .then(() =>
+          db
+            .select({ timezone: households.timezone, pantryEnabled: households.pantryEnabled })
+            .from(households)
+            .where(eq(households.id, householdId))
+            .limit(1),
+        )
+        .catch(() => [] as Array<{ timezone: string | null; pantryEnabled: boolean }>),
       db
         .select({
           id: householdMembers.id,
@@ -80,6 +79,20 @@ export const POST: RequestHandler = async ({ locals, request }) => {
         .where(eq(storeDeals.householdId, householdId)),
     ])
 
+    const pantryEnabled = Boolean(householdRow[0]?.pantryEnabled)
+    const hhPantry = pantryEnabled
+      ? await db
+          .select({
+            name: pantryItems.name,
+            quantityText: pantryItems.quantityText,
+            percentRemaining: pantryItems.percentRemaining,
+            expiresAt: pantryItems.expiresAt,
+          })
+          .from(pantryItems)
+          .where(eq(pantryItems.householdId, householdId))
+          .orderBy(asc(pantryItems.expiresAt), asc(pantryItems.name))
+      : []
+
     const weekStart = body.weekStart ?? formatLocalDateKey(new Date(), householdRow[0]?.timezone)
     const seasonalProduce = getSeasonalProduceForMonth(new Date().getMonth() + 1)
 
@@ -89,6 +102,8 @@ export const POST: RequestHandler = async ({ locals, request }) => {
       members,
       cookbook,
       deals,
+      pantryItems: pantryEnabled ? hhPantry.filter((p) => p.percentRemaining > 0) : undefined,
+      prioritizePantry: pantryEnabled && Boolean(body.prioritizePantry),
       seasonalProduce,
       kidFriendly: body.kidFriendly,
       notes: body.notes,

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { and, asc, desc, eq, ilike, inArray, isNull, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, ilike, inArray, isNull, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import type { SecretScope } from '@meal-plan/ai/secrets'
 import {
@@ -8,6 +8,8 @@ import {
   foodLogs,
   householdIngredientDefaults,
   householdMembers,
+  households,
+  pantryItems,
   productStoreListings,
   products,
   type FoodLogEntryKind,
@@ -1408,8 +1410,41 @@ async function findFastLocalActiveProduct(params: {
 
   return await dbRuntime.runSafe<StoredProductRecord | null>(
     async (db) => {
-      // 1. Check household ingredient defaults if householdId is valid UUID
+      // 1. Check optional household pantry (when enabled) + household ingredient defaults if householdId is valid UUID
       if (isUuid(householdId) && key) {
+        const [hh] = await db
+          .select({ pantryEnabled: households.pantryEnabled })
+          .from(households)
+          .where(eq(households.id, householdId))
+          .limit(1)
+        if (hh?.pantryEnabled) {
+          const pantryHits = await db
+            .select({ product: products })
+            .from(pantryItems)
+            .innerJoin(products, eq(pantryItems.productId, products.id))
+            .where(
+              and(
+                eq(pantryItems.householdId, householdId),
+                eq(pantryItems.canonicalKey, key),
+                gt(pantryItems.percentRemaining, 0),
+                eq(products.status, 'active'),
+                or(isNull(products.householdId), eq(products.householdId, householdId))!,
+              ),
+            )
+            .orderBy(desc(pantryItems.percentRemaining), desc(pantryItems.updatedAt))
+            .limit(3)
+          for (const pantryHit of pantryHits) {
+            if (!pantryHit?.product) continue
+            const rec: StoredProductRecord = {
+              ...pantryHit.product,
+              micronutrients: pantryHit.product.micronutrients ?? {},
+              ingredientFlags: pantryHit.product.ingredientFlags ?? [],
+              allergens: pantryHit.product.allergens ?? [],
+            }
+            if (matchesBrand(rec)) return rec
+          }
+        }
+
         const [defaultHit] = await db
           .select({ product: products })
           .from(householdIngredientDefaults)

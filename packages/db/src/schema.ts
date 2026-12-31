@@ -64,6 +64,7 @@ export type RecipeMacroSource =
   | 'manual_override'
 export type HouseholdBindingSource =
   | 'user_selected'
+  | 'pantry_auto'
   | 'prior_binding'
   | 'catalog_auto'
   | 'ai_researched'
@@ -169,6 +170,22 @@ export const households = pgTable('households', {
     polygon?: Array<{ lat: number; lng: number }>
   } | null>(),
   weeklyGroceryBudgetCents: integer('weekly_grocery_budget_cents'),
+  pantryEnabled: boolean('pantry_enabled').notNull().default(false),
+  pantryLocations: jsonb('pantry_locations')
+    .$type<
+      Array<{
+        id: string
+        label: string
+        kind?: 'fridge' | 'freezer' | 'pantry' | 'counter' | 'other'
+      }>
+    >()
+    .notNull()
+    .default([
+      { id: 'fridge', label: 'Fridge', kind: 'fridge' },
+      { id: 'freezer', label: 'Freezer', kind: 'freezer' },
+      { id: 'pantry', label: 'Pantry', kind: 'pantry' },
+      { id: 'counter', label: 'Counter', kind: 'counter' },
+    ]),
   kitchenEquipment: jsonb('kitchen_equipment').$type<string[]>().notNull().default(['oven', 'stovetop', 'microwave']),
   dinnerwareProfiles: jsonb('dinnerware_profiles')
     .$type<
@@ -1206,8 +1223,33 @@ export const foodLogItems = pgTable(
 )
 
 /* ============================================================================
- * 8. MEAL PLANS, MEAL PLAN NEEDS, SHOPPING LISTS & CLINICAL NUTRITION KB
+ * 8. PANTRY, MEAL PLANS, MEAL PLAN NEEDS, SHOPPING LISTS & CLINICAL NUTRITION KB
  * ============================================================================ */
+
+export const pantryItems = pgTable(
+  'pantry_items',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    householdId: uuid('household_id')
+      .notNull()
+      .references(() => households.id, { onDelete: 'cascade' }),
+    productId: uuid('product_id').references(() => products.id, { onDelete: 'set null' }),
+    canonicalKey: text('canonical_key'),
+    name: text('name').notNull(),
+    location: text('location').notNull().default('pantry'),
+    stockRole: text('stock_role').$type<'anchor' | 'flavor_multiplier' | 'smart_snack' | 'staple'>().notNull().default('staple'),
+    quantityText: text('quantity_text').notNull().default('1'),
+    percentRemaining: integer('percent_remaining').notNull().default(100),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    autoRestock: boolean('auto_restock').notNull().default(false),
+    preferredStoreId: uuid('preferred_store_id').references(() => localStores.id, { onDelete: 'set null' }),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('pantry_items_household_idx').on(t.householdId),
+    index('pantry_items_household_canonical_idx').on(t.householdId, t.canonicalKey),
+  ],
+)
 
 export const mealPlanEntries = pgTable(
   'meal_plan_entries',

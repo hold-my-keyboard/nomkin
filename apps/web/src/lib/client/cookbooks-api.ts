@@ -182,6 +182,11 @@ export interface HydratedRecipeDTO extends Omit<RecipeDTO, 'ingredients' | 'bind
   }
   estimatedLocalCostPerServingCents: number | null
   outOfPocketToShopCents: number | null
+  pantryCoverage: {
+    inPantryCount: number
+    totalNonStapleCount: number
+    missingKeys: string[]
+  } | null
   dishFamily: RecipeDishFamilySummaryDTO | null
   variantCount: number
   siblings: RecipeSiblingDTO[]
@@ -479,6 +484,7 @@ export interface RecipeSearchParams {
   maxCalories?: number | null
   minProtein?: number | null
   maxMinutes?: number | null
+  pantryReady?: boolean
   boundOnly?: boolean
   sort?: 'newest' | 'calories_asc' | 'protein_desc' | 'protein_density' | 'time_asc'
   limit?: number
@@ -504,6 +510,7 @@ export interface AddRecipeToShoppingListInput {
   recipeId: string
   servings?: number
   scale?: number
+  includePantry?: boolean
   includeStaples?: boolean
   includeOptional?: boolean
   ingredientIds?: string[]
@@ -516,6 +523,7 @@ export interface AddRecipeToShoppingListResponseDTO {
   recipeId: string
   scaleFactor: number
   addedItems: ShoppingListItemDTO[]
+  skippedInPantry?: Array<{ ingredientId: string; canonicalName: string; canonicalKey: string }>
   skippedStaples: Array<{ ingredientId: string; canonicalName: string; canonicalKey: string }>
   byStore: Array<{
     storeId: string | null
@@ -742,6 +750,8 @@ export interface HuntedRecipePreviewCardDTO {
   ingredientCoreKeys: string[]
   extractionLayer: 'jsonld' | 'microdata' | 'browser_jsonld' | 'ai'
   dedupBadge: RecipeDedupBadgeDTO
+  pantryMatchCount?: number
+  pantryMatchedKeys?: string[]
 }
 
 export interface FilteredHuntHitDTO {
@@ -770,6 +780,7 @@ export interface RecipeHuntResultDTO {
 export interface RecipeHuntRequestInput {
   query: string
   targetCount?: number
+  usePantry?: boolean
   maxMinutes?: number | null
   maxCalories?: number | null
   minProteinG?: number | null
@@ -892,6 +903,7 @@ export interface MatchedIngredientItemDTO {
   priceCents: number | null
   confidence: number | null
   lockedByUser: boolean
+  inPantry?: boolean
 }
 
 export interface StoreMatchResultDTO {
@@ -1356,6 +1368,7 @@ export const cookbooksApi = {
     if (typeof params.maxCalories === 'number' && params.maxCalories > 0) qs.set('maxCalories', String(params.maxCalories))
     if (typeof params.minProtein === 'number' && params.minProtein > 0) qs.set('minProtein', String(params.minProtein))
     if (typeof params.maxMinutes === 'number' && params.maxMinutes > 0) qs.set('maxMinutes', String(params.maxMinutes))
+    if (params.pantryReady) qs.set('pantryReady', 'true')
     if (params.boundOnly) qs.set('boundOnly', 'true')
     if (params.sort) qs.set('sort', params.sort)
     if (params.limit) qs.set('limit', String(params.limit))
@@ -1458,6 +1471,7 @@ export const cookbooksApi = {
       costCoverage: HydratedRecipeDTO['costCoverage'] | null
       estimatedLocalCostPerServingCents: number | null
       outOfPocketToShopCents: number | null
+      pantryCoverage: HydratedRecipeDTO['pantryCoverage']
     }>(`/api/recipes/${encodeURIComponent(recipeId)}/bindings`)
   },
 
@@ -1740,6 +1754,7 @@ export function toRecipeCardData(
     carbsPerServingG: macros?.carbsG ?? recipe.carbsPerServingG ?? 0,
     fatPerServingG: macros?.fatG ?? recipe.fatPerServingG ?? 0,
     fiberPerServingG: macros?.fiberG ?? recipe.fiberPerServingG ?? 0,
+    pantryCoverage: recipe.pantryCoverage ?? null,
     bindingCoverage: recipe.bindingCoverage ?? null,
     estimatedLocalCostPerServingCents:
       recipe.estimatedLocalCostPerServingCents ?? recipe.estimatedCostPerServingCents ?? null,
@@ -1773,6 +1788,7 @@ export function publicRecipeToCardData(recipe: PublicSharedRecipeDTO): RecipeCar
     carbsPerServingG: recipe.carbsPerServingG ?? 0,
     fatPerServingG: recipe.fatPerServingG ?? 0,
     fiberPerServingG: recipe.fiberPerServingG ?? 0,
+    pantryCoverage: null,
     bindingCoverage: null,
     estimatedLocalCostPerServingCents: null,
     costCoverage: null,

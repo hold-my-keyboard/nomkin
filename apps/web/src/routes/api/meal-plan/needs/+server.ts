@@ -107,7 +107,7 @@ export const PATCH: RequestHandler = async ({ locals, request }) => {
     await db.transaction(async (tx) => {
       for (const u of updates) {
         const prev = existingByKey.get(u.needKey)
-        const nextStatus = u.status ?? prev?.status ?? 'needed'
+        const insertStatus = (u.status ?? prev?.status ?? '') as typeof mealPlanNeedStates.$inferInsert.status
         const nextAdjustedQty =
           u.adjustedQuantity !== undefined ? u.adjustedQuantity : (prev?.adjustedQuantity ?? null)
         const nextAdjustedUnit =
@@ -120,7 +120,7 @@ export const PATCH: RequestHandler = async ({ locals, request }) => {
             householdId,
             weekStartDate: weekStart,
             needKey: u.needKey,
-            status: nextStatus,
+            status: insertStatus,
             adjustedQuantity: nextAdjustedQty,
             adjustedUnit: nextAdjustedUnit,
             notes: nextNotes,
@@ -133,7 +133,7 @@ export const PATCH: RequestHandler = async ({ locals, request }) => {
               mealPlanNeedStates.needKey,
             ],
             set: {
-              status: nextStatus,
+              ...(u.status !== undefined ? { status: u.status } : {}),
               adjustedQuantity: nextAdjustedQty,
               adjustedUnit: nextAdjustedUnit,
               notes: nextNotes,

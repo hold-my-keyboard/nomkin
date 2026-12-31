@@ -4,6 +4,7 @@ import {
   householdIngredientDefaults,
   householdMembers,
   householdRecipeBindings,
+  pantryItems,
   productStoreListings,
   products,
   recipeIngredients,
@@ -24,6 +25,7 @@ import {
 import { and, asc, eq, inArray } from 'drizzle-orm'
 import { getDb } from './db'
 import { ApiError, isUuid } from './http'
+import { isHouseholdPantryEnabled } from './pantry'
 
 export type FoodLogRow = typeof foodLogs.$inferSelect
 export type FoodLogItemRow = typeof foodLogItems.$inferSelect
@@ -194,9 +196,8 @@ export async function hydrateSingleFoodLog(
 }
 
 /**
- * Instantiates scaled `food_log_items` from a saved Recipe (`global` or `household`)
- * using the 4-tier household binding resolver (`resolveRecipeIngredientsForHousehold`),
- * storing exact consumed amounts scaled by `servings / recipe.servings`.
+ * Instantiates scaled `food_log_items` from a saved recipe using `resolveRecipeIngredientsForHousehold`,
+ * storing consumed amounts scaled by `servings / recipe.servings`.
  */
 export async function instantiateRecipeFoodLogItems(
   db: MealPlanDb,
@@ -220,7 +221,8 @@ export async function instantiateRecipeFoodLogItems(
     .orderBy(asc(recipeIngredients.sortOrder))
 
   if (ingRows.length > 0) {
-    const [bindings, defs] = await Promise.all([
+    const pantryEnabled = await isHouseholdPantryEnabled(db, householdId)
+    const [bindings, pantry, defs] = await Promise.all([
       db
         .select()
         .from(householdRecipeBindings)
@@ -230,6 +232,9 @@ export async function instantiateRecipeFoodLogItems(
             eq(householdRecipeBindings.recipeId, recipe.id),
           ),
         ),
+      pantryEnabled
+        ? db.select().from(pantryItems).where(eq(pantryItems.householdId, householdId))
+        : Promise.resolve([]),
       db
         .select()
         .from(householdIngredientDefaults)
@@ -239,6 +244,7 @@ export async function instantiateRecipeFoodLogItems(
     const prodIds = new Set<string>()
     for (const b of bindings) prodIds.add(b.productId)
     for (const i of ingRows) if (i.defaultProductId) prodIds.add(i.defaultProductId)
+    for (const p of pantry) if (p.productId && p.percentRemaining > 0) prodIds.add(p.productId)
     for (const d of defs) prodIds.add(d.productId)
 
     const prodRows = prodIds.size
@@ -279,6 +285,7 @@ export async function instantiateRecipeFoodLogItems(
       ingredients: ingRows,
       productsById,
       bindings,
+      pantryItems: pantryEnabled ? pantry : undefined,
       householdDefaults: defs,
     })
 

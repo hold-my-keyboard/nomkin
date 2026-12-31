@@ -19,7 +19,7 @@
  *      `AbortSignal` cancellation plumbing, and unified `ai_jobs` tracking.
  */
 
-import { and, desc, eq, isNull, or } from 'drizzle-orm'
+import { and, desc, eq, gt, isNull, or, sql } from 'drizzle-orm'
 import {
   extractRecipeFromUrl,
   isBlockedRecipeSourceUrl,
@@ -34,6 +34,7 @@ import {
 import {
   householdMembers,
   households,
+  pantryItems,
   recipes,
 } from '@meal-plan/db'
 import {
@@ -55,6 +56,7 @@ export interface RecipeHuntRequest {
   householdId?: string | null
   memberId?: string | null
   targetCount?: number
+  usePantry?: boolean
   maxMinutes?: number | null
   maxCalories?: number | null
   minProteinG?: number | null
@@ -107,6 +109,8 @@ export interface HuntedRecipePreviewCard {
   ingredientCoreKeys: string[]
   extractionLayer: 'jsonld' | 'microdata' | 'browser_jsonld' | 'ai'
   dedupBadge: RecipeDedupBadge
+  pantryMatchCount?: number
+  pantryMatchedKeys?: string[]
 }
 
 export interface FilteredHuntHit {
@@ -270,6 +274,7 @@ export function buildHuntSearchQueries(params: {
   equipment?: string[]
   maxMinutes?: number | null
   minProteinG?: number | null
+  pantryAnchors?: string[]
   allergies?: string[]
 }): string[] {
   const base = params.query.trim().replace(/\s+/g, ' ')
@@ -288,12 +293,17 @@ export function buildHuntSearchQueries(params: {
 
   const queries: string[] = [q1]
 
-  // Second query: incorporates equipment or trusted recipe structure hints
-  const equipHint = params.equipment?.find((e) => /air fryer|instant pot|slow cooker|sheet pan/i.test(e))
-  if (equipHint && !base.toLowerCase().includes(equipHint.toLowerCase())) {
-    queries.push(`${base} ${equipHint} easy recipe`.trim())
+  // Second query: incorporates pantry anchors (when enabled) or equipment/trusted recipe hints
+  if (params.pantryAnchors && params.pantryAnchors.length > 0) {
+    const anchors = params.pantryAnchors.slice(0, 2).join(' ')
+    queries.push(`${base} with ${anchors} recipe`.replace(/\s+/g, ' ').trim())
   } else {
-    queries.push(`${base} homemade easy recipe ingredients nutrition`.trim())
+    const equipHint = params.equipment?.find((e) => /air fryer|instant pot|slow cooker|sheet pan/i.test(e))
+    if (equipHint && !base.toLowerCase().includes(equipHint.toLowerCase())) {
+      queries.push(`${base} ${equipHint} easy recipe`.trim())
+    } else {
+      queries.push(`${base} homemade easy recipe ingredients nutrition`.trim())
+    }
   }
 
   // Third query: dietary/allergen-safe or macro angle for over-fetching 20-25 hits
@@ -624,12 +634,39 @@ export function createRecipeHunter(deps: RecipeHunterDependencies): RecipeHunter
       const hhContext = await dbRuntime.runSafe(
         async (db) => {
           if (!isUuid(req.householdId)) {
-            return { allergies: [] as string[], dislikes: [] as string[], equipment: [] as string[] }
+            return {
+              allergies: [] as string[],
+              dislikes: [] as string[],
+              equipment: [] as string[],
+              pantryEnabled: false,
+              pantryAnchors: [] as string[],
+              pantryKeySet: new Set<string>(),
+            }
           }
           const [hhRows, memberRows] = await Promise.all([
             db.select().from(households).where(eq(households.id, req.householdId)).limit(1),
             db.select().from(householdMembers).where(eq(householdMembers.householdId, req.householdId)),
           ])
+          const pantryEnabled = Boolean(hhRows[0]?.pantryEnabled)
+          const pantryRows = pantryEnabled
+            ? await db
+                .select({
+                  name: pantryItems.name,
+                  canonicalKey: pantryItems.canonicalKey,
+                  stockRole: pantryItems.stockRole,
+                  percentRemaining: pantryItems.percentRemaining,
+                  expiresAt: pantryItems.expiresAt,
+                })
+                .from(pantryItems)
+                .where(
+                  and(
+                    eq(pantryItems.householdId, req.householdId),
+                    gt(pantryItems.percentRemaining, 0),
+                  ),
+                )
+                .orderBy(sql`${pantryItems.expiresAt} ASC NULLS LAST`)
+            : []
+
           const allergies = new Set<string>()
           const dislikes = new Set<string>()
           for (const m of memberRows) {
@@ -637,17 +674,57 @@ export function createRecipeHunter(deps: RecipeHunterDependencies): RecipeHunter
             for (const d of m.dislikes ?? []) if (d.trim()) dislikes.add(d.trim())
           }
 
+          const pantryKeySet = new Set<string>()
+          const pantryAnchors: string[] = []
+          for (const p of pantryRows) {
+            if (p.percentRemaining <= 0) continue
+            const k = (p.canonicalKey || p.name).trim().toLowerCase()
+            if (k) pantryKeySet.add(k)
+            if (p.name.trim()) {
+              pantryAnchors.push(p.name.trim())
+            }
+          }
+
           return {
             allergies: [...allergies],
             dislikes: [...dislikes],
             equipment: hhRows[0]?.kitchenEquipment ?? [],
+            pantryEnabled,
+            pantryAnchors,
+            pantryKeySet,
           }
         },
-        () => ({
-          allergies: [] as string[],
-          dislikes: [] as string[],
-          equipment: [] as string[],
-        }),
+        () => {
+          const pantryEnabled = Boolean(
+            req.householdId && dbRuntime.memory.householdPantryEnabled.get(req.householdId),
+          )
+          const pantryKeySet = new Set<string>()
+          const pantryAnchors: string[] = []
+          if (pantryEnabled) {
+            const inStock = dbRuntime.memory.pantryItems
+              .filter(
+                (p) => (!req.householdId || p.householdId === req.householdId) && p.percentRemaining > 0,
+              )
+              .sort((a, b) => {
+                const ta = a.expiresAt ? a.expiresAt.getTime() : Number.MAX_SAFE_INTEGER
+                const tb = b.expiresAt ? b.expiresAt.getTime() : Number.MAX_SAFE_INTEGER
+                return ta - tb
+              })
+            for (const p of inStock) {
+              const k = (p.canonicalKey || p.name).trim().toLowerCase()
+              if (k) pantryKeySet.add(k)
+              if (p.name.trim()) pantryAnchors.push(p.name.trim())
+            }
+          }
+          return {
+            allergies: [] as string[],
+            dislikes: [] as string[],
+            equipment: [] as string[],
+            pantryEnabled,
+            pantryAnchors,
+            pantryKeySet,
+          }
+        },
       )
 
       const effectiveAllergies = [
@@ -661,6 +738,7 @@ export function createRecipeHunter(deps: RecipeHunterDependencies): RecipeHunter
         equipment: effectiveEquipment,
         maxMinutes: req.maxMinutes,
         minProteinG: req.minProteinG,
+        pantryAnchors: hhContext.pantryEnabled && req.usePantry ? hhContext.pantryAnchors : undefined,
         allergies: effectiveAllergies,
       })
 
@@ -1108,6 +1186,10 @@ export function createRecipeHunter(deps: RecipeHunterDependencies): RecipeHunter
             .filter(Boolean)
             .slice(0, 10)
 
+          const pantryMatchedKeys = hhContext.pantryEnabled
+            ? fp.coreKeys.filter((k) => hhContext.pantryKeySet.has(k.toLowerCase()))
+            : []
+
           const card: HuntedRecipePreviewCard = {
             id: `hunt-${cards.length + 1}-${fp.ingredientFingerprint.slice(0, 10)}`,
             url: extractedRes.finalUrl,
@@ -1142,6 +1224,8 @@ export function createRecipeHunter(deps: RecipeHunterDependencies): RecipeHunter
             ingredientCoreKeys: fp.coreKeys,
             extractionLayer: extractedRes.layer,
             dedupBadge,
+            pantryMatchCount: pantryMatchedKeys.length,
+            pantryMatchedKeys,
           }
 
           cards.push(card)

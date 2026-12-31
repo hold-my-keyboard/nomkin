@@ -11,9 +11,6 @@
  * 3. Normalizes `product_store_listings.chain_slug = lower(trim(chain_slug))` and deduplicates
  *    conflicting `(product_id, chain_slug) WHERE store_id IS NULL` and
  *    `(product_id, store_id) WHERE store_id IS NOT NULL` keeping the newest `last_checked_at`.
- * 4. Drops deprecated `pantry_items` table (`DROP TABLE IF EXISTS pantry_items CASCADE`).
- * 5. Migrates legacy `household_recipe_bindings.binding_source = 'pantry_auto'` to `'catalog_auto'`.
- * 6. Strips stale `'pantry_lookup'` keys from `agent_configs.enabled_tools`.
  */
 
 import postgres from 'postgres'
@@ -133,38 +130,7 @@ export async function runPreMigrate(databaseUrl?: string): Promise<void> {
       }
     }
 
-    // 4. Drop deprecated pantry_items table
-    await sql`DROP TABLE IF EXISTS pantry_items CASCADE`
-
-    // 5. Migrate legacy binding_source = 'pantry_auto' rows -> 'catalog_auto'
-    if (hasBindings) {
-      const migratedBindings = await sql`
-        UPDATE household_recipe_bindings
-        SET binding_source = 'catalog_auto'
-        WHERE binding_source = 'pantry_auto'
-      `
-      if (migratedBindings.count > 0) {
-        console.log(
-          `[pre-migrate] Migrated ${migratedBindings.count} legacy 'pantry_auto' household_recipe_bindings row(s) to 'catalog_auto'.`,
-        )
-      }
-    }
-
-    // 6. Strip stale 'pantry_lookup' key from agent_configs.enabled_tools
-    if (hasAgentConfigs) {
-      const cleanedAgentTools = await sql`
-        UPDATE agent_configs
-        SET enabled_tools = enabled_tools - 'pantry_lookup'
-        WHERE enabled_tools ? 'pantry_lookup'
-      `
-      if (cleanedAgentTools.count > 0) {
-        console.log(
-          `[pre-migrate] Removed stale 'pantry_lookup' tool flag from ${cleanedAgentTools.count} agent_configs row(s).`,
-        )
-      }
-    }
-
-    // 7. Strip legacy OAuth app client credentials from household_ai_providers (Site Admin only)
+    // 4. Strip legacy OAuth app client credentials from household_ai_providers (Site Admin only)
     if (hasHouseholdProviders) {
       const stripped = await sql`
         UPDATE household_ai_providers

@@ -1,6 +1,11 @@
 import type { RequestHandler } from './$types'
 import { householdInvites, householdMembers, households } from '@meal-plan/db'
-import { inferCountryFromTimeZone, isValidIanaTimeZone, normalizeCountryCode } from '@meal-plan/domain'
+import {
+  inferCountryFromTimeZone,
+  isValidIanaTimeZone,
+  normalizeCountryCode,
+  resolveHouseholdPantryLocations,
+} from '@meal-plan/domain'
 import { and, asc, desc, eq, gt, isNull } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireHousehold, requireHouseholdAdmin } from '$lib/server/auth'
@@ -34,6 +39,17 @@ const ShoppingBoundarySchema = z
   })
   .nullable()
 
+const PantryLocationSchema = z.object({
+  id: z
+    .string()
+    .trim()
+    .min(1)
+    .max(48)
+    .regex(/^[a-z0-9][a-z0-9_-]*$/, 'Location ID must use lowercase letters, numbers, dashes, or underscores'),
+  label: z.string().trim().min(1).max(60),
+  kind: z.enum(['fridge', 'freezer', 'pantry', 'counter', 'other']).optional(),
+})
+
 const UpdateHouseholdSchema = z.object({
   name: z.string().trim().min(1).max(120).optional(),
   timezone: z.string().trim().min(1).max(100).optional(),
@@ -45,6 +61,8 @@ const UpdateHouseholdSchema = z.object({
   maxTravelMiles: z.number().positive().max(100).optional(),
   shoppingBoundary: ShoppingBoundarySchema.optional(),
   weeklyGroceryBudgetCents: z.number().int().min(0).max(10_000_000).nullable().optional(),
+  pantryEnabled: z.boolean().optional(),
+  pantryLocations: z.array(PantryLocationSchema).min(1).max(20).optional(),
   kitchenEquipment: z.array(z.string().trim().min(1).max(64)).max(50).optional(),
   dinnerwareProfiles: z.array(DinnerwareItemSchema).max(40).optional(),
 })
@@ -145,6 +163,14 @@ export const PATCH: RequestHandler = async ({ locals, request }) => {
     if (body.shoppingBoundary !== undefined) updates.shoppingBoundary = body.shoppingBoundary
     if (body.weeklyGroceryBudgetCents !== undefined) {
       updates.weeklyGroceryBudgetCents = body.weeklyGroceryBudgetCents
+    }
+    if (body.pantryEnabled !== undefined) updates.pantryEnabled = body.pantryEnabled
+    if (body.pantryLocations !== undefined) {
+      const normalized = resolveHouseholdPantryLocations(body.pantryLocations)
+      if (normalized.length !== body.pantryLocations.length) {
+        throw new ApiError(400, 'Duplicate or invalid pantry storage location IDs')
+      }
+      updates.pantryLocations = normalized
     }
     if (body.kitchenEquipment !== undefined) updates.kitchenEquipment = body.kitchenEquipment
     if (body.dinnerwareProfiles !== undefined) updates.dinnerwareProfiles = body.dinnerwareProfiles

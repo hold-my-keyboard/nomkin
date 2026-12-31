@@ -22,6 +22,8 @@ import {
   dishFamilies,
   householdIngredientDefaults,
   householdRecipeBindings,
+  households,
+  pantryItems,
   productStoreListings,
   products,
   recipeIngredients,
@@ -33,6 +35,7 @@ import {
   resolveRecipeIngredientsForHousehold,
   type HouseholdBindingInput,
   type HouseholdDefaultInput,
+  type PantryMatchInput,
   type ProductNutritionSource,
   type ProductStorePriceOption,
   type RecipeIngredientSlot,
@@ -182,7 +185,7 @@ export function buildCookbookTools(deps: CookbookToolsDependencies = {}): Record
 
       const detail = await ctx.dbRuntime.runSafe(
         async (db) => {
-          const [ingRows, familyRow, variantRows, bindingRows, defaultRows] = await Promise.all([
+          const [ingRows, familyRow, variantRows, bindingRows, defaultRows, hhRow] = await Promise.all([
             db
               .select()
               .from(recipeIngredients)
@@ -228,7 +231,29 @@ export function buildCookbookTools(deps: CookbookToolsDependencies = {}): Record
                   .from(householdIngredientDefaults)
                   .where(eq(householdIngredientDefaults.householdId, householdId))
               : Promise.resolve([]),
+            householdId
+              ? db
+                  .select({ pantryEnabled: households.pantryEnabled })
+                  .from(households)
+                  .where(eq(households.id, householdId))
+                  .limit(1)
+              : Promise.resolve([]),
           ])
+
+          const pantryEnabled = Boolean(hhRow[0]?.pantryEnabled)
+          const pantryRows: PantryMatchInput[] =
+            householdId && pantryEnabled
+              ? await db
+                  .select({
+                    id: pantryItems.id,
+                    productId: pantryItems.productId,
+                    canonicalKey: pantryItems.canonicalKey,
+                    name: pantryItems.name,
+                    percentRemaining: pantryItems.percentRemaining,
+                  })
+                  .from(pantryItems)
+                  .where(eq(pantryItems.householdId, householdId))
+              : []
 
           const prodIds = new Set<string>()
           for (const b of bindingRows) prodIds.add(b.productId)
@@ -236,6 +261,7 @@ export function buildCookbookTools(deps: CookbookToolsDependencies = {}): Record
             for (const i of ingRows) if (i.defaultProductId) prodIds.add(i.defaultProductId)
           }
           for (const d of defaultRows) prodIds.add(d.productId)
+          for (const p of pantryRows) if (p.productId && p.percentRemaining > 0) prodIds.add(p.productId)
 
           const validProdIds = [...prodIds].filter(isUuid)
           const productsById = new Map<string, ProductNutritionSource>()
@@ -294,6 +320,8 @@ export function buildCookbookTools(deps: CookbookToolsDependencies = {}): Record
             variants: variantRows.filter((v) => v.id !== recipe.id),
             bindingRows,
             defaultRows,
+            pantryEnabled,
+            pantryRows,
             productsById,
           }
         },
@@ -356,6 +384,21 @@ export function buildCookbookTools(deps: CookbookToolsDependencies = {}): Record
             variants,
             bindingRows,
             defaultRows: [] as HouseholdDefaultInput[],
+            pantryEnabled: Boolean(
+              ctx.householdId && ctx.dbRuntime.memory.householdPantryEnabled.get(ctx.householdId),
+            ),
+            pantryRows:
+              ctx.householdId && ctx.dbRuntime.memory.householdPantryEnabled.get(ctx.householdId)
+                ? ctx.dbRuntime.memory.pantryItems
+                    .filter((p) => p.householdId === ctx.householdId)
+                    .map((p) => ({
+                      id: p.id,
+                      productId: p.productId ?? null,
+                      canonicalKey: p.canonicalKey ?? null,
+                      name: p.name,
+                      percentRemaining: p.percentRemaining,
+                    }))
+                : ([] as PantryMatchInput[]),
             productsById,
           }
         },
@@ -400,12 +443,14 @@ export function buildCookbookTools(deps: CookbookToolsDependencies = {}): Record
         ingredients: slots,
         productsById: detail.productsById,
         bindings: bindingsInput,
+        pantryItems: detail.pantryEnabled ? detail.pantryRows : undefined,
         householdDefaults: detail.defaultRows,
       })
 
       const economics = computeRecipeEconomics({
         servings: recipe.servings,
         resolvedIngredients,
+        pantryEnabled: detail.pantryEnabled,
       })
 
       return {
@@ -471,6 +516,7 @@ export function buildCookbookTools(deps: CookbookToolsDependencies = {}): Record
           estimatedLocalCostPerServingCents: economics.estimatedLocalCostPerServingCents,
           costCoverage: economics.costCoverage,
           outOfPocketToShopCents: economics.outOfPocketToShopCents,
+          pantryCoverage: economics.pantryCoverage,
         },
       }
     },
@@ -489,6 +535,10 @@ export function buildCookbookTools(deps: CookbookToolsDependencies = {}): Record
           type: 'number',
           description: 'Number of verified recipe preview cards to find (1-10, default 5).',
         },
+        usePantry: {
+          type: 'boolean',
+          description: 'Include top in-stock pantry anchor ingredients in search queries (when Digital Pantry is enabled).',
+        },
         maxMinutes: { type: 'number', description: 'Optional max total cook+prep time in minutes.' },
         maxCalories: { type: 'number', description: 'Optional max calories per serving.' },
         minProteinG: { type: 'number', description: 'Optional minimum protein grams per serving.' },
@@ -502,6 +552,7 @@ export function buildCookbookTools(deps: CookbookToolsDependencies = {}): Record
         .object({
           query: z.string().trim().min(1).max(300),
           targetCount: z.number().int().min(1).max(10).default(5),
+          usePantry: z.boolean().default(false),
           maxMinutes: z.number().int().min(5).max(300).nullable().optional(),
           maxCalories: z.number().int().min(50).max(3000).nullable().optional(),
           minProteinG: z.number().min(0).max(200).nullable().optional(),
@@ -523,6 +574,7 @@ export function buildCookbookTools(deps: CookbookToolsDependencies = {}): Record
         householdId: ctx.householdId ?? null,
         memberId: ctx.memberId ?? null,
         targetCount: args.targetCount,
+        usePantry: args.usePantry,
         maxMinutes: args.maxMinutes ?? null,
         maxCalories: args.maxCalories ?? null,
         minProteinG: args.minProteinG ?? null,
@@ -617,6 +669,7 @@ export function buildCookbookTools(deps: CookbookToolsDependencies = {}): Record
         estimatedLocalCostPerServingCents: res.economics.estimatedLocalCostPerServingCents,
         costCoverage: res.economics.costCoverage,
         outOfPocketToShopCents: res.economics.outOfPocketToShopCents,
+        pantryCoverage: res.economics.pantryCoverage,
         perServingMacros: res.economics.perServingMacros,
         missingShoppingItems: res.missingShoppingItems,
       }

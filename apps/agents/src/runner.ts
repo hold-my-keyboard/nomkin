@@ -140,6 +140,7 @@ export const PARALLEL_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'search_catalog',
   'search_web',
   'extract_page',
+  'pantry_lookup',
   'recipe_search',
   'list_cookbooks',
   'search_dish_families',
@@ -1082,6 +1083,28 @@ export function createAgentRunner(params: {
       if (mergedToolMap.delete_food_log === undefined) mergedToolMap.delete_food_log = true
       if (mergedToolMap.log_meal_capture === undefined) mergedToolMap.log_meal_capture = true
     }
+    // Gate pantry_lookup on the household's Kitchen Config toggle (households.pantry_enabled, default false)
+    if (mergedToolMap.pantry_lookup) {
+      const pantryEnabled = await dbRuntime.runSafe(
+        async (db) => {
+          if (!isUuid(req.householdId)) return false
+          const [hh] = await db
+            .select({ pantryEnabled: households.pantryEnabled })
+            .from(households)
+            .where(eq(households.id, req.householdId))
+            .limit(1)
+          return Boolean(hh?.pantryEnabled)
+        },
+        () =>
+          Boolean(
+            req.householdId && dbRuntime.memory.householdPantryEnabled.get(req.householdId),
+          ),
+      )
+      if (!pantryEnabled) {
+        mergedToolMap.pantry_lookup = false
+      }
+    }
+
     // Enforce strict intersection when caller passes explicit allowedTools so restricted/disabled tools cannot be re-enabled
     const enabledToolNames = Object.entries(mergedToolMap)
       .filter(

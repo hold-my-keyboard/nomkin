@@ -502,3 +502,106 @@ export function aggregateMealPlanNeeds(
 
   return results
 }
+
+export interface PantryStockEntryLike {
+  id: string
+  productId?: string | null
+  canonicalKey?: string | null
+  name: string
+  quantityText?: string | null
+  percentRemaining: number
+}
+
+export interface PantryStockIndex {
+  byProductId: Map<string, PantryStockEntryLike>
+  byCanonicalKey: Map<string, PantryStockEntryLike>
+}
+
+export function buildPantryStockIndex(
+  items: readonly PantryStockEntryLike[],
+): PantryStockIndex {
+  const byProductId = new Map<string, PantryStockEntryLike>()
+  const byCanonicalKey = new Map<string, PantryStockEntryLike>()
+
+  for (const item of items) {
+    if (item.percentRemaining <= 0) continue
+    if (item.productId) {
+      const prev = byProductId.get(item.productId)
+      if (!prev || item.percentRemaining > prev.percentRemaining) {
+        byProductId.set(item.productId, item)
+      }
+    }
+    const key =
+      item.canonicalKey?.trim().toLowerCase() ||
+      normalizeCanonicalIngredientKey(item.name) ||
+      item.name.trim().toLowerCase()
+    if (key) {
+      const prev = byCanonicalKey.get(key)
+      if (!prev || item.percentRemaining > prev.percentRemaining) {
+        byCanonicalKey.set(key, item)
+      }
+    }
+  }
+
+  return { byProductId, byCanonicalKey }
+}
+
+export function matchPantryItemForNeed(
+  need: { productId?: string | null; canonicalKey?: string | null; name: string },
+  index: PantryStockIndex,
+): PantryStockEntryLike | null {
+  if (need.productId) {
+    const prodHit = index.byProductId.get(need.productId)
+    if (prodHit) return prodHit
+  }
+  const key =
+    need.canonicalKey?.trim().toLowerCase() ||
+    normalizeCanonicalIngredientKey(need.name) ||
+    need.name.trim().toLowerCase()
+  if (key) {
+    const keyHit = index.byCanonicalKey.get(key)
+    if (keyHit) return keyHit
+  }
+  return null
+}
+
+/**
+ * Resolves the effective status of a weekly meal-plan need:
+ * - Any explicit user override in `meal_plan_need_states` always wins.
+ * - Otherwise, when Digital Pantry is enabled and the item is currently in stock (`percentRemaining > 0`),
+ *   defaults to `'have_it'` so it is automatically skipped when syncing to grocery lists.
+ * - Otherwise defaults to `'needed'`.
+ */
+export function resolveEffectiveNeedStatus<T extends 'needed' | 'have_it' | 'skipped'>(
+  explicitStatus: T | '' | null | undefined,
+  inPantry: boolean,
+  pantryEnabled: boolean,
+): T {
+  const normalized = typeof explicitStatus === 'string' ? explicitStatus.trim() : ''
+  if (normalized === 'needed' || normalized === 'have_it' || normalized === 'skipped') {
+    return normalized as T
+  }
+  if (pantryEnabled && inPantry) return 'have_it' as T
+  return 'needed' as T
+}
+
+export function inferPantryLocationFromAisle(
+  aisle: string | null | undefined,
+  name?: string | null,
+): 'fridge' | 'freezer' | 'pantry' | 'counter' {
+  const normAisle = (aisle ?? '').trim().toLowerCase()
+  const normName = (name ?? '').trim().toLowerCase()
+  if (normAisle.includes('frozen') || /\bfrozen\b|\bice cream\b/.test(normName)) {
+    return 'freezer'
+  }
+  if (
+    normAisle.includes('produce') ||
+    normAisle.includes('meat') ||
+    normAisle.includes('seafood') ||
+    normAisle.includes('dairy') ||
+    normAisle.includes('egg')
+  ) {
+    return 'fridge'
+  }
+  return 'pantry'
+}

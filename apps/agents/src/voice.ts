@@ -1,3 +1,5 @@
+import { eq } from 'drizzle-orm'
+import { households } from '@meal-plan/db'
 import {
   hasValidCustomHeaders,
   sanitizeCustomHeaders,
@@ -97,6 +99,22 @@ export function createVoiceService(params: {
   const { providers, docsManager, runner } = params
   const browserClient = params.browserClient ?? new BrowserServiceClient()
   const foodLogTools = buildFoodLogTools({ enqueueSolidify: params.enqueueSolidify })
+
+  async function isHouseholdPantryEnabled(householdId?: string): Promise<boolean> {
+    if (!params.dbRuntime) return false
+    return await params.dbRuntime.runSafe(
+      async (db) => {
+        if (!isUuid(householdId)) return false
+        const [hh] = await db
+          .select({ pantryEnabled: households.pantryEnabled })
+          .from(households)
+          .where(eq(households.id, householdId))
+          .limit(1)
+        return Boolean(hh?.pantryEnabled)
+      },
+      () => Boolean(householdId && params.dbRuntime?.memory.householdPantryEnabled.get(householdId)),
+    )
+  }
 
   async function handleTranscribe(input: {
     audio: Uint8Array
@@ -257,6 +275,9 @@ export function createVoiceService(params: {
           .filter(([, on]) => Boolean(on))
           .map(([name]) => name),
     )
+    if (enabledToolSet.has('pantry_lookup') && !(await isHouseholdPantryEnabled(req.householdId))) {
+      enabledToolSet.delete('pantry_lookup')
+    }
     const allowedFetchUrls = new Set<string>(extractUrlsFromText(req.userMessage ?? ''))
     for (const rawUrl of req.allowedFetchUrls ?? []) {
       const normalized = normalizeUrlForAllowlist(rawUrl)
@@ -475,6 +496,11 @@ export function createVoiceService(params: {
     const enabledTools = Object.entries(agentCfg.enabledTools)
       .filter(([, on]) => Boolean(on))
       .map(([name]) => name)
+
+    const pantryToolIdx = enabledTools.indexOf('pantry_lookup')
+    if (pantryToolIdx !== -1 && !(await isHouseholdPantryEnabled(req.householdId))) {
+      enabledTools.splice(pantryToolIdx, 1)
+    }
 
     // Ensure `log_meal_capture` is available in voice sessions whenever food logging is enabled
     if (enabledTools.includes('log_food') && !enabledTools.includes('log_meal_capture')) {

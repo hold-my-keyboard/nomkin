@@ -4,6 +4,7 @@
     ChevronDown,
     ChevronRight,
     Loader2,
+    PackageCheck,
     Pencil,
     Plus,
     RefreshCw,
@@ -309,6 +310,11 @@
       {#if haveItItems.length > 0}
         <Badge tone="success">{haveItItems.length} have it</Badge>
       {/if}
+      {#if appState.pantryEnabled && (summary.pantryCoveredCount ?? 0) > 0}
+        <Badge tone="success">
+          <PackageCheck class="h-3 w-3" /> {summary.pantryCoveredCount} in pantry
+        </Badge>
+      {/if}
       {#if summary.onListCount > 0}
         <Badge tone="neutral">{summary.onListCount} on list</Badge>
       {/if}
@@ -494,6 +500,11 @@
                       {#if need.onShoppingList}
                         <Badge tone="success">On list</Badge>
                       {/if}
+                      {#if appState.pantryEnabled && need.inPantry}
+                        <Badge tone="warning">
+                          <PackageCheck class="h-2.5 w-2.5" /> In Pantry{need.pantryPercentRemaining != null ? ` · ${need.pantryPercentRemaining}%` : ''}
+                        </Badge>
+                      {/if}
                       {#if need.isStaple}
                         <Badge tone="neutral">Basic</Badge>
                       {/if}
@@ -563,9 +574,16 @@
               {@const isBusy = busyKeys.has(need.needKey)}
               <li class="flex items-center justify-between gap-2 px-3 py-2 opacity-80">
                 <div class="min-w-0">
-                  <p class="truncate font-medium text-fg line-through">
-                    {formatNeedQty(need)} {need.name}
-                  </p>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <p class="truncate font-medium text-fg line-through">
+                      {formatNeedQty(need)} {need.name}
+                    </p>
+                    {#if appState.pantryEnabled && need.inPantry}
+                      <Badge tone="success">
+                        <PackageCheck class="h-2.5 w-2.5" /> In Pantry{need.pantryPercentRemaining != null ? ` · ${need.pantryPercentRemaining}%` : ''}
+                      </Badge>
+                    {/if}
+                  </div>
                   <p class="text-[10px] text-muted truncate">{need.aisle}</p>
                 </div>
                 <button

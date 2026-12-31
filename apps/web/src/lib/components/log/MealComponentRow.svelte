@@ -10,6 +10,7 @@
     Loader2,
     Lock,
     Minus,
+    PackageCheck,
     Pencil,
     Plus,
     Search,
@@ -40,6 +41,7 @@
     type ResearchLogItemActivity,
     type ResearchLogItemStep,
   } from '$lib/client/meal-breakdown-api'
+  import { appState } from '$lib/client/state.svelte'
   import ProductThumb from '$lib/components/ProductThumb.svelte'
   import NomkinActor from '$lib/components/nomkin/NomkinActor.svelte'
 
@@ -131,6 +133,7 @@
     try {
       const list = await searchCatalogProductsRanked(term, {
         candidateProductIds: item.candidateProductIds,
+        includePantry: appState.pantryEnabled,
         limit: 8,
       })
       if (mySeq === searchSeq) {
@@ -864,6 +867,11 @@
                     <span class="truncate text-xs font-semibold text-fg">
                       {p.brand ? `${p.brand} ` : ''}{p.name}
                     </span>
+                    {#if match.inPantry}
+                      <span class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-success/15 px-1.5 py-0.5 text-[9px] font-semibold text-success">
+                        <PackageCheck class="h-2.5 w-2.5" /> Pantry
+                      </span>
+                    {/if}
                   </div>
                   <p class="truncate text-[10px] text-muted tabular-nums">
                     {p.servingSizeText || '1 serving'}

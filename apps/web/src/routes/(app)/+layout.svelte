@@ -23,6 +23,7 @@
     LogIn,
     LogOut,
     Menu,
+    Package,
     PackageSearch,
     RefreshCw,
     Settings,
@@ -101,6 +102,7 @@
       items: [
         { href: '/meals', label: 'Meal Planner', icon: ChefHat },
         { href: '/groceries', label: 'Grocery Lists', icon: ShoppingBasket },
+        ...(appState.pantryEnabled ? [{ href: '/pantry', label: 'Pantry', icon: Package }] : []),
         { href: '/catalog', label: 'Product Catalog', icon: PackageSearch },
         { href: '/stores', label: 'Local Stores', icon: Store },
       ],
@@ -123,6 +125,7 @@
     if (currentPath.startsWith('/glucose')) return 'Blood Sugar & Diabetes'
     if (currentPath.startsWith('/move')) return 'Move & Exercise'
     if (currentPath.startsWith('/quests')) return 'Quests & Habits'
+    if (currentPath.startsWith('/pantry')) return 'Digital Pantry'
     const exact = allNavItems.find((n) => n.href === currentPath)
     if (exact) return exact.label
     if (currentPath.startsWith('/meals/recipes/')) return 'Meal Planner'

@@ -130,6 +130,7 @@ export const GET: RequestHandler = async ({ locals, url }) => {
     const maxCalories = maxCaloriesParam ? Number(maxCaloriesParam) : null
     const minProtein = minProteinParam ? Number(minProteinParam) : null
     const maxMinutes = maxMinutesParam ? Number(maxMinutesParam) : null
+    const pantryReady = url.searchParams.get('pantryReady') === 'true'
     const boundOnly = url.searchParams.get('boundOnly') === 'true'
     const sort = url.searchParams.get('sort')?.trim() || 'newest'
     const limit = Math.max(1, Math.min(200, Number(url.searchParams.get('limit') ?? 60) || 60))
@@ -389,7 +390,15 @@ export const GET: RequestHandler = async ({ locals, url }) => {
 
     let hydrated = await hydrateRecipesForHousehold(db, matchedRows, householdId)
 
-    // Intersect household-private filters (boundOnly) strictly in app/Postgres layer
+    // Intersect household-private filters (pantryReady, boundOnly) strictly in app/Postgres layer
+    if (pantryReady) {
+      hydrated = hydrated.filter(
+        (r) =>
+          r.pantryCoverage !== null &&
+          r.pantryCoverage.totalNonStapleCount > 0 &&
+          r.pantryCoverage.inPantryCount >= r.pantryCoverage.totalNonStapleCount,
+      )
+    }
     if (boundOnly) {
       hydrated = hydrated.filter((r) => r.bindingCoverage.boundCount > 0)
     }

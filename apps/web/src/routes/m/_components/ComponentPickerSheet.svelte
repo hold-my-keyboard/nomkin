@@ -4,6 +4,7 @@
   import {
     CheckCircle2,
     Loader2,
+    PackageCheck,
     Plus,
     Search,
     Sparkles,
@@ -19,6 +20,7 @@
     type HydratedFoodLogItemDTO,
     type HydratedProductPreviewDTO,
   } from '$lib/client/meal-breakdown-api'
+  import { useMobileShell } from '../_lib/context.svelte'
   import { researchMobileProduct } from './product-api'
   import ProductThumb from '$lib/components/ProductThumb.svelte'
 
@@ -41,6 +43,8 @@
     onclose,
     onUpdated,
   }: Props = $props()
+
+  const shell = useMobileShell()
 
   let query = $state('')
   let results = $state<CatalogProductMatch[]>([])
@@ -66,6 +70,7 @@
     try {
       const list = await searchCatalogProductsRanked(term, {
         candidateProductIds: mode === 'swap' ? (targetItem?.candidateProductIds ?? []) : [],
+        includePantry: shell.pantryEnabled,
         limit: 16,
       })
       if (mySeq !== searchSeq) return
@@ -358,7 +363,11 @@
                     {prod.brand}
                   </span>
                 {/if}
-                {#if match.isCandidate}
+                {#if match.inPantry}
+                  <Badge tone="success" class="px-1.5 py-0 text-[10px]">
+                    <PackageCheck class="h-2.5 w-2.5" /> In Pantry{match.pantryPercentRemaining != null ? ` · ${match.pantryPercentRemaining}%` : ''}
+                  </Badge>
+                {:else if match.isCandidate}
                   <Badge tone="primary" class="px-1.5 py-0 text-[10px]">Suggested</Badge>
                 {/if}
               </div>

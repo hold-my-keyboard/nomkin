@@ -21,6 +21,7 @@ import type {
   MealPlanMemberTweak,
   NeedSourceProvenance,
   OfficialLabelNotice,
+  PantryLocationConfig,
   ProductKind,
   ProductStatus,
   ScaleReferenceKind,
@@ -120,6 +121,8 @@ export interface HouseholdDTO {
   maxTravelMiles: number
   shoppingBoundary?: ShoppingBoundaryDTO | null
   weeklyGroceryBudgetCents: number | null
+  pantryEnabled: boolean
+  pantryLocations?: PantryLocationConfig[]
   kitchenEquipment: string[]
   dinnerwareProfiles: DinnerwareProfile[]
 }
@@ -498,6 +501,21 @@ export interface VisionAnalyzeResponse {
   error?: string
 }
 
+export interface PantryItemDTO {
+  id: string
+  householdId: string
+  productId: string | null
+  canonicalKey?: string | null
+  name: string
+  location: string
+  stockRole: 'anchor' | 'flavor_multiplier' | 'smart_snack' | 'staple'
+  quantityText: string
+  percentRemaining: number
+  expiresAt: string | null
+  autoRestock: boolean
+  preferredStoreId: string | null
+}
+
 export type RecipeScope = 'global' | 'household'
 export type RecipeOriginType = 'original' | 'promoted' | 'imported_url' | 'ai_hunted' | 'forked' | 'from_log'
 export type RecipeMacroSource =
@@ -509,6 +527,7 @@ export type CookbookScope = 'global' | 'household' | 'personal'
 export type CookbookVisibility = 'private' | 'household' | 'shared_link' | 'public_homelab'
 export type HouseholdBindingSource =
   | 'user_selected'
+  | 'pantry_auto'
   | 'prior_binding'
   | 'catalog_auto'
   | 'ai_researched'
@@ -756,6 +775,11 @@ export interface MealPlanNeedDTO extends AggregatedMealPlanNeed {
   notes: string | null
   onShoppingList: boolean
   shoppingListIds: string[]
+  inPantry?: boolean
+  pantryItemId?: string | null
+  pantryItemName?: string | null
+  pantryPercentRemaining?: number | null
+  pantryQuantityText?: string | null
 }
 
 export type { GroceryAisle, NeedSourceProvenance }
@@ -764,6 +788,7 @@ export interface MealPlanNeedsSummaryDTO {
   totalCount: number
   neededCount: number
   haveItCount: number
+  pantryCoveredCount?: number
   onListCount: number
   unsentNeededCount: number
   estimatedTotalCents: number | null
@@ -1605,6 +1630,43 @@ export const api = {
     })
   },
 
+  // --- Pantry ---
+  async listPantry(): Promise<PantryItemDTO[]> {
+    const res = await request<{ items?: PantryItemDTO[] } | PantryItemDTO[]>('/api/pantry')
+    return Array.isArray(res) ? res : asArray<PantryItemDTO>(res.items)
+  },
+
+  createPantryItem(body: Partial<PantryItemDTO> & { name: string }) {
+    return request<{ ok: boolean; item: PantryItemDTO }>('/api/pantry', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  },
+
+  updatePantryItem(id: string, patch: Partial<PantryItemDTO>) {
+    return request<{ ok: boolean; item: PantryItemDTO }>(`/api/pantry/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    })
+  },
+
+  deletePantryItem(id: string) {
+    return request<{ ok: boolean }>(`/api/pantry/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  },
+
+  restockPantryFromGroceryList(body: { listId: string; clearChecked?: boolean }) {
+    return request<{
+      ok: boolean
+      restockedCount: number
+      createdCount: number
+      updatedCount: number
+      clearedCount: number
+    }>('/api/pantry/restock', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  },
+
   // --- Recipes, Meal Plans & Nutrition KB ---
   async listRecipes(q?: string): Promise<RecipeDTO[]> {
     const qs = q ? `?q=${encodeURIComponent(q)}` : ''
@@ -1686,6 +1748,7 @@ export const api = {
     weekStart: string
     days?: number
     notes?: string
+    prioritizePantry?: boolean
     kidFriendly?: boolean
     sessionOverrides?: AgentSessionOverrides
   }) {
