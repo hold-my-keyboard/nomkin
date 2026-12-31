@@ -22,11 +22,10 @@ export const GET: RequestHandler = async ({ locals }) => {
 
     const agents = AGENT_ROSTER.map((def) => {
       const saved = byId.get(def.id)
-      const defaultEnabledTools = Object.fromEntries(def.defaultTools.map((t) => [t, true]))
-      const enabledTools =
-        saved?.enabledTools && Object.keys(saved.enabledTools).length > 0
-          ? { ...defaultEnabledTools, ...saved.enabledTools }
-          : defaultEnabledTools
+      const savedTools = saved?.enabledTools
+      const enabledTools = Object.fromEntries(
+        def.defaultTools.map((t) => [t, savedTools && t in savedTools ? Boolean(savedTools[t]) : true]),
+      )
 
       return {
         agentId: def.id,

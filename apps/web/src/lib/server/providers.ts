@@ -1453,17 +1453,7 @@ export async function verifyProviderConnection(
       })
       const latencyMs = Date.now() - started
       if (!res.ok) {
-        let detail = ''
-        try {
-          const text = await res.text()
-          const parsed = JSON.parse(text) as { detail?: string; error?: { message?: string } }
-          detail = parsed.detail || parsed.error?.message || ''
-        } catch {
-          // Ignore non-JSON error bodies
-        }
-        const error = detail
-          ? `HTTP ${res.status} ${res.statusText}: ${detail}`
-          : `HTTP ${res.status} ${res.statusText}`
+        const error = await readHttpErrorDetail(res)
         return {
           ok: false,
           source: 'catalog',

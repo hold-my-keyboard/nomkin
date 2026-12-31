@@ -6,9 +6,9 @@ import { normalizeDiabetesProfile, type DiabetesProfile } from './diabetes'
  *
  * Translates structured member profile fields and optional free-text medical
  * notes into condition-free culinary exclusions, nutrient limits, and style
- * preferences. Web-capable agents (meal-planner, kitchen-chat, hunt_recipes)
- * receive ONLY these structured instructions — never raw medicalNotes,
- * raw allergies text, or diabetesProfileJson.
+ * preferences. Web-capable agents (meal-planner, hunt_recipes) receive ONLY
+ * these structured instructions — never raw medicalNotes, raw allergies text,
+ * or diabetesProfileJson.
  * ============================================================================ */
 
 export const DIETARY_LIMIT_DIRECTIONS = ['max', 'min', 'target'] as const

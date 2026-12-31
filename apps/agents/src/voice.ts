@@ -1,6 +1,7 @@
 import { eq } from 'drizzle-orm'
 import { households } from '@meal-plan/db'
 import {
+  AGENT_ROSTER,
   hasValidCustomHeaders,
   sanitizeCustomHeaders,
   synthesizeSpeech,
@@ -269,10 +270,15 @@ export function createVoiceService(params: {
       req.enabledToolNames === undefined
         ? await providers.getAgentConfig(agentIdForTools).catch(() => null)
         : null
+    const allowedDefaultToolsForCall = new Set<string>(
+      agentCfgForTools?.defaultTools ??
+        AGENT_ROSTER.find((r) => r.id === agentIdForTools)?.defaultTools ??
+        [],
+    )
     const enabledToolSet = new Set<string>(
       req.enabledToolNames ??
         Object.entries(agentCfgForTools?.enabledTools ?? {})
-          .filter(([, on]) => Boolean(on))
+          .filter(([name, on]) => Boolean(on) && allowedDefaultToolsForCall.has(name))
           .map(([name]) => name),
     )
     if (enabledToolSet.has('pantry_lookup') && !(await isHouseholdPantryEnabled(req.householdId))) {
@@ -493,8 +499,13 @@ export function createVoiceService(params: {
     }
     const agentId = req.agentId?.trim() || 'kitchen-chat'
     const agentCfg = (await providers.getAgentConfig(agentId)) ?? (await providers.getAgentConfig('kitchen-chat'))!
+    const allowedDefaultTools = new Set<string>(
+      agentCfg.defaultTools ??
+        AGENT_ROSTER.find((r) => r.id === agentCfg.agentId)?.defaultTools ??
+        [],
+    )
     const enabledTools = Object.entries(agentCfg.enabledTools)
-      .filter(([, on]) => Boolean(on))
+      .filter(([name, on]) => Boolean(on) && allowedDefaultTools.has(name))
       .map(([name]) => name)
 
     const pantryToolIdx = enabledTools.indexOf('pantry_lookup')

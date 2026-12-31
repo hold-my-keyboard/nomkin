@@ -61,7 +61,7 @@ describe('@meal-plan/agents', () => {
         speed: 'priority',
         decisionProviderId: 'typesafe-jev',
         decisionModelId: 'jev-1',
-        enabledTools: { import_recipe_url: false },
+        enabledTools: { hunt_recipes: false },
       }),
     })
     expect(putRes.status).toBe(200)
@@ -107,7 +107,7 @@ describe('@meal-plan/agents', () => {
     expect(putBody.agent.effort).toBe('xhigh')
     expect(putBody.agent.speed).toBe('priority')
     expect(putBody.agent.decisionProviderId).toBe('typesafe-jev')
-    expect(putBody.agent.enabledTools.import_recipe_url).toBe(false)
+    expect(putBody.agent.enabledTools.hunt_recipes).toBe(false)
     expect(putBody.agent.hasDbOverride).toBe(true)
 
     const badAgent = await ctx.app.request('/api/agents/nonexistent', {

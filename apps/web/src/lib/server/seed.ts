@@ -56,16 +56,19 @@ async function runSeed(): Promise<{ ok: boolean; seeded: boolean }> {
     )
     .onConflictDoNothing()
 
-  // 2b. Merge newly introduced defaultTools into existing agent_configs without overriding admin disables
+  // 2b. Sync defaultTools with existing agent_configs (add new defaults, prune removed tools, preserve admin disables)
   const existingConfigs = await db.select().from(agentConfigs)
   for (const agent of AGENT_ROSTER) {
     const existing = existingConfigs.find((c) => c.agentId === agent.id)
     if (!existing) continue
     const currentTools = (existing.enabledTools ?? {}) as Record<string, boolean>
-    let changed = false
-    const merged: Record<string, boolean> = { ...currentTools }
+    const defaultSet = new Set(agent.defaultTools)
+    let changed = Object.keys(currentTools).some((toolName) => !defaultSet.has(toolName))
+    const merged: Record<string, boolean> = {}
     for (const toolName of agent.defaultTools) {
-      if (!(toolName in merged)) {
+      if (toolName in currentTools) {
+        merged[toolName] = Boolean(currentTools[toolName])
+      } else {
         merged[toolName] = true
         changed = true
       }

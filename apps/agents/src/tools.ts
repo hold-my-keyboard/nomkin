@@ -108,7 +108,7 @@ import {
   normalizeImageCandidate,
   searchWebTool,
 } from './tools/web'
-import { isUrlAllowedInTurn, recordAllowedUrls, wrapUntrustedWebText } from './tools/web-safety'
+import { hasWebToolInTurn, isUrlAllowedInTurn, recordAllowedUrls, wrapUntrustedWebText } from './tools/web-safety'
 
 export type {
   LoggedItemSummary,
@@ -566,6 +566,39 @@ function collectProductUrls(items: readonly unknown[]): Array<string | null | un
   return urls
 }
 
+function wrapExternalCatalogProduct<
+  T extends {
+    name?: string | null
+    brand?: string | null
+    category?: string | null
+    servingSizeText?: string | null
+    ingredientsText?: string | null
+    allergens?: string[] | null
+  },
+>(product: T, source: string): T {
+  return {
+    ...product,
+    ...(typeof product.name === 'string' && product.name
+      ? { name: wrapUntrustedWebText(product.name, source) }
+      : {}),
+    ...(typeof product.brand === 'string' && product.brand
+      ? { brand: wrapUntrustedWebText(product.brand, source) }
+      : {}),
+    ...(typeof product.category === 'string' && product.category
+      ? { category: wrapUntrustedWebText(product.category, source) }
+      : {}),
+    ...(typeof product.servingSizeText === 'string' && product.servingSizeText
+      ? { servingSizeText: wrapUntrustedWebText(product.servingSizeText, source) }
+      : {}),
+    ...(typeof product.ingredientsText === 'string' && product.ingredientsText
+      ? { ingredientsText: wrapUntrustedWebText(product.ingredientsText, source) }
+      : {}),
+    ...(Array.isArray(product.allergens) && product.allergens.length > 0
+      ? { allergens: product.allergens.map((a) => wrapUntrustedWebText(a, source)) }
+      : {}),
+  }
+}
+
 const searchCatalogTool: RegisteredTool = {
   name: 'search_catalog',
   parameters: {
@@ -695,7 +728,7 @@ const searchCatalogTool: RegisteredTool = {
     }
 
     // 3. External fallback: Open Food Facts (barcode) and USDA FoodData Central (text)
-    if (args.includeExternal) {
+    if (args.includeExternal && hasWebToolInTurn(ctx)) {
       if (cleanUpc) {
         try {
           const off = await lookupOpenFoodFactsByBarcode(cleanUpc)
@@ -704,8 +737,14 @@ const searchCatalogTool: RegisteredTool = {
             return {
               ok: true,
               source: 'openfoodfacts',
+              untrustedWebData: true,
               count: 1,
-              products: [{ ...off, proteinPer100Kcal: proteinPer100Kcal({ calories: off.calories, proteinG: off.proteinG }) }],
+              products: [
+                {
+                  ...wrapExternalCatalogProduct(off, 'openfoodfacts'),
+                  proteinPer100Kcal: proteinPer100Kcal({ calories: off.calories, proteinG: off.proteinG }),
+                },
+              ],
             }
           }
         } catch {
@@ -725,9 +764,10 @@ const searchCatalogTool: RegisteredTool = {
             return {
               ok: true,
               source: 'usda',
+              untrustedWebData: true,
               count: filtered.length,
               products: filtered.map((u) => ({
-                ...u,
+                ...wrapExternalCatalogProduct(u, 'usda'),
                 proteinPer100Kcal: proteinPer100Kcal({ calories: u.calories, proteinG: u.proteinG }),
               })),
             }
