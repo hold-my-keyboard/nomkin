@@ -210,6 +210,9 @@ export function staffForJobType(jobType: string | null | undefined): NomkinStaff
 
 export function staffForToolName(toolName: string | null | undefined): NomkinStaffMember {
   const name = (toolName ?? '').trim().toLowerCase()
+  if (name === 'create_bug_report' || name === 'list_bug_reports') {
+    return NOMKIN_STAFF.bugReporter
+  }
   if (name === 'log_workout' || name === 'get_workouts' || name === 'suggest_workout' || name === 'log_body_metrics') {
     return NOMKIN_STAFF.coach
   }
@@ -385,6 +388,12 @@ export function routeIdleTips(pathname: string): readonly string[] {
 export function friendlyToolSpeech(toolName: string | null | undefined, detail?: string | null): string {
   const cleanDetail = (detail ?? '').trim()
   const name = (toolName ?? '').trim().toLowerCase()
+  if (name === 'create_bug_report') {
+    return 'Saving your bug report cleanly!'
+  }
+  if (name === 'list_bug_reports') {
+    return 'Checking open bug reports…'
+  }
   if (name === 'get_day_food_logs' || name === 'check_day_food_logs') {
     return 'Checking your food log & totals…'
   }

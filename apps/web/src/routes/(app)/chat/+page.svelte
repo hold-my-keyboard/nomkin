@@ -83,7 +83,7 @@
     id: 'kitchen-chat' | 'meal-planner' | 'store-scout' | 'fitness-coach' | 'quest-keeper' | 'bug-reporter'
     name: string
     role: string
-    staffId: 'chat' | 'chef' | 'shopper' | 'coach' | 'keeper'
+    staffId: 'chat' | 'chef' | 'shopper' | 'coach' | 'keeper' | 'bugReporter'
     cards: readonly StarterActionCard[]
   }
 
@@ -273,7 +273,7 @@
       id: 'bug-reporter',
       name: 'Dev',
       role: 'Report bugs & UX issues',
-      staffId: 'keeper',
+      staffId: 'bugReporter',
       cards: [
         {
           title: 'Report a Broken Feature',

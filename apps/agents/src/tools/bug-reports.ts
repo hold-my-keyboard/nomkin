@@ -65,35 +65,38 @@ const ListBugReportsArgsSchema = z.object({
   limit: z.number().int().min(1).max(50).default(15),
 })
 
-async function resolveReporterDisplayName(ctx: ToolExecutionContext): Promise<string | null> {
-  return await ctx.dbRuntime.runSafe<string | null>(
+async function resolveReporterMember(
+  ctx: ToolExecutionContext,
+): Promise<{ id: string | null; displayName: string | null }> {
+  return await ctx.dbRuntime.runSafe<{ id: string | null; displayName: string | null }>(
     async (db) => {
-      if (!isUuid(ctx.householdId)) return null
-      if (isUuid(ctx.memberId)) {
-        const [byMember] = await db
-          .select({ displayName: householdMembers.displayName })
-          .from(householdMembers)
-          .where(and(eq(householdMembers.householdId, ctx.householdId), eq(householdMembers.id, ctx.memberId)))
-          .limit(1)
-        if (byMember?.displayName) return byMember.displayName
-      }
+      if (!isUuid(ctx.householdId)) return { id: null, displayName: null }
       if (isUuid(ctx.userId)) {
         const [byUser] = await db
-          .select({ displayName: householdMembers.displayName })
+          .select({ id: householdMembers.id, displayName: householdMembers.displayName })
           .from(householdMembers)
           .where(and(eq(householdMembers.householdId, ctx.householdId), eq(householdMembers.userId, ctx.userId)))
           .limit(1)
-        if (byUser?.displayName) return byUser.displayName
+        if (byUser) return { id: byUser.id, displayName: byUser.displayName ?? null }
       }
-      return null
+      if (isUuid(ctx.memberId)) {
+        const [byMember] = await db
+          .select({ id: householdMembers.id, displayName: householdMembers.displayName })
+          .from(householdMembers)
+          .where(and(eq(householdMembers.householdId, ctx.householdId), eq(householdMembers.id, ctx.memberId)))
+          .limit(1)
+        if (byMember) return { id: byMember.id, displayName: byMember.displayName ?? null }
+      }
+      return { id: null, displayName: null }
     },
     () => {
       const mem = getAppWideMemoryStore(ctx.dbRuntime.memory)
       const members = [...mem.householdMembers.values()].filter((m) => m.householdId === ctx.householdId)
-      const byMember = ctx.memberId ? members.find((m) => m.id === ctx.memberId) : undefined
-      if (byMember?.displayName) return byMember.displayName
       const byUser = ctx.userId ? members.find((m) => m.userId === ctx.userId) : undefined
-      return byUser?.displayName ?? null
+      if (byUser) return { id: byUser.id, displayName: byUser.displayName ?? null }
+      const byMember = ctx.memberId ? members.find((m) => m.id === ctx.memberId) : undefined
+      if (byMember) return { id: byMember.id, displayName: byMember.displayName ?? null }
+      return { id: null, displayName: null }
     },
   )
 }
@@ -127,10 +130,11 @@ export const createBugReportTool: RegisteredTool = {
   async execute(rawArgs, ctx) {
     const args = CreateBugReportArgsSchema.parse(rawArgs ?? {})
     const householdId = ctx.householdId!
-    const reporterDisplayName = await resolveReporterDisplayName(ctx)
+    const reporter = await resolveReporterMember(ctx)
+    const reporterDisplayName = reporter.displayName
     const conversationId = isUuid(ctx.sessionId) ? ctx.sessionId : null
     const reporterUserId = isUuid(ctx.userId) ? ctx.userId : null
-    const reporterMemberId = isUuid(ctx.memberId) ? ctx.memberId : null
+    const reporterMemberId = isUuid(reporter.id) ? reporter.id : null
 
     type CreateBugReportResult =
       | {

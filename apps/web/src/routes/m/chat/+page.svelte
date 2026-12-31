@@ -30,7 +30,7 @@
     { id: 'quest-keeper', name: 'Tally', staffId: 'keeper', hint: 'Daily habits, streaks & checklists' },
     { id: 'meal-planner', name: 'Miso', staffId: 'chef', hint: 'Plan dinners & browse cookbooks' },
     { id: 'store-scout', name: 'Dash', staffId: 'shopper', hint: 'Local store deals & smart hauls' },
-    { id: 'bug-reporter', name: 'Dev', staffId: 'keeper', hint: 'Report bugs & UX issues' },
+    { id: 'bug-reporter', name: 'Dev', staffId: 'bugReporter', hint: 'Report bugs & UX issues' },
   ]
 
   let selectedAgentId = $state<(typeof CREW)[number]['id']>('kitchen-chat')
@@ -318,9 +318,6 @@
       if (seq !== loadSeq) return
       if (!httpRes.ok) {
         throw new Error(res.error || 'Could not reach crew right now.')
-      }
-      if (res.ok === false) {
-        throw new Error(res.error || 'Something went wrong.')
       }
       if (res.conversationId) {
         if (!conversationId) conversationOwnerId = shell.user?.id ?? null

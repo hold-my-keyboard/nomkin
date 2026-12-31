@@ -84,8 +84,11 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
           code: 'FORBIDDEN',
         })
       }
-      if (body.status !== undefined && ADMIN_TRIAGE_STATUSES.has(body.status)) {
-        throw new ApiError(403, 'Only site admins can set triage statuses', {
+      if (
+        body.status !== undefined &&
+        (ADMIN_TRIAGE_STATUSES.has(body.status) || body.status !== existing.status)
+      ) {
+        throw new ApiError(403, 'Only site admins can change bug report status', {
           code: 'FORBIDDEN',
         })
       }

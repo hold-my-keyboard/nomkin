@@ -115,7 +115,11 @@
     }
   }
 
-  async function handleStatusChange(report: BugReportDTO, nextStatus: BugReportStatus) {
+  async function handleStatusChange(
+    report: BugReportDTO,
+    nextStatus: BugReportStatus,
+    selectEl?: HTMLSelectElement,
+  ) {
     if (report.status === nextStatus) return
     busyIds = { ...busyIds, [report.id]: true }
     try {
@@ -123,6 +127,7 @@
       reports = reports.map((r) => (r.id === report.id ? res.bugReport : r))
       appState.pushToast(`Status updated to ${STATUS_LABELS[nextStatus]}`, 'success')
     } catch (err) {
+      if (selectEl) selectEl.value = report.status
       appState.pushToast(err instanceof Error ? err.message : 'Failed to update status', 'danger')
     } finally {
       const next = { ...busyIds }
@@ -277,8 +282,10 @@
                 aria-label={`Status for ${report.title}`}
                 value={report.status}
                 disabled={busy}
-                onchange={(e) =>
-                  void handleStatusChange(report, (e.currentTarget as HTMLSelectElement).value as BugReportStatus)}
+                onchange={(e) => {
+                  const sel = e.currentTarget as HTMLSelectElement
+                  void handleStatusChange(report, sel.value as BugReportStatus, sel)
+                }}
                 class="h-8 rounded-lg border border-border bg-surface-raised px-2.5 text-xs font-medium text-fg focus:outline-none focus:ring-2 focus:ring-primary/40 disabled:opacity-50"
               >
                 {#each BUG_REPORT_STATUSES as st (st)}
