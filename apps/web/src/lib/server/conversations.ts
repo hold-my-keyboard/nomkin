@@ -224,3 +224,23 @@ export async function prepareConversationTurn(
 
   return { conversationId, visibility, sender, userMessageAlreadyPersisted, userMessageId }
 }
+
+export async function rollbackPersistedUserMessage(
+  db: MealPlanDb,
+  conversationId: string,
+  userMessageId: string,
+): Promise<void> {
+  try {
+    await db
+      .delete(agentMessages)
+      .where(
+        and(
+          eq(agentMessages.id, userMessageId),
+          eq(agentMessages.conversationId, conversationId),
+          eq(agentMessages.role, 'user'),
+        ),
+      )
+  } catch {
+    // ignore rollback failure so the original error is never masked
+  }
+}

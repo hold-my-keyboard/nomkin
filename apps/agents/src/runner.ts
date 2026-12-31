@@ -847,7 +847,9 @@ export function createAgentRunner(params: {
         }
         const unreadCount = [...dbRuntime.memory.familyMessages.values()].filter((msg) => {
           if (msg.householdId !== hhId || msg.readAt) return false
-          const isForMe = msg.toMemberId === null || (Boolean(opts.memberId) && msg.toMemberId === opts.memberId)
+          const isForMe =
+            msg.toMemberId === null ||
+            (!isSharedHouseholdThread && Boolean(opts.memberId) && msg.toMemberId === opts.memberId)
           if (!isForMe) return false
           const isMine =
             (Boolean(opts.userId) && msg.fromUserId === opts.userId) ||
@@ -939,7 +941,7 @@ export function createAgentRunner(params: {
 
           const activeMemberId = resolvedMember?.id ?? (isUuid(opts.memberId) ? opts.memberId : null)
           const recipientConds: SQL[] = [isNull(familyMessages.toMemberId)]
-          if (activeMemberId) {
+          if (!isSharedHouseholdThread && activeMemberId) {
             recipientConds.push(eq(familyMessages.toMemberId, activeMemberId))
           }
           const unreadRows = await db
@@ -1209,7 +1211,16 @@ export function createAgentRunner(params: {
               sessionOverrides: (data.sessionOverrides ?? {}) as Record<string, unknown>,
               updatedAt: now,
             })
-            .where(eq(agentConversations.id, data.conversationId))
+            .where(
+              and(
+                eq(agentConversations.id, data.conversationId),
+                ...(isUuid(data.householdId) ? [eq(agentConversations.householdId, data.householdId)] : []),
+                or(
+                  eq(agentConversations.visibility, 'household'),
+                  ...(isUuid(data.userId) ? [eq(agentConversations.userId, data.userId)] : []),
+                ),
+              ),
+            )
             .returning({ id: agentConversations.id })
           if (!updated) return
         } else {
@@ -1266,6 +1277,35 @@ export function createAgentRunner(params: {
     )
   }
 
+  async function rollbackPrePersistedUserMessage(
+    conversationId: string,
+    userMessageId?: string | null,
+  ): Promise<void> {
+    if (!userMessageId) return
+    const memMsgs = dbRuntime.memory.messages.get(conversationId)
+    if (memMsgs) {
+      const next = memMsgs.filter((m) => !(m.id === userMessageId && m.role === 'user'))
+      if (next.length !== memMsgs.length) {
+        dbRuntime.memory.messages.set(conversationId, next)
+      }
+    }
+    await dbRuntime.runSafe(
+      async (db) => {
+        if (!isUuid(userMessageId) || !isUuid(conversationId)) return
+        await db
+          .delete(agentMessages)
+          .where(
+            and(
+              eq(agentMessages.id, userMessageId),
+              eq(agentMessages.conversationId, conversationId),
+              eq(agentMessages.role, 'user'),
+            ),
+          )
+      },
+      () => undefined,
+    )
+  }
+
   async function runTurn(req: AgentTurnRequest): Promise<AgentTurnResponse> {
     const conversationId = req.conversationId && req.conversationId.trim() ? req.conversationId.trim() : randomUUID()
     try {
@@ -1276,6 +1316,9 @@ export function createAgentRunner(params: {
       )
     } catch (err) {
       if (err instanceof ConversationLockTimeoutError) {
+        if (req.userMessageAlreadyPersisted && req.userMessageId) {
+          await rollbackPrePersistedUserMessage(conversationId, req.userMessageId)
+        }
         return {
           ok: false,
           httpStatus: 409,
@@ -1318,8 +1361,12 @@ export function createAgentRunner(params: {
           (convRow.householdId ?? null) !== (req.householdId ?? null) ||
           (convRow.visibility === 'private' && req.userId && convRow.userId !== req.userId)
         ) {
+          if (req.userMessageAlreadyPersisted && req.userMessageId) {
+            await rollbackPrePersistedUserMessage(conversationId, req.userMessageId)
+          }
           return {
             ok: false,
+            httpStatus: 403,
             conversationId,
             response: '',
             reasoning: '',
@@ -1337,8 +1384,12 @@ export function createAgentRunner(params: {
         }
         dbVisibilityOverride = convRow.visibility === 'household' ? 'household' : 'private'
       } else if (req.visibility === 'household' || req.userMessageAlreadyPersisted) {
+        if (req.userMessageAlreadyPersisted && req.userMessageId) {
+          await rollbackPrePersistedUserMessage(conversationId, req.userMessageId)
+        }
         return {
           ok: false,
+          httpStatus: 404,
           conversationId,
           response: '',
           reasoning: '',

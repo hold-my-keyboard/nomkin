@@ -2555,12 +2555,13 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
       const effectiveHouseholdId = ctx.householdId ?? 'default-household'
       const myMemberId = ctx.memberId ?? null
       const myUserId = ctx.userId ?? null
+      const isSharedHouseholdThread = ctx.conversationVisibility === 'household'
       const now = new Date()
 
       const canMarkRow = (row: StoredFamilyMessageRecord): boolean => {
         if (row.householdId !== effectiveHouseholdId) return false
         const isBroadcast = row.toMemberId === null
-        const isRecipient = myMemberId !== null && row.toMemberId === myMemberId
+        const isRecipient = !isSharedHouseholdThread && myMemberId !== null && row.toMemberId === myMemberId
         if (!isBroadcast && !isRecipient) return false
         const isMine =
           (myUserId !== null && row.fromUserId === myUserId) ||
@@ -2623,7 +2624,7 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
           }
 
           const recipientConds: SQL[] = [isNull(familyMessages.toMemberId)]
-          if (isUuid(myMemberId)) {
+          if (!isSharedHouseholdThread && isUuid(myMemberId)) {
             recipientConds.push(eq(familyMessages.toMemberId, myMemberId))
           }
           const candidates = await db

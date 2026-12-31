@@ -678,4 +678,147 @@ describe('Shared Family Chat (Agent Runner & Prompts)', () => {
     expect(turn3.ok).toBe(true)
     expect(callCount).toBe(2)
   })
+
+  test('unreadMessagesNote ignores private DMs in household threads and counts only broadcasts', async () => {
+    const { dbRuntime, runner } = makeTestEnv()
+    const now = new Date()
+    dbRuntime.memory.familyMessages.set('msg-broadcast-unread', {
+      id: 'msg-broadcast-unread',
+      householdId: HH_ID,
+      fromMemberId: MEMBER_RAH,
+      toMemberId: null,
+      fromUserId: USER_RAH,
+      senderKind: 'member',
+      category: 'note',
+      body: 'Family broadcast note',
+      linkedHref: null,
+      readAt: null,
+      createdAt: now,
+    })
+    dbRuntime.memory.familyMessages.set('msg-dm-unread-1', {
+      id: 'msg-dm-unread-1',
+      householdId: HH_ID,
+      fromMemberId: MEMBER_RAH,
+      toMemberId: MEMBER_AARON,
+      fromUserId: USER_RAH,
+      senderKind: 'member',
+      category: 'note',
+      body: 'Private DM 1 to Aaron',
+      linkedHref: null,
+      readAt: null,
+      createdAt: new Date(now.getTime() + 1000),
+    })
+    dbRuntime.memory.familyMessages.set('msg-dm-unread-2', {
+      id: 'msg-dm-unread-2',
+      householdId: HH_ID,
+      fromMemberId: MEMBER_RAH,
+      toMemberId: MEMBER_AARON,
+      fromUserId: USER_RAH,
+      senderKind: 'member',
+      category: 'note',
+      body: 'Private DM 2 to Aaron',
+      linkedHref: null,
+      readAt: null,
+      createdAt: new Date(now.getTime() + 2000),
+    })
+
+    const sharedValues = await runner.buildHouseholdTemplateValues({
+      householdId: HH_ID,
+      memberId: MEMBER_AARON,
+      userId: USER_AARON,
+      agentId: 'kitchen-chat',
+      visibility: 'household',
+    })
+    expect(sharedValues.unreadMessagesNote).toBe('1 unread family message')
+
+    const privateValues = await runner.buildHouseholdTemplateValues({
+      householdId: HH_ID,
+      memberId: MEMBER_AARON,
+      userId: USER_AARON,
+      agentId: 'kitchen-chat',
+      visibility: 'private',
+    })
+    expect(privateValues.unreadMessagesNote).toBe('3 unread family messages')
+  })
+
+  test('mark_family_message_read ignores private DMs in household threads', async () => {
+    const { dbRuntime, docsManager, providers, runner } = makeTestEnv()
+    const now = new Date()
+    dbRuntime.memory.familyMessages.set('msg-broadcast', {
+      id: 'msg-broadcast',
+      householdId: HH_ID,
+      fromMemberId: MEMBER_RAH,
+      toMemberId: null,
+      fromUserId: USER_RAH,
+      senderKind: 'member',
+      category: 'note',
+      body: 'Shared broadcast',
+      linkedHref: null,
+      readAt: null,
+      createdAt: now,
+    })
+    dbRuntime.memory.familyMessages.set('msg-dm-private', {
+      id: 'msg-dm-private',
+      householdId: HH_ID,
+      fromMemberId: MEMBER_RAH,
+      toMemberId: MEMBER_AARON,
+      fromUserId: USER_RAH,
+      senderKind: 'member',
+      category: 'note',
+      body: 'Secret private DM',
+      linkedHref: null,
+      readAt: null,
+      createdAt: new Date(now.getTime() + 1000),
+    })
+
+    const makeCtx = (conversationVisibility: 'private' | 'household'): ToolExecutionContext => ({
+      dbRuntime,
+      providers,
+      browserClient: new BrowserServiceClient(),
+      docsManager,
+      runner,
+      householdId: HH_ID,
+      userId: USER_AARON,
+      memberId: MEMBER_AARON,
+      sessionId: 'test-session',
+      conversationVisibility,
+      collectedProductCards: [],
+      collectedLoggedItems: [],
+      trace: [],
+    })
+
+    // Explicit messageId targeting a private DM fails in a household thread and leaves it unread
+    const singleShared = await dispatchTool(
+      'mark_family_message_read',
+      { messageId: 'msg-dm-private' },
+      makeCtx('household'),
+    )
+    expect(singleShared.ok).toBe(false)
+    expect(dbRuntime.memory.familyMessages.get('msg-dm-private')?.readAt).toBeNull()
+
+    // Bulk markAll in a household thread marks only the broadcast and leaves the private DM unread
+    const bulkShared = await dispatchTool(
+      'mark_family_message_read',
+      { markAll: true },
+      makeCtx('household'),
+    )
+    expect(bulkShared.ok).toBe(true)
+    const bulkSharedRaw = bulkShared.raw as { markedCount: number; markedIds: string[] }
+    expect(bulkSharedRaw.markedCount).toBe(1)
+    expect(bulkSharedRaw.markedIds).toEqual(['msg-broadcast'])
+    expect(dbRuntime.memory.familyMessages.get('msg-broadcast')?.readAt).not.toBeNull()
+    expect(dbRuntime.memory.familyMessages.get('msg-dm-private')?.readAt).toBeNull()
+
+    // In a private thread, the private DM can be marked read normally
+    const bulkPrivate = await dispatchTool(
+      'mark_family_message_read',
+      { markAll: true },
+      makeCtx('private'),
+    )
+    expect(bulkPrivate.ok).toBe(true)
+    const bulkPrivateRaw = bulkPrivate.raw as { markedCount: number; markedIds: string[] }
+    expect(bulkPrivateRaw.markedCount).toBe(1)
+    expect(bulkPrivateRaw.markedIds).toEqual(['msg-dm-private'])
+    expect(dbRuntime.memory.familyMessages.get('msg-dm-private')?.readAt).not.toBeNull()
+  })
 })

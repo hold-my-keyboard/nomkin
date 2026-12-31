@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto'
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
+import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import { eq } from 'drizzle-orm'
 import { z } from 'zod'
 import { foodLogs } from '@meal-plan/db'
@@ -468,10 +469,8 @@ export function createAgentsApp(options?: CreateAgentsAppOptions) {
       allowedTools: parsed.data.allowedTools,
     })
 
-    if (result.httpStatus === 409) {
-      return c.json(result, 409)
-    }
-    return c.json(result)
+    const status = result.httpStatus && result.httpStatus >= 400 ? result.httpStatus : 200
+    return c.json(result, status as ContentfulStatusCode)
   })
 
   app.post('/api/agents/:agentId/turn/stream', async (c) => {

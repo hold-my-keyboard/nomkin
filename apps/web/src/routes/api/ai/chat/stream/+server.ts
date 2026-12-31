@@ -3,7 +3,7 @@ import { isBackgroundAgent } from '@meal-plan/ai'
 import { z } from 'zod'
 import { requireHousehold } from '$lib/server/auth'
 import { publishConversationEvent } from '$lib/server/conversation-events'
-import { prepareConversationTurn } from '$lib/server/conversations'
+import { prepareConversationTurn, rollbackPersistedUserMessage } from '$lib/server/conversations'
 import { getDb } from '$lib/server/db'
 import { getAgentsAuthHeaders, getAgentsUrl } from '$lib/server/env'
 import { ApiError, handleApiError, parseJsonBody } from '$lib/server/http'
@@ -109,11 +109,17 @@ export const POST: RequestHandler = async ({ locals, request }) => {
         ...(conversationVisibility === 'household' ? {} : { signal: request.signal }),
       })
     } catch (err) {
+      if (userMessageAlreadyPersisted && conversationId && userMessageId) {
+        await rollbackPersistedUserMessage(getDb(), conversationId, userMessageId)
+      }
       emitTurnDone()
       throw err
     }
 
     if (!upstreamRes.ok || !upstreamRes.body) {
+      if (userMessageAlreadyPersisted && conversationId && userMessageId) {
+        await rollbackPersistedUserMessage(getDb(), conversationId, userMessageId)
+      }
       emitTurnDone()
       const errText = await upstreamRes.text().catch(() => '')
       throw new ApiError(

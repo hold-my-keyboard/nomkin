@@ -10,6 +10,7 @@ import {
   isHouseholdOwner,
   prepareConversationTurn,
   resolveSenderProfile,
+  rollbackPersistedUserMessage,
 } from '../src/lib/server/conversations'
 import * as dbModule from '../src/lib/server/db'
 import { ApiError } from '../src/lib/server/http'
@@ -66,6 +67,8 @@ function createFakeDb(seed: {
     id: 'id',
     household_id: 'householdId',
     user_id: 'userId',
+    conversation_id: 'conversationId',
+    role: 'role',
   }
   const messages = seed.messages ?? []
 
@@ -175,13 +178,18 @@ function createFakeDb(seed: {
       return {
         where(expr: unknown) {
           const filters = extractEqFilters(expr)
-          const rows = table === agentConversations ? seed.conversations : []
-          const removed: ConversationRow[] = []
+          const rows: Record<string, unknown>[] =
+            table === agentConversations
+              ? (seed.conversations as unknown as Record<string, unknown>[])
+              : table === agentMessages
+                ? messages
+                : []
+          const removed: Record<string, unknown>[] = []
           for (let i = rows.length - 1; i >= 0; i--) {
             const row = rows[i]!
             const match = Object.entries(filters).every(([col, val]) => {
               const prop = columnMap[col] ?? col
-              return (row as Record<string, unknown>)[prop] === val
+              return row[prop] === val
             })
             if (match) {
               removed.push(row)
@@ -191,6 +199,9 @@ function createFakeDb(seed: {
           return {
             async returning() {
               return removed
+            },
+            then(resolve: (v: unknown) => void) {
+              resolve(removed)
             },
           }
         },
@@ -626,5 +637,50 @@ describe('Shared Family Chat — PR #25 regression fixes', () => {
     } finally {
       unsub()
     }
+  })
+
+  test('rollbackPersistedUserMessage removes only the matching user message and swallows db errors', async () => {
+    const conv = makeConversation({
+      id: '99999999-9999-4999-8999-999999999998',
+      visibility: 'household',
+    })
+    const messages: Record<string, unknown>[] = [
+      { id: 'msg-assistant', conversationId: conv.id, role: 'assistant', content: 'Earlier reply' },
+    ]
+    const db = createFakeDb({ conversations: [conv], members, messages })
+
+    const prepared = await prepareConversationTurn(db, {
+      user: { id: USER_MEMBER, isAdmin: false, name: 'Bill' },
+      householdId: HOUSEHOLD_A,
+      agentId: 'kitchen-chat',
+      conversationId: conv.id,
+      visibility: 'household',
+      message: 'Will this roll back?',
+    })
+    expect(prepared.userMessageAlreadyPersisted).toBe(true)
+    expect(prepared.userMessageId).toBeTruthy()
+    expect(messages).toHaveLength(2)
+
+    // Wrong conversation or non-user role must not be deleted
+    await rollbackPersistedUserMessage(db, '00000000-0000-4000-8000-000000000000', prepared.userMessageId!)
+    await rollbackPersistedUserMessage(db, conv.id, 'msg-assistant')
+    expect(messages).toHaveLength(2)
+
+    // Matching user message is deleted while assistant message stays
+    await rollbackPersistedUserMessage(db, conv.id, prepared.userMessageId!)
+    expect(messages).toHaveLength(1)
+    expect(messages[0]?.id).toBe('msg-assistant')
+
+    // DB errors during rollback are swallowed so the original error is never masked
+    const throwingDb = {
+      delete() {
+        return {
+          where() {
+            return Promise.reject(new Error('db unavailable'))
+          },
+        }
+      },
+    } as unknown as MealPlanDb
+    await expect(rollbackPersistedUserMessage(throwingDb, conv.id, 'msg-any')).resolves.toBeUndefined()
   })
 })

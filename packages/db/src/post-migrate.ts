@@ -134,6 +134,16 @@ async function ensureUnconditionalPgObjects(sql: postgres.Sql): Promise<void> {
   `.catch(() => {})
 
   await sql`
+    UPDATE agent_messages am
+    SET sender_user_id = ac.user_id
+    FROM agent_conversations ac
+    WHERE am.conversation_id = ac.id
+      AND am.role = 'user'
+      AND am.sender_user_id IS NULL
+      AND ac.user_id IS NOT NULL
+  `.catch(() => {})
+
+  await sql`
     ALTER TABLE agent_messages
     ADD COLUMN IF NOT EXISTS sender_member_id uuid REFERENCES household_members(id) ON DELETE SET NULL
   `.catch(() => {})

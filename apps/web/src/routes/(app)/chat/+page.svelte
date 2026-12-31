@@ -1222,10 +1222,11 @@
   function isOwnMessage(msg: AgentMessageDTO): boolean {
     if (!appState.user) return true
     if (msg.senderUserId) return msg.senderUserId === appState.user.id
-    if (msg.senderMemberId && appState.currentUserMember?.id) {
-      return msg.senderMemberId === appState.currentUserMember.id
+    if (msg.senderMemberId) {
+      return Boolean(appState.currentUserMember?.id && msg.senderMemberId === appState.currentUserMember.id)
     }
-    return activeVisibility !== 'household' || !msg.senderDisplayName
+    if (activeVisibility !== 'household') return true
+    return Boolean(activeConversation?.userId && activeConversation.userId === appState.user?.id)
   }
 
   function senderLabel(msg: AgentMessageDTO): string {

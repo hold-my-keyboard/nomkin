@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { callAgentsJson } from '$lib/server/agents-proxy'
 import { requireHousehold } from '$lib/server/auth'
 import { publishConversationEvent } from '$lib/server/conversation-events'
-import { prepareConversationTurn } from '$lib/server/conversations'
+import { prepareConversationTurn, rollbackPersistedUserMessage } from '$lib/server/conversations'
 import { getDb } from '$lib/server/db'
 import { ApiError, apiError, apiOk, handleApiError, parseJsonBody } from '$lib/server/http'
 import { householdScope } from '$lib/server/providers'
@@ -67,6 +67,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
       body.timeZone ?? body.timezone ?? request.headers.get('x-timezone')?.trim() ?? undefined
 
     let agentRes: Awaited<ReturnType<typeof callAgentsJson<Record<string, unknown>>>>
+    let shouldRollback = false
     try {
       agentRes = await callAgentsJson<Record<string, unknown>>(
         `/api/agents/${encodeURIComponent(body.agentId)}/turn`,
@@ -92,7 +93,19 @@ export const POST: RequestHandler = async ({ locals, request }) => {
           timeoutMs: 120_000,
         },
       )
+      if (
+        !agentRes.ok ||
+        (agentRes.data?.ok === false && !String(agentRes.data?.response ?? '').trim())
+      ) {
+        shouldRollback = true
+      }
+    } catch (err) {
+      shouldRollback = true
+      throw err
     } finally {
+      if (shouldRollback && userMessageAlreadyPersisted && conversationId && userMessageId) {
+        await rollbackPersistedUserMessage(getDb(), conversationId, userMessageId)
+      }
       if (conversationVisibility === 'household' && conversationId) {
         publishConversationEvent({
           type: 'turn_done',

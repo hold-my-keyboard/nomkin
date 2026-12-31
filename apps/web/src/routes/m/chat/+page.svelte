@@ -252,10 +252,11 @@
   function isOwnMessage(m: MobileChatMessage): boolean {
     if (!shell.user) return true
     if (m.senderUserId) return m.senderUserId === shell.user.id
-    if (m.senderMemberId && shell.currentUserMember?.id) {
-      return m.senderMemberId === shell.currentUserMember.id
+    if (m.senderMemberId) {
+      return Boolean(shell.currentUserMember?.id && m.senderMemberId === shell.currentUserMember.id)
     }
-    return visibility !== 'household' || !m.senderDisplayName
+    if (visibility !== 'household') return true
+    return conversationOwnerId !== null && conversationOwnerId === shell.user?.id
   }
 
   function senderLabel(m: MobileChatMessage): string {
@@ -316,6 +317,13 @@
         if (!conversationId) conversationOwnerId = shell.user?.id ?? null
         conversationId = res.conversationId
         if (visibility === 'household') void refreshFamilyThreads()
+      }
+      if (res.ok === false) {
+        turnFailed = true
+        const partial = res.response?.trim()
+        const errText = res.error?.trim() || 'Could not reach crew right now.'
+        messages = [...messages, { role: 'assistant', text: partial ? `${partial}\n\n${errText}` : errText }]
+        return
       }
       const reply = res.response?.trim() || 'Done!'
       messages = [...messages, { role: 'assistant', text: reply }]
