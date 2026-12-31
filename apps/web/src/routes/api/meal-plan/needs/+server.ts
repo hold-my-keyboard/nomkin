@@ -1,11 +1,5 @@
 import type { RequestHandler } from './$types'
-import { households, mealPlanNeedStates, pantryItems } from '@meal-plan/db'
-import {
-  buildPantryStockIndex,
-  matchPantryItemForNeed,
-  resolveEffectiveNeedStatus,
-  type PantryStockIndex,
-} from '@meal-plan/domain'
+import { households, mealPlanNeedStates } from '@meal-plan/db'
 import { and, eq, inArray } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireHousehold } from '$lib/server/auth'
@@ -17,7 +11,6 @@ import {
   computeMealPlanNeeds,
   getCurrentMondayIso,
 } from '$lib/server/meal-plan-needs'
-import { isHouseholdPantryEnabled } from '$lib/server/pantry'
 
 const NeedUpdateItemSchema = z.object({
   needKey: z.string().trim().min(1, 'needKey is required').max(300),
@@ -75,23 +68,6 @@ export const GET: RequestHandler = async ({ locals, url }) => {
   }
 }
 
-function parseNeedKeyForPantry(needKey: string): {
-  productId: string | null
-  canonicalKey: string | null
-  name: string
-} {
-  if (needKey.startsWith('product:')) {
-    const productId = needKey.slice('product:'.length).split(':')[0] || null
-    return { productId, canonicalKey: null, name: '' }
-  }
-  if (needKey.startsWith('key:')) {
-    const rest = needKey.slice('key:'.length)
-    const canonicalKey = rest.replace(/:(?:unitless|mass|volume|count|unit:[^:]+)$/, '') || null
-    return { productId: null, canonicalKey, name: canonicalKey ?? '' }
-  }
-  return { productId: null, canonicalKey: null, name: needKey }
-}
-
 export const PATCH: RequestHandler = async ({ locals, request }) => {
   try {
     const { householdId } = await requireHousehold(locals)
@@ -125,44 +101,13 @@ export const PATCH: RequestHandler = async ({ locals, request }) => {
       )
 
     const existingByKey = new Map(existingRows.map((r) => [r.needKey, r]))
-    const needsPantryDefaultLookup = updates.some(
-      (u) => u.status === undefined && !existingByKey.has(u.needKey),
-    )
-    let pantryEnabled = false
-    let pantryIndex: PantryStockIndex | null = null
-    if (needsPantryDefaultLookup) {
-      pantryEnabled = await isHouseholdPantryEnabled(db, householdId)
-      if (pantryEnabled) {
-        const hhPantryRows = await db
-          .select({
-            id: pantryItems.id,
-            productId: pantryItems.productId,
-            canonicalKey: pantryItems.canonicalKey,
-            name: pantryItems.name,
-            quantityText: pantryItems.quantityText,
-            percentRemaining: pantryItems.percentRemaining,
-          })
-          .from(pantryItems)
-          .where(eq(pantryItems.householdId, householdId))
-        pantryIndex = buildPantryStockIndex(hhPantryRows)
-      }
-    }
-
     const now = new Date()
     const savedRows: Array<typeof mealPlanNeedStates.$inferSelect> = []
 
     await db.transaction(async (tx) => {
       for (const u of updates) {
         const prev = existingByKey.get(u.needKey)
-        const inPantry =
-          u.status === undefined && !prev && pantryEnabled && pantryIndex
-            ? Boolean(matchPantryItemForNeed(parseNeedKeyForPantry(u.needKey), pantryIndex))
-            : false
-        const insertStatus = resolveEffectiveNeedStatus(
-          u.status ?? prev?.status,
-          inPantry,
-          pantryEnabled,
-        )
+        const insertStatus = (u.status ?? prev?.status ?? '') as typeof mealPlanNeedStates.$inferInsert.status
         const nextAdjustedQty =
           u.adjustedQuantity !== undefined ? u.adjustedQuantity : (prev?.adjustedQuantity ?? null)
         const nextAdjustedUnit =
