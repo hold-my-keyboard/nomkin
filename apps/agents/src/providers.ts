@@ -440,7 +440,12 @@ export function createProviderManager(
   ): AgentEffectiveConfig {
     const defaultToolMap: Record<string, boolean> = {}
     for (const tool of role.defaultTools) defaultToolMap[tool] = true
-    const enabledTools = { ...defaultToolMap, ...(dbRow?.enabledTools ?? {}) }
+    const enabledTools: Record<string, boolean> = { ...defaultToolMap }
+    for (const [tool, enabled] of Object.entries(dbRow?.enabledTools ?? {})) {
+      if (tool in defaultToolMap && typeof enabled === 'boolean') {
+        enabledTools[tool] = enabled
+      }
+    }
 
     return {
       id: role.id,

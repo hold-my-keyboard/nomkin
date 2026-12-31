@@ -869,10 +869,15 @@ describe('Capabilities API, Voice Session gating & Transcribe prompt alignment',
 
     try {
       const seenUrls: string[] = []
-      fetchSpy = spyOn(globalThis, 'fetch').mockImplementation((async (input: string | URL | Request) => {
+      let codexRequestInit: RequestInit | undefined
+      fetchSpy = spyOn(globalThis, 'fetch').mockImplementation((async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
         seenUrls.push(url)
         if (url.endsWith('/codex/responses')) {
+          codexRequestInit = init
           return new Response('Unauthorized', { status: 401, statusText: 'Unauthorized' })
         }
         if (url.endsWith('/systemone')) {
@@ -908,6 +913,18 @@ describe('Capabilities API, Voice Session gating & Transcribe prompt alignment',
       expect(codexBody.verified).toBe(false)
       expect(seenUrls).toContain('https://chatgpt.com/backend-api/codex/responses')
       expect(rows.get('openai')?.verified).toBe(false)
+      const codexHeaders = codexRequestInit?.headers as Record<string, string> | undefined
+      expect(codexHeaders?.Accept).toBe('text/event-stream')
+      expect(codexHeaders?.['OpenAI-Beta']).toBe('responses=experimental')
+      expect(codexHeaders?.['chatgpt-account-id']).toBe('acct-1')
+      const codexPayload = JSON.parse(String(codexRequestInit?.body ?? '{}')) as {
+        stream?: boolean
+        store?: boolean
+        instructions?: string
+      }
+      expect(codexPayload.stream).toBe(true)
+      expect(codexPayload.store).toBe(false)
+      expect(codexPayload.instructions).toBeTruthy()
 
       // 2. Decision API probes /systemone
       const decRes = await handleTestAdminProvider(
@@ -956,6 +973,77 @@ describe('Capabilities API, Voice Session gating & Transcribe prompt alignment',
       if (prevDeepseek === undefined) delete process.env.DEEPSEEK_API_KEY
       else process.env.DEEPSEEK_API_KEY = prevDeepseek
     }
+  })
+
+  test('openai-codex-responses probe extracts structured JSON detail without [object Object] and caps oversized error bodies', async () => {
+    const encOAuth = encryptProviderSecret(
+      JSON.stringify({
+        access: 'codex-access-123',
+        refresh: 'codex-ref',
+        expires: Date.now() + 3600_000,
+        accountId: 'acct-1',
+      }),
+    )
+    const { adapter } = createFakeProviderDb([
+      {
+        id: 'openai',
+        lane: 'chat',
+        label: 'OpenAI',
+        runtimeApi: 'openai-codex-responses',
+        baseUrl: 'https://chatgpt.com/backend-api',
+        authMode: 'oauth',
+        encryptedSecret: encOAuth.encryptedSecret,
+        secretMask: encOAuth.secretMask,
+        oauthAccountEmail: 'user@openai.test',
+        oauthExpiresAt: new Date(Date.now() + 3600_000),
+        isCustom: false,
+        enabled: true,
+        verified: false,
+        lastTestedAt: null,
+        lastTestLatencyMs: null,
+        lastTestMessage: null,
+        lastTestError: null,
+        configJson: {},
+        updatedAt: new Date(),
+      },
+    ])
+    const deps: ProviderRouteDeps = { db: adapter }
+
+    let callCount = 0
+    fetchSpy = spyOn(globalThis, 'fetch').mockImplementation((async () => {
+      callCount += 1
+      if (callCount === 1) {
+        return new Response(
+          JSON.stringify({ detail: { code: 'bad', message: 'Invalid payload' } }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return new Response('x'.repeat(500), { status: 502 })
+    }) as unknown as typeof fetch)
+
+    const structuredRes = await handleTestAdminProvider(
+      adminLocals,
+      'openai',
+      new Request('http://localhost/api/admin/providers/openai/test', { method: 'POST', body: '{}' }),
+      deps,
+    )
+    const structuredBody = (await structuredRes.json()) as { reachable: boolean; error?: string }
+    expect(structuredBody.reachable).toBe(false)
+    expect(structuredBody.error).toBe('HTTP 400: Invalid payload')
+    expect(structuredBody.error).not.toContain('[object Object]')
+
+    const oversizedRes = await handleTestAdminProvider(
+      adminLocals,
+      'openai',
+      new Request('http://localhost/api/admin/providers/openai/test', { method: 'POST', body: '{}' }),
+      deps,
+    )
+    const oversizedBody = (await oversizedRes.json()) as { reachable: boolean; error?: string }
+    expect(oversizedBody.reachable).toBe(false)
+    expect(oversizedBody.error).toBeDefined()
+    expect(oversizedBody.error).not.toContain('[object Object]')
+    expect(oversizedBody.error!.startsWith('HTTP 502: ')).toBe(true)
+    expect(oversizedBody.error!.length).toBeLessThanOrEqual('HTTP 502: '.length + 240)
   })
 
   test('expired OAuth row without refresh evaluates configured: false (with refresh stays configured: true) and blank customHeaders evaluates configured: false', () => {

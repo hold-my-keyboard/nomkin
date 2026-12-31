@@ -504,6 +504,65 @@ export function buildDeterministicToolFallback(
       return `Listed **${count}** existing bug ${count === 1 ? 'report' : 'reports'} (no new bug report was saved):\n\n${lines}`
     }
 
+    if (lastSuccessfulTool.name === 'log_glucose_reading') {
+      if (r.ok === true) {
+        const reading = (r.reading && typeof r.reading === 'object' ? r.reading : r) as {
+          valueMgDl?: number
+          valueDisplay?: string
+          memberName?: string
+        }
+        const memberName =
+          typeof r.memberName === 'string' && r.memberName.trim()
+            ? r.memberName.trim()
+            : typeof reading.memberName === 'string' && reading.memberName.trim()
+              ? reading.memberName.trim()
+              : null
+        const valueLabel =
+          typeof reading.valueDisplay === 'string' && reading.valueDisplay.trim()
+            ? reading.valueDisplay.trim()
+            : typeof reading.valueMgDl === 'number'
+              ? `${reading.valueMgDl} mg/dL`
+              : 'your blood glucose reading'
+        const forMember = memberName ? ` for **${memberName}**` : ''
+        const alertText = typeof r.safetyAlert === 'string' && r.safetyAlert.trim() ? ` ${r.safetyAlert.trim()}` : ''
+        return `Logged blood glucose reading of **${valueLabel}**${forMember} in [Blood Sugar](/glucose).${alertText}`
+      }
+      const errText = typeof r.error === 'string' && r.error.trim() ? ` ${r.error.trim()}` : ''
+      return `No blood glucose reading was saved.${errText}`
+    }
+
+    if (lastSuccessfulTool.name === 'log_insulin_dose') {
+      if (r.ok === true) {
+        const log = (r.insulinLog && typeof r.insulinLog === 'object' ? r.insulinLog : r) as {
+          units?: number
+          insulinKind?: string
+          insulinType?: string
+          insulinName?: string | null
+          memberName?: string
+        }
+        const memberName =
+          typeof r.memberName === 'string' && r.memberName.trim()
+            ? r.memberName.trim()
+            : typeof log.memberName === 'string' && log.memberName.trim()
+              ? log.memberName.trim()
+              : null
+        const unitsLabel =
+          typeof log.units === 'number'
+            ? `${log.units} ${log.units === 1 ? 'unit' : 'units'}`
+            : 'insulin dose'
+        const insulinType =
+          (typeof log.insulinName === 'string' && log.insulinName.trim()) ||
+          (typeof log.insulinType === 'string' && log.insulinType.trim()) ||
+          (typeof log.insulinKind === 'string' && log.insulinKind.trim()) ||
+          ''
+        const typeSuffix = insulinType ? ` of ${insulinType}` : ''
+        const forMember = memberName ? ` for **${memberName}**` : ''
+        return `Logged **${unitsLabel}**${typeSuffix}${forMember} in [Blood Sugar](/glucose).`
+      }
+      const errText = typeof r.error === 'string' && r.error.trim() ? ` ${r.error.trim()}` : ''
+      return `No insulin dose was saved.${errText}`
+    }
+
     if (typeof r.immediateConfirmation === 'string' && r.immediateConfirmation.trim()) {
       return r.immediateConfirmation.trim()
     }
@@ -519,7 +578,7 @@ export function buildDeterministicToolFallback(
     return `Updated [${last.title}](/log?date=${encodeURIComponent(last.logDate)}&focus=${encodeURIComponent(last.id)}) (${Math.round(last.calories)} kcal, ${last.proteinG}g protein).`
   }
 
-  return "Done — let me know what you'd like to do next!"
+  return 'I could not finish that response. Please check your log or try again.'
 }
 
 interface HouseholdMemberContextLike {
@@ -1492,14 +1551,17 @@ export function createAgentRunner(params: {
     const speed: AgentSpeed = overrides.speed ?? agentConfig.speed
     const maxSteps = Math.max(1, Math.min(12, req.maxSteps ?? 8))
 
-    // Merge tool toggles: roster defaults (auto-enabled unless explicitly false) -> DB config -> live per-session overrides -> optional explicit allowedTools filter
+    // Merge tool toggles: roster defaults (auto-enabled unless explicitly false) -> DB config (only keys in role.defaultTools) -> live per-session overrides -> optional explicit allowedTools filter
     const rosterDefaults = AGENT_ROSTER.find((r) => r.id === req.agentId)?.defaultTools ?? []
+    const rosterDefaultSet = new Set<string>(rosterDefaults)
     const mergedToolMap: Record<string, boolean> = {}
     for (const toolName of rosterDefaults) {
       mergedToolMap[toolName] = true
     }
     for (const [toolName, enabled] of Object.entries(agentConfig.enabledTools ?? {})) {
-      if (typeof enabled === 'boolean') mergedToolMap[toolName] = enabled
+      if (rosterDefaultSet.has(toolName) && typeof enabled === 'boolean') {
+        mergedToolMap[toolName] = enabled
+      }
     }
     for (const [toolName, enabled] of Object.entries(req.sessionOverrides?.tools ?? {})) {
       if (typeof enabled === 'boolean') mergedToolMap[toolName] = enabled
@@ -1983,9 +2045,13 @@ export function createAgentRunner(params: {
             candidateMsg = await providers.models.completeSimple(resolved.piModel, piContext, streamOpts)
           }
 
-          if (candidateMsg.stopReason === 'error') {
-            const errMsg = candidateMsg.errorMessage || 'Model request failed.'
-            if (attempt < 2 && isTransientErrorText(errMsg)) {
+          if (candidateMsg.stopReason === 'error' || candidateMsg.stopReason === 'aborted') {
+            const errMsg =
+              candidateMsg.errorMessage ||
+              (candidateMsg.stopReason === 'aborted'
+                ? 'The model took too long to answer.'
+                : 'Model request failed.')
+            if (attempt < 2 && candidateMsg.stopReason === 'error' && isTransientErrorText(errMsg)) {
               await new Promise((r) => setTimeout(r, retryBaseDelayMs * 2 ** attempt))
               continue
             }
@@ -2267,9 +2333,21 @@ export function createAgentRunner(params: {
       }
     }
 
-    // Bulletproof empty-response guard: if the tool loop ended with no visible reply and no error,
+    const ranAnyTool = Boolean(
+      lastSuccessfulTool ||
+      collectedLoggedItems.length > 0 ||
+      collectedFamilyMessages.length > 0 ||
+      trace.some((entry) => entry.kind === 'tool'),
+    )
+
+    if (!finalResponseText.trim() && !lastError && !ranAnyTool) {
+      lastError =
+        'The AI model returned an empty response and did not run any actions. Nothing was saved. Try again.'
+    }
+
+    // Bulletproof empty-response guard: if tools ran and the loop ended with no visible reply and no error,
     // run ONE final no-tools synthesis turn so the model always gives a direct human answer.
-    if (!finalResponseText.trim() && !lastError) {
+    if (!finalResponseText.trim() && !lastError && ranAnyTool) {
       const synthStep = stepsExecuted + 1
       messages.push({
         role: 'user',
@@ -2319,7 +2397,7 @@ export function createAgentRunner(params: {
           synthMsg = await providers.models.completeSimple(resolved.piModel, synthContext, synthOpts)
         }
 
-        if (synthMsg.stopReason !== 'error') {
+        if (synthMsg.stopReason !== 'error' && synthMsg.stopReason !== 'aborted') {
           if (synthMsg.usage?.totalTokens > 0) {
             latestContextTokens = synthMsg.usage.totalTokens
           }

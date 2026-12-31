@@ -48,7 +48,10 @@ export const GET: RequestHandler = async ({ locals, params }) => {
       saved = undefined
     }
 
-    const defaultEnabledTools = Object.fromEntries(def.defaultTools.map((t) => [t, true]))
+    const savedTools = saved?.enabledTools
+    const enabledTools = Object.fromEntries(
+      def.defaultTools.map((t) => [t, savedTools && t in savedTools ? Boolean(savedTools[t]) : true]),
+    )
     return apiOk({
       agent: {
         agentId: def.id,
@@ -64,10 +67,7 @@ export const GET: RequestHandler = async ({ locals, params }) => {
         speed: saved?.speed ?? def.defaultSpeed,
         decisionProviderId: saved?.decisionProviderId ?? null,
         decisionModelId: saved?.decisionModelId ?? null,
-        enabledTools:
-          saved?.enabledTools && Object.keys(saved.enabledTools).length > 0
-            ? { ...defaultEnabledTools, ...saved.enabledTools }
-            : defaultEnabledTools,
+        enabledTools,
         updatedAt: saved?.updatedAt ? saved.updatedAt.toISOString() : null,
       },
     })
@@ -94,7 +94,10 @@ export const PUT: RequestHandler = async ({ locals, params, request }) => {
       .where(eq(agentConfigs.agentId, agentId))
       .limit(1)
 
-    const defaultToolsMap = Object.fromEntries(def.defaultTools.map((t) => [t, true]))
+    const sourceTools = body.enabledTools !== undefined ? body.enabledTools : existing?.enabledTools
+    const nextEnabledTools = Object.fromEntries(
+      def.defaultTools.map((t) => [t, sourceTools && t in sourceTools ? Boolean(sourceTools[t]) : true]),
+    )
     const nextProviderId = (body.providerId ?? existing?.providerId ?? def.defaultProvider).trim()
     let nextModelId = nextProviderId
       ? (body.modelId ?? existing?.modelId ?? def.defaultModel).trim()
@@ -158,12 +161,7 @@ export const PUT: RequestHandler = async ({ locals, params, request }) => {
         body.decisionModelId !== undefined
           ? body.decisionModelId
           : (existing?.decisionModelId ?? null),
-      enabledTools:
-        body.enabledTools !== undefined
-          ? body.enabledTools
-          : existing?.enabledTools && Object.keys(existing.enabledTools).length > 0
-            ? existing.enabledTools
-            : defaultToolsMap,
+      enabledTools: nextEnabledTools,
       updatedAt: new Date(),
     }
 
