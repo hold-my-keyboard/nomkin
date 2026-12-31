@@ -88,6 +88,7 @@ const TurnBodySchema = z.object({
     .optional(),
   sessionOverrides: z.record(z.string(), z.unknown()).optional(),
   visibility: z.enum(['private', 'household']).optional(),
+  userMessageAlreadyPersisted: z.boolean().optional(),
   senderUserId: z.string().nullable().optional(),
   senderMemberId: z.string().nullable().optional(),
   senderDisplayName: z.string().max(120).nullable().optional(),
@@ -456,6 +457,7 @@ export function createAgentsApp(options?: CreateAgentsAppOptions) {
       attachments: parsed.data.attachments as AgentTurnAttachment[] | undefined,
       sessionOverrides: parsed.data.sessionOverrides as AgentSessionOverrides | undefined,
       visibility: parsed.data.visibility,
+      userMessageAlreadyPersisted: parsed.data.userMessageAlreadyPersisted,
       senderUserId: parsed.data.senderUserId ?? null,
       senderMemberId: parsed.data.senderMemberId ?? null,
       senderDisplayName: parsed.data.senderDisplayName ?? null,
@@ -464,6 +466,9 @@ export function createAgentsApp(options?: CreateAgentsAppOptions) {
       allowedTools: parsed.data.allowedTools,
     })
 
+    if (result.httpStatus === 409) {
+      return c.json(result, 409)
+    }
     return c.json(result)
   })
 
@@ -518,6 +523,7 @@ export function createAgentsApp(options?: CreateAgentsAppOptions) {
             attachments: parsed.data.attachments as AgentTurnAttachment[] | undefined,
             sessionOverrides: parsed.data.sessionOverrides as AgentSessionOverrides | undefined,
             visibility: parsed.data.visibility,
+            userMessageAlreadyPersisted: parsed.data.userMessageAlreadyPersisted,
             senderUserId: parsed.data.senderUserId ?? null,
             senderMemberId: parsed.data.senderMemberId ?? null,
             senderDisplayName: parsed.data.senderDisplayName ?? null,

@@ -942,6 +942,81 @@
   })
 
   let pendingSseRefresh = false
+  let turnGeneration = 0
+
+  function abortActiveTurn() {
+    turnGeneration++
+    pendingSseRefresh = false
+    if (activeStreamAbort) {
+      activeStreamAbort.abort()
+      activeStreamAbort = null
+    }
+    if (streamFlushTimer) {
+      clearTimeout(streamFlushTimer)
+      streamFlushTimer = null
+    }
+    pendingStreamBuffer = ''
+    liveStreamedText = ''
+    sending = false
+  }
+
+  function mergePreservedImagePreviews(
+    prevMessages: RichChatMessage[],
+    nextMessages: RichChatMessage[],
+  ): RichChatMessage[] {
+    const previewsById = new Map<string, NonNullable<RichChatMessage['imagePreviews']>>()
+    const fetchedIds = new Set(nextMessages.map((m) => m.id))
+    const unmatchedLocal: Array<{
+      content: string
+      senderUserId: string | null
+      imagePreviews: NonNullable<RichChatMessage['imagePreviews']>
+    }> = []
+
+    for (const prev of prevMessages) {
+      if (prev.role !== 'user' || !prev.imagePreviews?.length) continue
+      if (fetchedIds.has(prev.id)) {
+        previewsById.set(prev.id, prev.imagePreviews)
+      } else {
+        unmatchedLocal.push({
+          content: prev.content,
+          senderUserId: prev.senderUserId ?? null,
+          imagePreviews: prev.imagePreviews,
+        })
+      }
+    }
+
+    const merged = nextMessages.map((msg) => {
+      if (msg.role === 'user' && !msg.imagePreviews?.length) {
+        const byId = previewsById.get(msg.id)
+        if (byId) return { ...msg, imagePreviews: byId }
+      }
+      return msg
+    })
+
+    if (unmatchedLocal.length > 0) {
+      for (let i = merged.length - 1; i >= 0 && unmatchedLocal.length > 0; i--) {
+        const msg = merged[i]!
+        if (msg.role !== 'user' || msg.imagePreviews?.length) continue
+        let matchIdx = -1
+        for (let j = unmatchedLocal.length - 1; j >= 0; j--) {
+          const cand = unmatchedLocal[j]!
+          if (
+            cand.content === msg.content &&
+            (!cand.senderUserId || !msg.senderUserId || cand.senderUserId === msg.senderUserId)
+          ) {
+            matchIdx = j
+            break
+          }
+        }
+        if (matchIdx >= 0) {
+          const [matched] = unmatchedLocal.splice(matchIdx, 1)
+          merged[i] = { ...msg, imagePreviews: matched!.imagePreviews }
+        }
+      }
+    }
+
+    return merged
+  }
 
   // Live SSE updates while an existing Family Chat is open
   async function silentRefreshActiveThread(convId: string) {
@@ -955,7 +1030,8 @@
           c.id === res.conversation.id ? { ...c, ...res.conversation } : c,
         )
       }
-      messages = (res.messages ?? []).map(hydrateFromTrace)
+      const hydrated = (res.messages ?? []).map(hydrateFromTrace)
+      messages = mergePreservedImagePreviews(messages, hydrated)
       if (wasNearBottom) void scrollToBottom(false)
     } catch (err) {
       const status = (err as { status?: number } | null)?.status
@@ -973,6 +1049,7 @@
     if (!convId || vis !== 'household') return
 
     const es = new EventSource(`/api/ai/conversations/${encodeURIComponent(convId)}/events`)
+    let hasOpened = false
     const onThreadUpdate = () => {
       if (sending) {
         pendingSseRefresh = true
@@ -981,12 +1058,31 @@
       void silentRefreshActiveThread(convId)
       void refreshConversations()
     }
+    const onOpen = () => {
+      if (!hasOpened) {
+        hasOpened = true
+        return
+      }
+      onThreadUpdate()
+    }
+    const onError = () => {
+      if (es.readyState !== EventSource.CLOSED) return
+      onThreadUpdate()
+    }
+    const onDeleted = () => {
+      es.close()
+      abortActiveTurn()
+      startNewChat(undefined, 'private')
+      conversations = conversations.filter((c) => c.id !== convId)
+      void refreshConversations()
+    }
     const onVisibilityChanged = (ev: MessageEvent) => {
       try {
         const payload = JSON.parse(String(ev.data ?? '{}')) as { visibility?: ConversationVisibility }
         if (payload.visibility === 'private') {
           es.close()
           if (activeConversation?.userId !== appState.user?.id) {
+            abortActiveTurn()
             startNewChat(undefined, 'private')
           } else {
             draftVisibility = 'private'
@@ -1001,14 +1097,20 @@
       if (!sending) void silentRefreshActiveThread(convId)
     }
 
+    es.addEventListener('open', onOpen)
+    es.addEventListener('error', onError)
     es.addEventListener('message_created', onThreadUpdate)
     es.addEventListener('turn_done', onThreadUpdate)
     es.addEventListener('visibility_changed', onVisibilityChanged)
+    es.addEventListener('deleted', onDeleted)
 
     return () => {
+      es.removeEventListener('open', onOpen)
+      es.removeEventListener('error', onError)
       es.removeEventListener('message_created', onThreadUpdate)
       es.removeEventListener('turn_done', onThreadUpdate)
       es.removeEventListener('visibility_changed', onVisibilityChanged)
+      es.removeEventListener('deleted', onDeleted)
       es.close()
     }
   })
@@ -1076,21 +1178,37 @@
     if (activeVisibility === 'private' && next === 'household') {
       if (
         typeof window !== 'undefined' &&
-        !window.confirm('Share this thread with everyone in your household?')
+        !window.confirm(
+          'Share this thread with everyone in your household? They can read all earlier messages and the data that the assistant looked up.',
+        )
       ) {
         return
       }
     }
+    const targetId = activeConversationId
+    const targetOwnerId = activeConversation?.userId ?? null
     updatingVisibility = true
     try {
-      const res = await api.updateConversation(activeConversationId, { visibility: next })
+      const res = await api.updateConversation(targetId, { visibility: next })
       const updated = res.conversation
-      draftVisibility = updated?.visibility ?? next
+      const nextVis = updated?.visibility ?? next
+      const ownerId = updated?.userId ?? targetOwnerId
+      if (nextVis === 'private' && ownerId !== null && ownerId !== appState.user?.id) {
+        conversations = conversations.filter((c) => c.id !== targetId)
+        if (activeConversationId === targetId) {
+          startNewChat(undefined, 'private')
+        }
+        appState.pushToast('Thread made private and closed.', 'info', 2800)
+        return
+      }
+      if (activeConversationId === targetId) {
+        draftVisibility = nextVis
+      }
       conversations = conversations.map((c) =>
-        c.id === activeConversationId ? { ...c, ...updated, visibility: updated?.visibility ?? next } : c,
+        c.id === targetId ? { ...c, ...updated, visibility: nextVis } : c,
       )
       appState.pushToast(
-        next === 'household' ? 'Shared with your household' : 'Switched back to Private',
+        nextVis === 'household' ? 'Shared with your household' : 'Switched back to Private',
         'success',
         2800,
       )
@@ -1365,8 +1483,11 @@
     lastStreamStep = 0
     needsParagraphBreak = false
     activeStreamAbort?.abort()
+    const gen = ++turnGeneration
     const streamCtrl = new AbortController()
     activeStreamAbort = streamCtrl
+    const isTurnStale = () => gen !== turnGeneration || streamCtrl.signal.aborted
+    let turnFailed = false
 
     const baseStaff = staffForAgentId(selectedAgentId)
     if (attachedNow.length > 0) {
@@ -1441,6 +1562,7 @@
       let logsTouched = false
 
       const processBlock = (block: string) => {
+        if (isTurnStale()) return
         const lines = block.split('\n')
         let eventType = 'message'
         const dataLines: string[] = []
@@ -1544,6 +1666,14 @@
 
       while (true) {
         const { done, value } = await reader.read()
+        if (isTurnStale()) {
+          try {
+            await reader.cancel()
+          } catch {
+            // ignore
+          }
+          return
+        }
         if (value) {
           buffer += decoder.decode(value, { stream: true })
           let sep = buffer.indexOf('\n\n')
@@ -1565,6 +1695,7 @@
         }
       }
 
+      if (isTurnStale()) return
       if (streamError) throw new Error(streamError)
       if (!finalTurn) throw new Error('No response returned from chat.')
 
@@ -1646,8 +1777,13 @@
         }
       }
 
-      if (turn.ok === false && turn.error) appState.pushToast(turn.error, 'warning')
+      if (turn.ok === false) {
+        turnFailed = true
+        if (turn.error) appState.pushToast(turn.error, 'warning')
+      }
     } catch (err) {
+      turnFailed = true
+      if (isTurnStale() || (err instanceof DOMException && err.name === 'AbortError')) return
       const errMsg = err instanceof Error ? err.message : 'Request failed'
       messages = [
         ...messages,
@@ -1660,13 +1796,20 @@
         },
       ]
     } finally {
-      sending = false
-      liveStreamedText = ''
-      if (pendingSseRefresh && activeConversationId) {
-        pendingSseRefresh = false
-        void silentRefreshActiveThread(activeConversationId)
+      if (activeStreamAbort === streamCtrl) activeStreamAbort = null
+      if (gen === turnGeneration) {
+        sending = false
+        liveStreamedText = ''
       }
-      void scrollToBottom()
+      if (pendingSseRefresh) {
+        pendingSseRefresh = false
+        if (!turnFailed && !isTurnStale() && activeConversationId) {
+          void silentRefreshActiveThread(activeConversationId)
+        }
+      }
+      if (!isTurnStale()) {
+        void scrollToBottom()
+      }
     }
   }
 

@@ -42,7 +42,12 @@ export const POST: RequestHandler = async ({ locals, request }) => {
       )
     }
     const safeOverrides = sanitizeSessionOverrides(body.sessionOverrides, { isSiteAdmin: user.isAdmin })
-    const { conversationId, visibility: conversationVisibility, sender } = await prepareConversationTurn(
+    const {
+      conversationId,
+      visibility: conversationVisibility,
+      sender,
+      userMessageAlreadyPersisted,
+    } = await prepareConversationTurn(
       getDb(),
       {
         user,
@@ -52,6 +57,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
         visibility: body.visibility,
         message: body.message,
         memberId: body.memberId,
+        attachments: body.attachments,
         safeOverrides,
       },
     )
@@ -70,11 +76,12 @@ export const POST: RequestHandler = async ({ locals, request }) => {
             householdId,
             userId: user.id,
             scope: householdScope(householdId),
-            memberId: sender.memberId ?? undefined,
+            memberId: sender.contextMemberId ?? undefined,
             visibility: conversationVisibility,
             senderUserId: user.id,
-            senderMemberId: sender.memberId,
-            senderDisplayName: sender.displayName,
+            senderMemberId: sender.senderMemberId,
+            senderDisplayName: sender.senderDisplayName,
+            userMessageAlreadyPersisted,
             timeZone: clientTimeZone,
             message: body.message,
             attachments: body.attachments,

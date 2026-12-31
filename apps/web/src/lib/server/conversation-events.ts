@@ -18,6 +18,12 @@ export type ConversationLiveEvent =
       visibility: 'private' | 'household'
       at: string
     }
+  | {
+      type: 'deleted'
+      conversationId: string
+      householdId: string
+      at?: string
+    }
 
 type Listener = (event: ConversationLiveEvent) => void
 

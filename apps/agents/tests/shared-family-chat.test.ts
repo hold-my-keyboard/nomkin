@@ -10,7 +10,9 @@ import { createAgentDbRuntime } from '../src/db'
 import { createAgentDocsManager } from '../src/docs'
 import { createProviderManager } from '../src/providers'
 import { createAgentRunner } from '../src/runner'
+import { dispatchTool, type ToolExecutionContext } from '../src/tools/index'
 import { getAppWideMemoryStore, type StoredHouseholdMemberRecord } from '../src/tools-app-wide'
+import { BrowserServiceClient } from '@meal-plan/crawler'
 
 const HH_ID = '11111111-1111-4111-8111-111111111111'
 const HH_SCOPE = `household:${HH_ID}` as const
@@ -428,5 +430,252 @@ describe('Shared Family Chat (Agent Runner & Prompts)', () => {
     } finally {
       await created.close()
     }
+  })
+
+  test('store-scout.md includes {{roomContext}} and renders shared vs private room context', async () => {
+    const { docsManager, runner } = makeTestEnv()
+    const rawDoc = await docsManager.getDoc('profiles/store-scout')
+    expect(rawDoc?.sourceMarkdown).toContain('Room: {{roomContext}}')
+
+    const registry = await docsManager.getEffectiveRegistry()
+    const sharedValues = await runner.buildHouseholdTemplateValues({
+      householdId: HH_ID,
+      memberId: MEMBER_AARON,
+      userId: USER_AARON,
+      agentId: 'store-scout',
+      visibility: 'household',
+      senderDisplayName: 'Rah Rah',
+    })
+    const rendered = docsManager.renderAgentSystemPrompt({
+      agentId: 'store-scout',
+      registry,
+      templateValues: sharedValues,
+      enabledToolNames: [],
+      includeToolDocs: false,
+    })
+    expect(rendered).toContain('shared family group chat')
+    expect(rendered).toContain('latest message from **Rah Rah**')
+    expect(rendered).not.toContain('{{roomContext}}')
+  })
+
+  test('buildRoomContext uses senderDisplayName in household threads when it differs from activeMember', async () => {
+    const { runner } = makeTestEnv()
+    const values = await runner.buildHouseholdTemplateValues({
+      householdId: HH_ID,
+      memberId: MEMBER_AARON,
+      userId: USER_AARON,
+      agentId: 'kitchen-chat',
+      visibility: 'household',
+      senderDisplayName: 'Rah Rah',
+    })
+    expect(String(values.activeMember)).toContain('Aaron')
+    expect(String(values.roomContext)).toContain('latest message from **Rah Rah**')
+    expect(String(values.roomContext)).not.toContain('latest message from **Aaron')
+  })
+
+  test('get_family_messages hides private DMs in household threads and only returns broadcasts', async () => {
+    const { dbRuntime, docsManager, providers, runner } = makeTestEnv()
+    const now = new Date()
+    dbRuntime.memory.familyMessages.set('msg-broadcast', {
+      id: 'msg-broadcast',
+      householdId: HH_ID,
+      fromMemberId: MEMBER_RAH,
+      toMemberId: null,
+      fromUserId: USER_RAH,
+      senderKind: 'member',
+      category: 'note',
+      body: 'Dinner at 6pm everyone!',
+      linkedHref: null,
+      readAt: null,
+      createdAt: now,
+    })
+    dbRuntime.memory.familyMessages.set('msg-dm-to-aaron', {
+      id: 'msg-dm-to-aaron',
+      householdId: HH_ID,
+      fromMemberId: MEMBER_RAH,
+      toMemberId: MEMBER_AARON,
+      fromUserId: USER_RAH,
+      senderKind: 'member',
+      category: 'note',
+      body: 'Secret birthday gift note for Aaron only',
+      linkedHref: null,
+      readAt: null,
+      createdAt: new Date(now.getTime() + 1000),
+    })
+    dbRuntime.memory.familyMessages.set('msg-dm-from-aaron', {
+      id: 'msg-dm-from-aaron',
+      householdId: HH_ID,
+      fromMemberId: MEMBER_AARON,
+      toMemberId: MEMBER_RAH,
+      fromUserId: USER_AARON,
+      senderKind: 'member',
+      category: 'note',
+      body: 'Private DM from Aaron to Rah Rah',
+      linkedHref: null,
+      readAt: null,
+      createdAt: new Date(now.getTime() + 2000),
+    })
+
+    const makeCtx = (conversationVisibility: 'private' | 'household'): ToolExecutionContext => ({
+      dbRuntime,
+      providers,
+      browserClient: new BrowserServiceClient(),
+      docsManager,
+      runner,
+      householdId: HH_ID,
+      userId: USER_AARON,
+      memberId: MEMBER_AARON,
+      sessionId: 'test-session',
+      conversationVisibility,
+      collectedProductCards: [],
+      collectedLoggedItems: [],
+      trace: [],
+    })
+
+    const sharedRes = await dispatchTool('get_family_messages', {}, makeCtx('household'))
+    expect(sharedRes.ok).toBe(true)
+    const sharedRaw = sharedRes.raw as { messages: Array<{ id: string; body: string }> }
+    expect(sharedRaw.messages.map((m) => m.id)).toEqual(['msg-broadcast'])
+
+    const privateRes = await dispatchTool('get_family_messages', {}, makeCtx('private'))
+    expect(privateRes.ok).toBe(true)
+    const privateRaw = privateRes.raw as { messages: Array<{ id: string; body: string }> }
+    expect(privateRaw.messages.map((m) => m.id).sort()).toEqual([
+      'msg-broadcast',
+      'msg-dm-from-aaron',
+      'msg-dm-to-aaron',
+    ])
+  })
+
+  test('log_food and log_meal_capture accept case-insensitive memberName to log for another family member', async () => {
+    const { dbRuntime, docsManager, providers, runner } = makeTestEnv()
+    const toolCtx: ToolExecutionContext = {
+      dbRuntime,
+      providers,
+      browserClient: new BrowserServiceClient(),
+      docsManager,
+      runner,
+      householdId: HH_ID,
+      userId: USER_AARON,
+      memberId: MEMBER_AARON,
+      sessionId: 'test-session',
+      conversationVisibility: 'household',
+      collectedProductCards: [],
+      collectedLoggedItems: [],
+      trace: [],
+    }
+
+    const foodRes = await dispatchTool(
+      'log_food',
+      {
+        title: 'Greek Yogurt',
+        memberName: 'rah rah',
+        calories: 140,
+        proteinG: 15,
+        carbsG: 9,
+        fatG: 4,
+      },
+      toolCtx,
+    )
+    expect(foodRes.ok).toBe(true)
+    const foodRaw = foodRes.raw as { loggedItem: { id: string } }
+    expect(dbRuntime.memory.foodLogs.get(foodRaw.loggedItem.id)?.memberId).toBe(MEMBER_RAH)
+
+    const captureRes = await dispatchTool(
+      'log_meal_capture',
+      {
+        rawInputText: 'two scrambled eggs',
+        memberName: 'RAH',
+        asyncResearch: false,
+      },
+      toolCtx,
+    )
+    expect(captureRes.ok).toBe(true)
+    const captureRaw = captureRes.raw as { primaryLog: { id: string } }
+    expect(dbRuntime.memory.foodLogs.get(captureRaw.primaryLog.id)?.memberId).toBe(MEMBER_RAH)
+
+    const unknownRes = await dispatchTool(
+      'log_food',
+      {
+        title: 'Apple',
+        memberName: 'Nonexistent Person',
+        calories: 95,
+        proteinG: 0.5,
+        carbsG: 25,
+        fatG: 0.3,
+      },
+      toolCtx,
+    )
+    expect(unknownRes.ok).toBe(false)
+    expect((unknownRes.raw as { error?: string }).error).toContain('Nonexistent Person')
+  })
+
+  test('withConversationLock times out with 409 when another turn holds the lock too long', async () => {
+    const { providers, runner } = makeTestEnv()
+    const faux = fauxProvider({
+      provider: 'xai',
+      models: [{ id: 'grok-4', reasoning: false, input: ['text'], contextWindow: 128000 }],
+    })
+    faux.setResponses([
+      fauxAssistantMessage([fauxText('Slow first reply')], { stopReason: 'stop' }),
+      fauxAssistantMessage([fauxText('Third reply after lock freed')], { stopReason: 'stop' }),
+    ])
+    providers.registerRuntimeProvider(faux.provider, HH_SCOPE)
+    await providers.updateAgentConfig('kitchen-chat', { providerId: 'xai', modelId: 'grok-4' })
+
+    let callCount = 0
+    const origComplete = providers.models.completeSimple.bind(providers.models)
+    providers.models.completeSimple = async (model, context, options) => {
+      callCount += 1
+      if (callCount === 1) {
+        await new Promise((resolve) => setTimeout(resolve, 120))
+      }
+      return await origComplete(model, context, options)
+    }
+
+    const convId = '77777777-7777-4777-8777-777777777771'
+    const turn1Promise = runner.runTurn({
+      agentId: 'kitchen-chat',
+      conversationId: convId,
+      householdId: HH_ID,
+      scope: HH_SCOPE,
+      visibility: 'household',
+      senderDisplayName: 'Aaron',
+      message: 'Holding the lock',
+    })
+    const turn2 = await runner.runTurn({
+      agentId: 'kitchen-chat',
+      conversationId: convId,
+      householdId: HH_ID,
+      scope: HH_SCOPE,
+      visibility: 'household',
+      senderDisplayName: 'Rah Rah',
+      message: 'Should time out waiting',
+      lockTimeoutMs: 30,
+    })
+
+    expect(turn2.ok).toBe(false)
+    expect(turn2.httpStatus).toBe(409)
+    expect(turn2.response).toBe('')
+    expect(turn2.error).toBe(
+      'Another family member is currently messaging this thread. Please try again in a moment.',
+    )
+
+    const turn1 = await turn1Promise
+    expect(turn1.ok).toBe(true)
+    expect(callCount).toBe(1)
+
+    // Subsequent turn after lock release succeeds cleanly (no deadlock)
+    const turn3 = await runner.runTurn({
+      agentId: 'kitchen-chat',
+      conversationId: convId,
+      householdId: HH_ID,
+      scope: HH_SCOPE,
+      visibility: 'household',
+      senderDisplayName: 'Rah Rah',
+      message: 'Retry after lock released',
+    })
+    expect(turn3.ok).toBe(true)
+    expect(callCount).toBe(2)
   })
 })

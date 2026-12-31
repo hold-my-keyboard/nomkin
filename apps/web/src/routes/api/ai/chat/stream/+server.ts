@@ -43,7 +43,12 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     }
 
     const safeOverrides = sanitizeSessionOverrides(body.sessionOverrides, { isSiteAdmin: user.isAdmin })
-    const { conversationId, visibility: conversationVisibility, sender } = await prepareConversationTurn(
+    const {
+      conversationId,
+      visibility: conversationVisibility,
+      sender,
+      userMessageAlreadyPersisted,
+    } = await prepareConversationTurn(
       getDb(),
       {
         user,
@@ -53,6 +58,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
         visibility: body.visibility,
         message: body.message,
         memberId: body.memberId,
+        attachments: body.attachments,
         safeOverrides,
       },
     )
@@ -87,17 +93,18 @@ export const POST: RequestHandler = async ({ locals, request }) => {
           householdId,
           userId: user.id,
           scope: householdScope(householdId),
-          memberId: sender.memberId ?? undefined,
+          memberId: sender.contextMemberId ?? undefined,
           visibility: conversationVisibility,
           senderUserId: user.id,
-          senderMemberId: sender.memberId,
-          senderDisplayName: sender.displayName,
+          senderMemberId: sender.senderMemberId,
+          senderDisplayName: sender.senderDisplayName,
+          userMessageAlreadyPersisted,
           timeZone: clientTimeZone,
           message: body.message,
           attachments: body.attachments,
           sessionOverrides: safeOverrides,
         }),
-        signal: request.signal,
+        ...(conversationVisibility === 'household' ? {} : { signal: request.signal }),
       })
     } catch (err) {
       emitTurnDone()
@@ -116,28 +123,41 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     // Forward upstream SSE stream with an initial `conversation` event so the client binds conversationId immediately
     const encoder = new TextEncoder()
     const reader = upstreamRes.body.getReader()
+    let clientDisconnected = false
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         try {
-          if (conversationId) {
-            controller.enqueue(
-              encoder.encode(`event: conversation\ndata: ${JSON.stringify({ conversationId })}\n\n`),
-            )
+          if (conversationId && !clientDisconnected) {
+            try {
+              controller.enqueue(
+                encoder.encode(`event: conversation\ndata: ${JSON.stringify({ conversationId })}\n\n`),
+              )
+            } catch {
+              clientDisconnected = true
+            }
           }
           while (true) {
             const { done, value } = await reader.read()
             if (done) break
-            if (value) controller.enqueue(value)
+            if (value && !clientDisconnected) {
+              try {
+                controller.enqueue(value)
+              } catch {
+                clientDisconnected = true
+              }
+            }
           }
         } catch (err) {
-          try {
-            controller.enqueue(
-              encoder.encode(
-                `event: error\ndata: ${JSON.stringify({ message: err instanceof Error ? err.message : 'Stream interrupted' })}\n\n`,
-              ),
-            )
-          } catch {
-            // ignore
+          if (!clientDisconnected) {
+            try {
+              controller.enqueue(
+                encoder.encode(
+                  `event: error\ndata: ${JSON.stringify({ message: err instanceof Error ? err.message : 'Stream interrupted' })}\n\n`,
+                ),
+              )
+            } catch {
+              // ignore
+            }
           }
         } finally {
           emitTurnDone()
@@ -146,16 +166,20 @@ export const POST: RequestHandler = async ({ locals, request }) => {
           } catch {
             // ignore
           }
-          try {
-            controller.close()
-          } catch {
-            // ignore
+          if (!clientDisconnected) {
+            try {
+              controller.close()
+            } catch {
+              // ignore
+            }
           }
         }
       },
       cancel() {
-        emitTurnDone()
-        void reader.cancel().catch(() => undefined)
+        clientDisconnected = true
+        if (conversationVisibility !== 'household') {
+          void reader.cancel().catch(() => undefined)
+        }
       },
     })
 

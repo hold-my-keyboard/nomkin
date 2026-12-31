@@ -123,10 +123,13 @@ export interface AgentTurnRequest {
    */
   conversationKind?: AgentConversationKind
   visibility?: AgentConversationVisibility
+  userMessageAlreadyPersisted?: boolean
   senderUserId?: string | null
   senderMemberId?: string | null
   senderDisplayName?: string | null
   signal?: AbortSignal
+  /** Optional per-conversation lock wait timeout in ms (defaults to 25_000). */
+  lockTimeoutMs?: number
   /** Optional per-step model timeout in ms (defaults to 90_000). */
   stepTimeoutMs?: number
   /** Optional base retry delay in ms for transient 429/5xx retries (defaults to 400). */
@@ -216,6 +219,7 @@ export function defaultConversationKind(agentId: string, explicit?: AgentConvers
 
 export interface AgentTurnResponse {
   ok: boolean
+  httpStatus?: number
   conversationId: string
   response: string
   reasoning: string
@@ -568,9 +572,11 @@ function buildRoomContext(params: {
   visibility: AgentConversationVisibility
   familyName: string
   activeMember: string
+  senderDisplayName?: string | null
 }): string {
   if (params.visibility === 'household') {
-    return `a **shared family group chat** for **${params.familyName}** (latest message from **${params.activeMember}**). Every member of the household can read and post in this thread — address the family naturally, attribute who is speaking, and when logging food, glucose, or insulin always confirm or pass the right \`memberName\` rather than assuming the speaker.`
+    const speaker = params.senderDisplayName?.trim() || params.activeMember
+    return `a **shared family group chat** for **${params.familyName}** (latest message from **${speaker}**). Every member of the household can read and post in this thread — address the family naturally, attribute who is speaking, and when logging food, glucose, or insulin always confirm or pass the right \`memberName\` rather than assuming the speaker.`
   }
   return `a **private 1-on-1 conversation** with **${params.activeMember}**. Never assume another family member can see this chat — if ${params.activeMember} wants to tell someone else in the family something, use the family messaging tools to send it directly to them.`
 }
@@ -684,7 +690,18 @@ export function createAgentRunner(params: {
   // Per-conversation mutex so concurrent turns on the same conversationId run sequentially.
   const conversationLocks = new Map<string, Promise<void>>()
 
-  async function withConversationLock<T>(conversationId: string, fn: () => Promise<T>): Promise<T> {
+  class ConversationLockTimeoutError extends Error {
+    constructor() {
+      super('Another family member is currently messaging this thread. Please try again in a moment.')
+      this.name = 'ConversationLockTimeoutError'
+    }
+  }
+
+  async function withConversationLock<T>(
+    conversationId: string,
+    fn: () => Promise<T>,
+    timeoutMs = 25_000,
+  ): Promise<T> {
     const prev = conversationLocks.get(conversationId) ?? Promise.resolve()
     let release!: () => void
     const current = new Promise<void>((resolve) => {
@@ -692,7 +709,26 @@ export function createAgentRunner(params: {
     })
     const tail = prev.then(() => current)
     conversationLocks.set(conversationId, tail)
-    await prev
+
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const acquired = await Promise.race([
+      prev.then(() => true),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), Math.max(1, timeoutMs))
+      }),
+    ])
+    if (timer !== undefined) clearTimeout(timer)
+
+    if (!acquired) {
+      release()
+      void tail.finally(() => {
+        if (conversationLocks.get(conversationId) === tail) {
+          conversationLocks.delete(conversationId)
+        }
+      })
+      throw new ConversationLockTimeoutError()
+    }
+
     try {
       return await fn()
     } finally {
@@ -784,6 +820,7 @@ export function createAgentRunner(params: {
       visibility,
       familyName: String(defaults.familyName),
       activeMember: String(defaults.activeMember),
+      senderDisplayName: opts.senderDisplayName,
     })
 
     const buildFromMemory = (): Record<string, TemplateValue> => {
@@ -840,6 +877,7 @@ export function createAgentRunner(params: {
         visibility,
         familyName: String(out.familyName),
         activeMember: String(out.activeMember),
+        senderDisplayName: opts.senderDisplayName,
       })
       return out
     }
@@ -959,6 +997,7 @@ export function createAgentRunner(params: {
           visibility,
           familyName: String(out.familyName),
           activeMember: String(out.activeMember),
+          senderDisplayName: opts.senderDisplayName,
         })
 
         if (isUuid(opts.householdId)) {
@@ -1085,6 +1124,7 @@ export function createAgentRunner(params: {
     trace: AgentTraceEntry[]
     sessionOverrides?: AgentSessionOverrides
     kind: AgentConversationKind
+    userMessageAlreadyPersisted?: boolean
   }): Promise<void> {
     const now = new Date()
     const title = data.userMessage.trim().slice(0, 72) || 'New Conversation'
@@ -1109,8 +1149,8 @@ export function createAgentRunner(params: {
       }
     }
     const memMsgs = dbRuntime.memory.messages.get(data.conversationId) ?? []
-    memMsgs.push(
-      {
+    if (!data.userMessageAlreadyPersisted) {
+      memMsgs.push({
         id: randomUUID(),
         conversationId: data.conversationId,
         role: 'user',
@@ -1125,50 +1165,64 @@ export function createAgentRunner(params: {
         traceJson: [],
         attachmentsJson: (data.attachments ?? []).map((a) => ({ mimeType: a.mimeType, filename: a.filename })),
         createdAt: now,
-      },
-      {
-        id: randomUUID(),
-        conversationId: data.conversationId,
-        role: 'assistant',
-        content: data.assistantMessage,
-        providerId: data.providerId,
-        modelId: data.modelId,
-        effort: data.effort,
-        reasoning: data.reasoning || null,
-        traceJson: data.trace,
-        attachmentsJson: [],
-        createdAt: new Date(now.getTime() + 1),
-      },
-    )
+      })
+    }
+    memMsgs.push({
+      id: randomUUID(),
+      conversationId: data.conversationId,
+      role: 'assistant',
+      content: data.assistantMessage,
+      providerId: data.providerId,
+      modelId: data.modelId,
+      effort: data.effort,
+      reasoning: data.reasoning || null,
+      traceJson: data.trace,
+      attachmentsJson: [],
+      createdAt: new Date(now.getTime() + 1),
+    })
     setBoundedMapEntry(dbRuntime.memory.messages, data.conversationId, memMsgs, 250)
 
     await dbRuntime.runSafe(
       async (db) => {
         if (!isUuid(data.conversationId)) return
-        await db
-          .insert(agentConversations)
-          .values({
-            id: data.conversationId,
-            householdId: isUuid(data.householdId) ? data.householdId : null,
-            userId: isUuid(data.userId) ? data.userId : null,
-            agentId: data.agentId,
-            kind: data.kind,
-            visibility: data.visibility,
-            title,
-            sessionOverrides: (data.sessionOverrides ?? {}) as Record<string, unknown>,
-            createdAt: now,
-            updatedAt: now,
-          })
-          .onConflictDoUpdate({
-            target: agentConversations.id,
-            set: {
+        const mustAlreadyExist = data.visibility === 'household' || Boolean(data.userMessageAlreadyPersisted)
+        if (mustAlreadyExist) {
+          const [updated] = await db
+            .update(agentConversations)
+            .set({
               sessionOverrides: (data.sessionOverrides ?? {}) as Record<string, unknown>,
               updatedAt: now,
-            },
-          })
+            })
+            .where(eq(agentConversations.id, data.conversationId))
+            .returning({ id: agentConversations.id })
+          if (!updated) return
+        } else {
+          await db
+            .insert(agentConversations)
+            .values({
+              id: data.conversationId,
+              householdId: isUuid(data.householdId) ? data.householdId : null,
+              userId: isUuid(data.userId) ? data.userId : null,
+              agentId: data.agentId,
+              kind: data.kind,
+              visibility: data.visibility,
+              title,
+              sessionOverrides: (data.sessionOverrides ?? {}) as Record<string, unknown>,
+              createdAt: now,
+              updatedAt: now,
+            })
+            .onConflictDoUpdate({
+              target: agentConversations.id,
+              set: {
+                sessionOverrides: (data.sessionOverrides ?? {}) as Record<string, unknown>,
+                updatedAt: now,
+              },
+            })
+        }
 
-        await db.insert(agentMessages).values([
-          {
+        const rowsToInsert: Array<typeof agentMessages.$inferInsert> = []
+        if (!data.userMessageAlreadyPersisted) {
+          rowsToInsert.push({
             conversationId: data.conversationId,
             role: 'user',
             senderUserId: isUuid(data.senderUserId) ? data.senderUserId : null,
@@ -1177,19 +1231,20 @@ export function createAgentRunner(params: {
             content: data.userMessage,
             attachmentsJson: (data.attachments ?? []).map((a) => ({ mimeType: a.mimeType, filename: a.filename })),
             createdAt: now,
-          },
-          {
-            conversationId: data.conversationId,
-            role: 'assistant',
-            content: data.assistantMessage,
-            providerId: data.providerId,
-            modelId: data.modelId,
-            effort: data.effort,
-            reasoning: data.reasoning || null,
-            traceJson: data.trace,
-            createdAt: new Date(now.getTime() + 1),
-          },
-        ])
+          })
+        }
+        rowsToInsert.push({
+          conversationId: data.conversationId,
+          role: 'assistant',
+          content: data.assistantMessage,
+          providerId: data.providerId,
+          modelId: data.modelId,
+          effort: data.effort,
+          reasoning: data.reasoning || null,
+          traceJson: data.trace,
+          createdAt: new Date(now.getTime() + 1),
+        })
+        await db.insert(agentMessages).values(rowsToInsert)
       },
       () => undefined,
     )
@@ -1197,10 +1252,94 @@ export function createAgentRunner(params: {
 
   async function runTurn(req: AgentTurnRequest): Promise<AgentTurnResponse> {
     const conversationId = req.conversationId && req.conversationId.trim() ? req.conversationId.trim() : randomUUID()
-    return await withConversationLock(conversationId, () => runTurnUnlocked(req, conversationId))
+    try {
+      return await withConversationLock(
+        conversationId,
+        () => runTurnUnlocked(req, conversationId),
+        req.lockTimeoutMs ?? 25_000,
+      )
+    } catch (err) {
+      if (err instanceof ConversationLockTimeoutError) {
+        return {
+          ok: false,
+          httpStatus: 409,
+          conversationId,
+          response: '',
+          reasoning: '',
+          provider: '',
+          model: '',
+          effort: null,
+          speed: 'standard',
+          trace: [],
+          productCards: [],
+          loggedItems: [],
+          contextTokens: 0,
+          contextWindow: 128_000,
+          error: err.message,
+        }
+      }
+      throw err
+    }
   }
 
   async function runTurnUnlocked(req: AgentTurnRequest, conversationId: string): Promise<AgentTurnResponse> {
+    const conversationKind = defaultConversationKind(req.agentId, req.conversationKind)
+    let dbVisibilityOverride: AgentConversationVisibility | undefined
+    const db = dbRuntime.getDb()
+    if (db && isUuid(conversationId) && conversationKind === 'user_chat') {
+      const [convRow] = await db
+        .select({
+          householdId: agentConversations.householdId,
+          userId: agentConversations.userId,
+          visibility: agentConversations.visibility,
+        })
+        .from(agentConversations)
+        .where(eq(agentConversations.id, conversationId))
+        .limit(1)
+
+      if (convRow) {
+        if (
+          (convRow.householdId ?? null) !== (req.householdId ?? null) ||
+          (convRow.visibility === 'private' && req.userId && convRow.userId !== req.userId)
+        ) {
+          return {
+            ok: false,
+            conversationId,
+            response: '',
+            reasoning: '',
+            provider: '',
+            model: '',
+            effort: null,
+            speed: 'standard',
+            trace: [],
+            productCards: [],
+            loggedItems: [],
+            contextTokens: 0,
+            contextWindow: 128_000,
+            error: 'You no longer have access to this conversation.',
+          }
+        }
+        dbVisibilityOverride = convRow.visibility === 'household' ? 'household' : 'private'
+      } else if (req.visibility === 'household' || req.userMessageAlreadyPersisted) {
+        return {
+          ok: false,
+          conversationId,
+          response: '',
+          reasoning: '',
+          provider: '',
+          model: '',
+          effort: null,
+          speed: 'standard',
+          trace: [],
+          productCards: [],
+          loggedItems: [],
+          contextTokens: 0,
+          contextWindow: 128_000,
+          error: 'This conversation was deleted.',
+        }
+      }
+    }
+
     const agentConfig = await providers.getAgentConfig(req.agentId)
     if (!agentConfig) {
       return {
@@ -1284,7 +1423,7 @@ export function createAgentRunner(params: {
     const allowedFetchUrls = new Set(extractUrlsFromText(req.message))
 
     // Layer 1 (source) + Layer 2 (DB overrides) + Layer 3 (per-session overlays)
-    const visibility = await resolveConversationVisibility(conversationId, req.visibility)
+    const visibility = dbVisibilityOverride ?? (await resolveConversationVisibility(conversationId, req.visibility))
     const senderDisplayName = req.senderDisplayName?.trim() || null
     const effectiveTimeZone = resolveEffectiveTimeZone(req.timeZone)
     const registry = await docsManager.getEffectiveRegistry(req.sessionOverrides?.sections)
@@ -1469,7 +1608,6 @@ export function createAgentRunner(params: {
     }
     const clampedEffort = clampEffort(resolved.supportedEfforts, wantedEffort)
     const estimatedInputTokens = estimateTokens(systemPrompt + req.message)
-    const conversationKind = defaultConversationKind(req.agentId, req.conversationKind)
 
     if (!resolved.ok) {
       const providerErr = resolved.error ?? `Provider "${providerId}" is not configured.`
@@ -1493,6 +1631,7 @@ export function createAgentRunner(params: {
           trace: [],
           sessionOverrides: req.sessionOverrides,
           kind: conversationKind,
+          userMessageAlreadyPersisted: req.userMessageAlreadyPersisted,
         })
       }
       return {
@@ -1523,6 +1662,12 @@ export function createAgentRunner(params: {
     const priorMessages = await loadConversationHistory(conversationId, visibility)
     const imageAttachments = normalizeUserAttachments(req.attachments)
     const formattedUserMessage = formatUserTurnContent(req.message, visibility, senderDisplayName)
+    if (req.userMessageAlreadyPersisted && priorMessages.length > 0) {
+      const lastPrior = priorMessages[priorMessages.length - 1]
+      if (lastPrior?.role === 'user' && lastPrior.content === formattedUserMessage) {
+        priorMessages.pop()
+      }
+    }
     const userContent: UserMessage['content'] =
       imageAttachments.length > 0
         ? [{ type: 'text', text: formattedUserMessage } satisfies TextContent, ...imageAttachments]
@@ -1574,6 +1719,7 @@ export function createAgentRunner(params: {
       memberId: req.memberId,
       timeZone: effectiveTimeZone,
       sessionId: conversationId,
+      conversationVisibility: visibility,
       decisionProviderId: agentConfig.decisionProviderId,
       decisionModelId: agentConfig.decisionModelId,
       collectedProductCards,
@@ -2158,6 +2304,7 @@ export function createAgentRunner(params: {
           trace,
           sessionOverrides: req.sessionOverrides,
           kind: conversationKind,
+          userMessageAlreadyPersisted: req.userMessageAlreadyPersisted,
         })
       }
       return {
@@ -2202,6 +2349,7 @@ export function createAgentRunner(params: {
       trace,
       sessionOverrides: req.sessionOverrides,
       kind: conversationKind,
+      userMessageAlreadyPersisted: req.userMessageAlreadyPersisted,
     })
 
     return {

@@ -933,6 +933,7 @@ export async function fetchMobileConversations(): Promise<MobileConversationSumm
 export async function fetchMobileConversation(id: string): Promise<{
   conversation: MobileConversationSummary | null
   messages: MobileChatMessage[]
+  status: number
   error?: string
 }> {
   const res = await fetchJson<{
@@ -940,7 +941,7 @@ export async function fetchMobileConversation(id: string): Promise<{
     messages?: Record<string, unknown>[]
   }>(`/api/ai/conversations/${encodeURIComponent(id)}`)
   if (!res.ok || !res.data) {
-    return { conversation: null, messages: [], error: res.error }
+    return { conversation: null, messages: [], status: res.status, error: res.error }
   }
   const conv =
     res.data.conversation && typeof res.data.conversation === 'object'
@@ -958,7 +959,7 @@ export async function fetchMobileConversation(id: string): Promise<{
       senderDisplayName: typeof m.senderDisplayName === 'string' ? m.senderDisplayName : null,
       createdAt: typeof m.createdAt === 'string' ? m.createdAt : undefined,
     }))
-  return { conversation: conv, messages }
+  return { conversation: conv, messages, status: res.status }
 }
 
 export async function updateMobileConversationVisibility(

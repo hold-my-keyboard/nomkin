@@ -30,7 +30,10 @@ export const GET: RequestHandler = async ({ locals, params, request }) => {
           const unsubscribe = subscribeConversationEvents(params.id, (event) => {
             if (writer.isClosed()) return
             writer.send(event.type, event)
-            if (event.type === 'visibility_changed' && event.visibility === 'private') {
+            if (
+              (event.type === 'visibility_changed' && event.visibility === 'private') ||
+              event.type === 'deleted'
+            ) {
               unsubscribe()
               writer.close()
               resolve()

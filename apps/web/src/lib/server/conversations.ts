@@ -1,5 +1,6 @@
 import {
   agentConversations,
+  agentMessages,
   householdMembers,
   type AgentConversationVisibility,
   type MealPlanDb,
@@ -13,6 +14,7 @@ export type ConversationAccessMode = 'read' | 'post' | 'admin'
 export interface ConversationAccessUser {
   id: string
   isAdmin: boolean
+  name?: string | null
 }
 
 export async function isHouseholdOwner(
@@ -81,29 +83,42 @@ export async function assertConversationAccess(
   return conversation
 }
 
+export interface ResolvedSenderProfile {
+  contextMemberId: string | null
+  senderMemberId: string | null
+  senderDisplayName: string | null
+}
+
 export async function resolveSenderProfile(
   db: MealPlanDb,
   householdId: string,
-  userId: string,
+  user: { id: string; name?: string | null },
   requestedMemberId?: string | null,
-): Promise<{ memberId: string | null; displayName: string | null }> {
-  if (requestedMemberId) {
-    const [row] = await db
-      .select({ id: householdMembers.id, displayName: householdMembers.displayName })
-      .from(householdMembers)
-      .where(and(eq(householdMembers.id, requestedMemberId), eq(householdMembers.householdId, householdId)))
-      .limit(1)
-    if (!row) throw new ApiError(404, 'Household member not found')
-    return { memberId: row.id, displayName: row.displayName }
-  }
-
+): Promise<ResolvedSenderProfile> {
   const [own] = await db
     .select({ id: householdMembers.id, displayName: householdMembers.displayName })
     .from(householdMembers)
-    .where(and(eq(householdMembers.householdId, householdId), eq(householdMembers.userId, userId)))
+    .where(and(eq(householdMembers.householdId, householdId), eq(householdMembers.userId, user.id)))
     .orderBy(asc(householdMembers.createdAt))
     .limit(1)
-  return { memberId: own?.id ?? null, displayName: own?.displayName ?? null }
+
+  let contextMemberId: string | null = own?.id ?? null
+  if (requestedMemberId) {
+    const [requested] = await db
+      .select({ id: householdMembers.id })
+      .from(householdMembers)
+      .where(and(eq(householdMembers.id, requestedMemberId), eq(householdMembers.householdId, householdId)))
+      .limit(1)
+    if (!requested) throw new ApiError(404, 'Household member not found')
+    contextMemberId = requested.id
+  }
+
+  const fallbackName = user.name?.trim() || null
+  return {
+    contextMemberId,
+    senderMemberId: own?.id ?? null,
+    senderDisplayName: own?.displayName ?? fallbackName,
+  }
 }
 
 export async function prepareConversationTurn(
@@ -116,12 +131,14 @@ export async function prepareConversationTurn(
     visibility: AgentConversationVisibility
     message: string
     memberId?: string | null
+    attachments?: unknown[]
     safeOverrides?: Record<string, unknown> | null
   },
 ): Promise<{
   conversationId: string | null
   visibility: AgentConversationVisibility
-  sender: { memberId: string | null; displayName: string | null }
+  sender: ResolvedSenderProfile
+  userMessageAlreadyPersisted: boolean
 }> {
   let conversationId = params.conversationId ?? null
   let visibility: AgentConversationVisibility = params.visibility
@@ -165,18 +182,40 @@ export async function prepareConversationTurn(
     conversationId = created?.id ?? null
   }
 
-  const sender = await resolveSenderProfile(db, params.householdId, params.user.id, params.memberId)
+  const sender = await resolveSenderProfile(db, params.householdId, params.user, params.memberId)
 
+  let userMessageAlreadyPersisted = false
+  const trimmedMessage = params.message.trim()
   if (visibility === 'household' && conversationId) {
+    if (trimmedMessage.length > 0) {
+      const normalizedAttachments = (params.attachments ?? [])
+        .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
+        .map((a) => ({
+          ...(typeof a.mimeType === 'string' ? { mimeType: a.mimeType } : {}),
+          ...(typeof a.filename === 'string' ? { filename: a.filename } : {}),
+        }))
+      await db.insert(agentMessages).values({
+        conversationId,
+        role: 'user',
+        senderUserId: params.user.id,
+        senderMemberId: sender.senderMemberId,
+        senderDisplayName: sender.senderDisplayName,
+        content: trimmedMessage,
+        attachmentsJson: normalizedAttachments,
+        createdAt: new Date(),
+      })
+      userMessageAlreadyPersisted = true
+    }
+
     publishConversationEvent({
       type: 'message_created',
       conversationId,
       senderUserId: params.user.id,
-      senderMemberId: sender.memberId,
-      senderDisplayName: sender.displayName,
+      senderMemberId: sender.senderMemberId,
+      senderDisplayName: sender.senderDisplayName,
       at: new Date().toISOString(),
     })
   }
 
-  return { conversationId, visibility, sender }
+  return { conversationId, visibility, sender, userMessageAlreadyPersisted }
 }

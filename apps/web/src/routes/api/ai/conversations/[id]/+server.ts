@@ -73,6 +73,11 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
       householdId,
       mode: body.visibility !== undefined ? 'admin' : 'post',
     })
+    if (existing.kind === 'background_job') {
+      throw new ApiError(400, 'Background job traces are read-only.', {
+        code: 'BACKGROUND_CONVERSATION',
+      })
+    }
 
     const safeOverrides =
       body.sessionOverrides !== undefined
@@ -114,7 +119,7 @@ export const DELETE: RequestHandler = async ({ locals, params }) => {
     if (!isUuid(params.id)) throw new ApiError(400, 'Invalid conversation ID')
     const db = getDb()
 
-    await assertConversationAccess(db, {
+    const existing = await assertConversationAccess(db, {
       conversationId: params.id,
       user,
       householdId,
@@ -127,6 +132,16 @@ export const DELETE: RequestHandler = async ({ locals, params }) => {
       .returning({ id: agentConversations.id })
 
     if (deleted.length === 0) throw new ApiError(404, 'Conversation not found')
+
+    if (existing.visibility === 'household') {
+      publishConversationEvent({
+        type: 'deleted',
+        conversationId: params.id,
+        householdId,
+        at: new Date().toISOString(),
+      })
+    }
+
     return apiOk({ deletedId: params.id })
   } catch (err) {
     return handleApiError(err, 'DELETE /api/ai/conversations/[id]')

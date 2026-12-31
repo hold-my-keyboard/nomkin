@@ -41,6 +41,7 @@
   let messages = $state<MobileChatMessage[]>([])
   let promptInput = $state('')
   let sending = $state(false)
+  let statusNotice = $state<{ text: string; tone: 'info' | 'danger' } | null>(null)
   let pendingSseRefresh = false
   let loadSeq = 0
   let activeFetchController: AbortController | null = null
@@ -65,6 +66,7 @@
 
   function resetToPrivateThread() {
     loadSeq++
+    pendingSseRefresh = false
     activeFetchController?.abort()
     activeFetchController = null
     conversationId = undefined
@@ -79,8 +81,10 @@
     const res = await fetchMobileConversation(id)
     if (seq !== loadSeq || conversationId !== id || sending) return
     if (res.error || !res.conversation) {
-      resetToPrivateThread()
-      void refreshFamilyThreads()
+      if (res.status === 403 || res.status === 404) {
+        resetToPrivateThread()
+        void refreshFamilyThreads()
+      }
       return
     }
     visibility = res.conversation.visibility
@@ -97,12 +101,30 @@
     if (!convId || vis !== 'household') return
 
     const es = new EventSource(`/api/ai/conversations/${encodeURIComponent(convId)}/events`)
+    let hasOpened = false
     const onUpdate = () => {
       if (sending) {
         pendingSseRefresh = true
         return
       }
       void refreshActiveConversation(convId)
+      void refreshFamilyThreads()
+    }
+    const onOpen = () => {
+      if (!hasOpened) {
+        hasOpened = true
+        return
+      }
+      onUpdate()
+    }
+    const onError = () => {
+      if (es.readyState !== EventSource.CLOSED) return
+      onUpdate()
+    }
+    const onDeleted = () => {
+      es.close()
+      resetToPrivateThread()
+      familyThreads = familyThreads.filter((c) => c.id !== convId)
       void refreshFamilyThreads()
     }
     const onVisibilityChanged = (ev: MessageEvent) => {
@@ -125,14 +147,20 @@
       if (!sending) void refreshActiveConversation(convId)
     }
 
+    es.addEventListener('open', onOpen)
+    es.addEventListener('error', onError)
     es.addEventListener('message_created', onUpdate)
     es.addEventListener('turn_done', onUpdate)
     es.addEventListener('visibility_changed', onVisibilityChanged)
+    es.addEventListener('deleted', onDeleted)
 
     return () => {
+      es.removeEventListener('open', onOpen)
+      es.removeEventListener('error', onError)
       es.removeEventListener('message_created', onUpdate)
       es.removeEventListener('turn_done', onUpdate)
       es.removeEventListener('visibility_changed', onVisibilityChanged)
+      es.removeEventListener('deleted', onDeleted)
       es.close()
     }
   })
@@ -140,6 +168,7 @@
   function switchAgent(id: (typeof CREW)[number]['id']) {
     if (selectedAgentId === id && !conversationId) return
     loadSeq++
+    statusNotice = null
     activeFetchController?.abort()
     activeFetchController = null
     selectedAgentId = id
@@ -150,6 +179,7 @@
 
   async function openFamilyThread(id: string) {
     const seq = ++loadSeq
+    statusNotice = null
     activeFetchController?.abort()
     activeFetchController = null
     if (!id) {
@@ -173,6 +203,7 @@
 
   async function setVisibility(next: ConversationVisibility) {
     if (updatingVisibility || next === visibility) return
+    statusNotice = null
     if (!conversationId) {
       visibility = next
       return
@@ -181,18 +212,38 @@
     if (visibility === 'private' && next === 'household') {
       if (
         typeof window !== 'undefined' &&
-        !window.confirm('Share this thread with everyone in your household?')
+        !window.confirm(
+          'Share this thread with everyone in your household? They can read all earlier messages and the data that the assistant looked up.',
+        )
       ) {
         return
       }
     }
+    const targetId = conversationId
+    const targetOwnerId = conversationOwnerId
     updatingVisibility = true
     try {
-      const res = await updateMobileConversationVisibility(conversationId, next)
-      if (!res.error) {
-        visibility = res.conversation?.visibility ?? next
-        void refreshFamilyThreads()
+      const res = await updateMobileConversationVisibility(targetId, next)
+      if (res.error) {
+        statusNotice = { text: res.error, tone: 'danger' }
+        return
       }
+      const nextVis = res.conversation?.visibility ?? next
+      const ownerId = res.conversation?.userId ?? targetOwnerId
+      if (nextVis === 'private' && ownerId !== null && ownerId !== shell.user?.id) {
+        familyThreads = familyThreads.filter((c) => c.id !== targetId)
+        if (conversationId === targetId) {
+          resetToPrivateThread()
+        }
+        statusNotice = { text: 'Thread made private and closed.', tone: 'info' }
+        void refreshFamilyThreads()
+        return
+      }
+      if (conversationId === targetId) {
+        visibility = nextVis
+        conversationOwnerId = ownerId
+      }
+      void refreshFamilyThreads()
     } finally {
       updatingVisibility = false
     }
@@ -216,6 +267,7 @@
     e.preventDefault()
     const msg = promptInput.trim()
     if (!msg || sending) return
+    statusNotice = null
     promptInput = ''
     messages = [
       ...messages,
@@ -228,6 +280,7 @@
       },
     ]
     sending = true
+    let turnFailed = false
     const seq = ++loadSeq
     activeFetchController?.abort()
     const controller = new AbortController()
@@ -267,6 +320,7 @@
       const reply = res.response?.trim() || 'Done!'
       messages = [...messages, { role: 'assistant', text: reply }]
     } catch (err) {
+      turnFailed = true
       if (err instanceof DOMException && err.name === 'AbortError') return
       if (seq !== loadSeq) return
       messages = [
@@ -279,9 +333,11 @@
     } finally {
       if (activeFetchController === controller) activeFetchController = null
       sending = false
-      if (pendingSseRefresh && conversationId) {
+      if (pendingSseRefresh) {
         pendingSseRefresh = false
-        void refreshActiveConversation(conversationId)
+        if (!turnFailed && seq === loadSeq && conversationId) {
+          void refreshActiveConversation(conversationId)
+        }
       }
       await tick()
       if (streamEl) streamEl.scrollTop = streamEl.scrollHeight
@@ -377,6 +433,27 @@
       </select>
     {/if}
   </div>
+
+  {#if statusNotice}
+    <div
+      role="status"
+      class={`shrink-0 flex items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-[11px] ${
+        statusNotice.tone === 'danger'
+          ? 'border-danger/40 bg-danger/10 text-danger'
+          : 'border-border bg-surface-raised text-fg'
+      }`}
+    >
+      <span>{statusNotice.text}</span>
+      <button
+        type="button"
+        onclick={() => (statusNotice = null)}
+        aria-label="Dismiss notice"
+        class="text-muted hover:text-fg cursor-pointer"
+      >
+        ×
+      </button>
+    </div>
+  {/if}
 
   <!-- Messages Stream -->
   <div bind:this={streamEl} class="flex-1 min-h-0 overflow-y-auto space-y-2.5 pr-0.5">
