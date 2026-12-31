@@ -143,7 +143,7 @@ export const NOMKIN_STAFF: Record<NomkinStaffId, NomkinStaffMember> = {
     id: 'bugReporter',
     name: 'Dev',
     role: 'Bug Reporter',
-    sprite: '/brand/staff/keeper.png',
+    sprite: '/brand/staff/bug-reporter.png',
     defaultMood: 'think',
     bubbleAccent: 'border-danger/45',
     quips: [

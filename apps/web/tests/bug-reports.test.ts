@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import {
   agentConversations,
   bugReports,
@@ -14,14 +14,19 @@ import {
   UpdateBugReportSchema,
 } from '../src/lib/bug-reports'
 import { NOMKIN_STAFF, staffForAgentId } from '../src/lib/client/nomkin-staff'
+import * as dbModule from '../src/lib/server/db'
 
-let activeRouteDb: MealPlanDb | null = null
-mock.module('$lib/server/db', () => ({
-  getDb: () => {
-    if (!activeRouteDb) throw new Error('activeRouteDb not set')
-    return activeRouteDb
-  },
-}))
+let dbSpy: ReturnType<typeof spyOn> | null = null
+
+function mockRouteDb(fakeDb: MealPlanDb): void {
+  dbSpy?.mockRestore()
+  dbSpy = spyOn(dbModule, 'getDb').mockReturnValue(fakeDb)
+}
+
+afterEach(() => {
+  dbSpy?.mockRestore()
+  dbSpy = null
+})
 
 describe('Bug Reports: GitHub Issue Markdown & URL Formatter', () => {
   test('formatBugReportMarkdown includes summary, context, repro steps, and expected vs actual', () => {
@@ -462,7 +467,7 @@ function makeBugReport(overrides: Partial<BugReportRow> = {}): BugReportRow {
 describe('Bug Reports: API Routes Authorization & Validation', () => {
   test('non-admin PATCH rejects githubIssueUrl and admin triage statuses with 403', async () => {
     const reports = [makeBugReport()]
-    activeRouteDb = createFakeBugReportDb({
+    mockRouteDb(createFakeBugReportDb({
       reports,
       members: [
         {
@@ -474,7 +479,7 @@ describe('Bug Reports: API Routes Authorization & Validation', () => {
           createdAt: new Date(),
         },
       ],
-    })
+    }))
     const route = await import('../src/routes/api/bug-reports/[id]/+server')
     const locals = {
       user: { id: USER_REPORTER, email: 'alex@test.local', name: 'Alex', isAdmin: false },
@@ -522,10 +527,10 @@ describe('Bug Reports: API Routes Authorization & Validation', () => {
 
   test('householdless Site Admin succeeds on GET ?all=1, PATCH, and DELETE', async () => {
     const reports = [makeBugReport()]
-    activeRouteDb = createFakeBugReportDb({
+    mockRouteDb(createFakeBugReportDb({
       reports,
       members: [],
-    })
+    }))
     const collectionRoute = await import('../src/routes/api/bug-reports/+server')
     const itemRoute = await import('../src/routes/api/bug-reports/[id]/+server')
     const adminLocals = {
@@ -572,7 +577,7 @@ describe('Bug Reports: API Routes Authorization & Validation', () => {
   test('POST validates conversationId via assertConversationAccess', async () => {
     const reports: BugReportRow[] = []
     const now = new Date()
-    activeRouteDb = createFakeBugReportDb({
+    mockRouteDb(createFakeBugReportDb({
       reports,
       members: [
         {
@@ -612,7 +617,7 @@ describe('Bug Reports: API Routes Authorization & Validation', () => {
           updatedAt: now,
         },
       ],
-    })
+    }))
     const collectionRoute = await import('../src/routes/api/bug-reports/+server')
     const locals = {
       user: { id: USER_REPORTER, email: 'alex@test.local', name: 'Alex', isAdmin: false },
