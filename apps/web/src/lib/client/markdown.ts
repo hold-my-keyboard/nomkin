@@ -13,7 +13,8 @@ import DOMPurify from 'dompurify'
  *      pre, blockquote, hr, table, thead, tbody, tr, th, td, a.
  *    - Strips <form>, <input>, <svg>, <iframe>, <img>, <details>, <script>, <style>, etc.
  *    - Strips ALL event handlers (`on*`), `style`, and non-allowlisted attributes.
- *    - Restricts `<a href>` strictly to `https:`, `http:`, and `mailto:` URLs (blocking
+ *    - Restricts `<a href>` to `https:`, `http:`, `mailto:`, and safe in-app paths
+ *      starting with a single `/` (blocking `/api`, protocol-relative `//`, and
  *      `javascript:`, `data:`, `vbscript:`, entity-encoded or whitespace-obfuscated URIs).
  *    - Enforces `target="_blank" rel="noopener noreferrer"` on external links.
  * 4. On CSR, additionally passes output through DOMPurify with the same strict allowlist
@@ -96,13 +97,40 @@ function decodeHtmlEntitiesBasic(input: string): string {
     .replace(/&gt;/gi, '>')
 }
 
-/** Validates an href strictly against `https://`, `http://`, or `mailto:`. */
-export function sanitizeHref(rawHref: string | null | undefined): string | null {
+export function sanitizeHref(
+  rawHref: string | null | undefined,
+  options?: { allowRelative?: boolean },
+): string | null {
   if (!rawHref) return null
   const decoded = decodeHtmlEntitiesBasic(rawHref)
   // Strip ASCII control chars, whitespace, and zero-width chars before protocol inspection
   const cleaned = decoded.replace(/[\u0000-\u001f\u007f\s]+/g, '').trim()
   if (!cleaned) return null
+  if (options?.allowRelative && /^\/(?![/\\])[^\s<>"'\\]*$/i.test(cleaned)) {
+    try {
+      const parsed = new URL(cleaned, 'https://nomkin.invalid')
+      if (parsed.origin !== 'https://nomkin.invalid' || parsed.pathname.startsWith('//')) {
+        return null
+      }
+      const decodedPath = decodeURIComponent(parsed.pathname)
+      if (decodedPath.includes('\\') || decodedPath.startsWith('//')) {
+        return null
+      }
+      const reResolved = new URL(decodedPath, 'https://nomkin.invalid')
+      if (
+        reResolved.origin !== 'https://nomkin.invalid' ||
+        reResolved.pathname.startsWith('//') ||
+        /^\/api(?:\/|$)/i.test(parsed.pathname) ||
+        /^\/api(?:\/|$)/i.test(decodedPath) ||
+        /^\/api(?:\/|$)/i.test(reResolved.pathname)
+      ) {
+        return null
+      }
+      return `${parsed.pathname}${parsed.search}${parsed.hash}`
+    } catch {
+      return null
+    }
+  }
   if (/^https?:\/\//i.test(cleaned)) {
     try {
       const parsed = new URL(cleaned)
@@ -198,7 +226,7 @@ export function sanitizeMarkdownHtml(html: string): string {
     let serializedAttrs = ''
 
     if (tag === 'a') {
-      const safeHref = sanitizeHref(attrs.get('href'))
+      const safeHref = sanitizeHref(attrs.get('href'), { allowRelative: true })
       if (!safeHref) {
         // Unsafe link protocol (e.g. javascript:) — drop the <a> tag wrapper, keep inner text
         continue
@@ -208,7 +236,7 @@ export function sanitizeMarkdownHtml(html: string): string {
       if (title) serializedAttrs += ` title="${escapeHtml(decodeHtmlEntitiesBasic(title))}"`
       if (/^https?:\/\//i.test(safeHref)) {
         serializedAttrs += ' target="_blank" rel="noopener noreferrer"'
-      } else {
+      } else if (/^mailto:/i.test(safeHref)) {
         serializedAttrs += ' rel="noopener noreferrer"'
       }
     } else if (tag === 'th' || tag === 'td') {
@@ -252,12 +280,14 @@ const safeMarked = new Marked({
     },
     link(token: Tokens.Link) {
       const inner = this.parser.parseInline(token.tokens)
-      const safeHref = sanitizeHref(token.href)
+      const safeHref = sanitizeHref(token.href, { allowRelative: true })
       if (!safeHref) return inner
       const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : ''
       const targetAttr = /^https?:\/\//i.test(safeHref)
         ? ' target="_blank" rel="noopener noreferrer"'
-        : ' rel="noopener noreferrer"'
+        : /^mailto:/i.test(safeHref)
+          ? ' rel="noopener noreferrer"'
+          : ''
       return `<a href="${escapeHtml(safeHref)}"${titleAttr}${targetAttr}>${inner}</a>`
     },
   },
@@ -279,7 +309,8 @@ export function renderMarkdown(md: string): string {
       return DOMPurify.sanitize(sanitized, {
         ALLOWED_TAGS: [...ALLOWED_TAGS],
         ALLOWED_ATTR: ['href', 'title', 'target', 'rel', 'align', 'class'],
-        ALLOWED_URI_REGEXP: /^(?:https?:|mailto:)/i,
+        ADD_URI_SAFE_ATTR: ['target', 'rel', 'align'],
+        ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|\/(?![/\\]))/i,
         ALLOW_DATA_ATTR: false,
       })
     }
