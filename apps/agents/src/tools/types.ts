@@ -96,6 +96,7 @@ export interface ToolExecutionContext {
   /** Optional IANA timezone for the active user/browser (e.g. "America/New_York"). */
   timeZone?: string
   sessionId: string
+  conversationVisibility?: 'private' | 'household'
   decisionProviderId?: string | null
   decisionModelId?: string | null
   collectedProductCards: ProductCardSummary[]

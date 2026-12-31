@@ -122,7 +122,15 @@ export interface AgentTurnRequest {
    * Only applied when the conversation row is first created (never flips an existing thread).
    */
   conversationKind?: AgentConversationKind
+  visibility?: AgentConversationVisibility
+  userMessageAlreadyPersisted?: boolean
+  userMessageId?: string | null
+  senderUserId?: string | null
+  senderMemberId?: string | null
+  senderDisplayName?: string | null
   signal?: AbortSignal
+  /** Optional per-conversation lock wait timeout in ms (defaults to 25_000). */
+  lockTimeoutMs?: number
   /** Optional per-step model timeout in ms (defaults to 90_000). */
   stepTimeoutMs?: number
   /** Optional base retry delay in ms for transient 429/5xx retries (defaults to 400). */
@@ -131,6 +139,7 @@ export interface AgentTurnRequest {
 }
 
 export type AgentConversationKind = 'user_chat' | 'background_job'
+export type AgentConversationVisibility = 'private' | 'household'
 
 /**
  * Strictly stateless read-only tools safe for contiguous parallel execution (cap = 4).
@@ -211,6 +220,8 @@ export function defaultConversationKind(agentId: string, explicit?: AgentConvers
 
 export interface AgentTurnResponse {
   ok: boolean
+  persisted?: boolean
+  httpStatus?: number
   conversationId: string
   response: string
   reasoning: string
@@ -250,6 +261,8 @@ export interface AgentRunner {
     agentId?: string
     enabledToolNames?: readonly string[] | ReadonlySet<string>
     hasWebTools?: boolean
+    visibility?: AgentConversationVisibility
+    senderDisplayName?: string | null
   }): Promise<Record<string, TemplateValue>>
   setRuntimeToolDeps?(deps: AgentRunnerToolDeps): void
 }
@@ -545,16 +558,58 @@ function formatHouseholdMembersSummary(
   return memberNotes.length > 0 ? `${roster} | ${memberNotes.join('; ')}` : roster
 }
 
+function getPediatricHouseholdMembers(
+  allMembers: readonly HouseholdMemberContextLike[],
+): HouseholdMemberContextLike[] {
+  return allMembers.filter((m) => isPediatricMember(m) || Boolean(m.isManagedProfile))
+}
+
+function buildSharedPediatricGuardrailText(childMembers: readonly HouseholdMemberContextLike[]): string {
+  const names = childMembers.map((m) => m.displayName).filter(Boolean)
+  const label = names.length > 0 ? ` (${names.join(', ')})` : ''
+  return `Shared family thread includes child profile${names.length === 1 ? '' : 's'}${label} — Pediatric growth-positive nutrition profile active: NEVER suggest calorie limits, calorie deficits, restrictive dieting, or weight loss for children.`
+}
+
+function buildRoomContext(params: {
+  visibility: AgentConversationVisibility
+  familyName: string
+  activeMember: string
+  senderDisplayName?: string | null
+}): string {
+  if (params.visibility === 'household') {
+    const speaker = params.senderDisplayName?.trim() || params.activeMember
+    return `a **shared family group chat** for **${params.familyName}** (latest message from **${speaker}**). Every member of the household can read and post in this thread — address the family naturally, attribute who is speaking, and when logging food, glucose, or insulin always confirm or pass the right \`memberName\` rather than assuming the speaker.`
+  }
+  return `a **private 1-on-1 conversation** with **${params.activeMember}**. Never assume another family member can see this chat — if ${params.activeMember} wants to tell someone else in the family something, use the family messaging tools to send it directly to them.`
+}
+
+function formatUserTurnContent(
+  content: string,
+  visibility: AgentConversationVisibility,
+  senderDisplayName?: string | null,
+): string {
+  if (visibility !== 'household') return content
+  const speaker = senderDisplayName?.trim()
+  return speaker ? `[Speaker: ${speaker}]: ${content}` : content
+}
+
 function buildDietaryContextForHousehold(
   activeMember: HouseholdMemberContextLike | undefined,
   allMembers: readonly HouseholdMemberContextLike[],
-  opts: { useDietaryInstructionsOnly: boolean; includeOtherMembersMedical?: boolean },
+  opts: {
+    useDietaryInstructionsOnly: boolean
+    includeOtherMembersMedical?: boolean
+    isSharedHouseholdThread?: boolean
+  },
 ): string | null {
+  const sharedChildMembers = opts.isSharedHouseholdThread ? getPediatricHouseholdMembers(allMembers) : []
   if (opts.useDietaryInstructionsOnly) {
     const parts: string[] = []
+    let pediatricAdded = false
     if (activeMember) {
       if (isPediatricMember(activeMember)) {
         parts.push('Pediatric growth-positive nutrition profile — NEVER suggest calorie deficits or weight loss.')
+        pediatricAdded = true
       }
       const activeFormatted = formatDietaryInstructionsForPrompt(
         resolveEffectiveDietaryInstructions(activeMember),
@@ -562,6 +617,9 @@ function buildDietaryContextForHousehold(
       if (activeFormatted) {
         parts.push(activeFormatted)
       }
+    }
+    if (!pediatricAdded && sharedChildMembers.length > 0) {
+      parts.push(buildSharedPediatricGuardrailText(sharedChildMembers))
     }
     const otherNeeds: string[] = []
     for (const m of allMembers) {
@@ -578,6 +636,7 @@ function buildDietaryContextForHousehold(
   }
 
   const parts: string[] = []
+  let pediatricAdded = false
   if (activeMember) {
     const isChild = isPediatricMember(activeMember)
     if (activeMember.dailyCalorieTarget && !isChild) {
@@ -590,6 +649,7 @@ function buildDietaryContextForHousehold(
       )
     } else if (isChild) {
       parts.push('Pediatric growth-positive nutrition profile — NEVER suggest calorie deficits or weight loss.')
+      pediatricAdded = true
     }
     const activeDiabetes = formatDiabetesProfileSummary(activeMember.diabetesProfileJson)
     if (activeDiabetes) parts.push(activeDiabetes)
@@ -597,6 +657,9 @@ function buildDietaryContextForHousehold(
     if (activeMember.dislikes?.length) parts.push(`Dislikes: ${activeMember.dislikes.join(', ')}`)
     if (activeMember.medicalNotes?.length) parts.push(`Medical notes: ${activeMember.medicalNotes.join(', ')}`)
     if (activeMember.dietaryPreferences?.length) parts.push(`Preferences: ${activeMember.dietaryPreferences.join(', ')}`)
+  }
+  if (!pediatricAdded && sharedChildMembers.length > 0) {
+    parts.push(buildSharedPediatricGuardrailText(sharedChildMembers))
   }
 
   if (opts.includeOtherMembersMedical) {
@@ -626,6 +689,79 @@ export function createAgentRunner(params: {
   const { dbRuntime, docsManager, providers } = params
   const browserClient = params.browserClient ?? new BrowserServiceClient()
   let runtimeToolDeps: AgentRunnerToolDeps = { ...(params.runtimeToolDeps ?? {}) }
+  // Per-conversation mutex so concurrent turns on the same conversationId run sequentially.
+  const conversationLocks = new Map<string, Promise<void>>()
+
+  class ConversationLockTimeoutError extends Error {
+    constructor() {
+      super('Another family member is currently messaging this thread. Please try again in a moment.')
+      this.name = 'ConversationLockTimeoutError'
+    }
+  }
+
+  async function withConversationLock<T>(
+    conversationId: string,
+    fn: () => Promise<T>,
+    timeoutMs = 25_000,
+  ): Promise<T> {
+    const prev = conversationLocks.get(conversationId) ?? Promise.resolve()
+    let release!: () => void
+    const current = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const tail = prev.then(() => current)
+    conversationLocks.set(conversationId, tail)
+
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const acquired = await Promise.race([
+      prev.then(() => true),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), Math.max(1, timeoutMs))
+      }),
+    ])
+    if (timer !== undefined) clearTimeout(timer)
+
+    if (!acquired) {
+      release()
+      void tail.finally(() => {
+        if (conversationLocks.get(conversationId) === tail) {
+          conversationLocks.delete(conversationId)
+        }
+      })
+      throw new ConversationLockTimeoutError()
+    }
+
+    try {
+      return await fn()
+    } finally {
+      release()
+      if (conversationLocks.get(conversationId) === tail) {
+        conversationLocks.delete(conversationId)
+      }
+    }
+  }
+
+  async function resolveConversationVisibility(
+    conversationId: string,
+    explicit?: AgentConversationVisibility,
+  ): Promise<AgentConversationVisibility> {
+    if (explicit === 'household' || explicit === 'private') return explicit
+    return await dbRuntime.runSafe<AgentConversationVisibility>(
+      async (db) => {
+        if (!isUuid(conversationId)) {
+          return dbRuntime.memory.conversations.get(conversationId)?.visibility ?? 'private'
+        }
+        const [row] = await db
+          .select({ visibility: agentConversations.visibility })
+          .from(agentConversations)
+          .where(eq(agentConversations.id, conversationId))
+          .limit(1)
+        return row?.visibility === 'household' ? 'household' : 'private'
+      },
+      () => dbRuntime.memory.conversations.get(conversationId)?.visibility ?? 'private',
+    )
+  }
+
   const runnerApi: AgentRunner = {
     runTurn: (req) => runTurn(req),
     buildHouseholdTemplateValues: (opts) => buildHouseholdTemplateValues(opts),
@@ -643,7 +779,11 @@ export function createAgentRunner(params: {
     agentId?: string
     enabledToolNames?: readonly string[] | ReadonlySet<string>
     hasWebTools?: boolean
+    visibility?: AgentConversationVisibility
+    senderDisplayName?: string | null
   }): Promise<Record<string, TemplateValue>> {
+    const visibility: AgentConversationVisibility = opts.visibility === 'household' ? 'household' : 'private'
+    const isSharedHouseholdThread = visibility === 'household'
     const hasWebToolEnabled = (() => {
       if (opts.hasWebTools) return true
       if (!opts.enabledToolNames) return false
@@ -663,7 +803,7 @@ export function createAgentRunner(params: {
 
     const defaults: Record<string, TemplateValue> = {
       familyName: 'Your Family',
-      activeMember: 'Primary Household Member',
+      activeMember: opts.senderDisplayName?.trim() || 'Primary Household Member',
       familyMembers: 'No other family members recorded yet.',
       unreadMessagesNote: 'None',
       todayDate,
@@ -676,7 +816,14 @@ export function createAgentRunner(params: {
       travelRadiusMiles: 15,
       seasonalProduce,
       voiceMode: opts.voiceMode ? 'ACTIVE (keep responses short, natural, spoken-friendly)' : 'inactive (text chat)',
+      roomContext: '',
     }
+    defaults.roomContext = buildRoomContext({
+      visibility,
+      familyName: String(defaults.familyName),
+      activeMember: String(defaults.activeMember),
+      senderDisplayName: opts.senderDisplayName,
+    })
 
     const buildFromMemory = (): Record<string, TemplateValue> => {
       const out = { ...defaults }
@@ -701,7 +848,9 @@ export function createAgentRunner(params: {
         }
         const unreadCount = [...dbRuntime.memory.familyMessages.values()].filter((msg) => {
           if (msg.householdId !== hhId || msg.readAt) return false
-          const isForMe = msg.toMemberId === null || (Boolean(opts.memberId) && msg.toMemberId === opts.memberId)
+          const isForMe =
+            msg.toMemberId === null ||
+            (!isSharedHouseholdThread && Boolean(opts.memberId) && msg.toMemberId === opts.memberId)
           if (!isForMe) return false
           const isMine =
             (Boolean(opts.userId) && msg.fromUserId === opts.userId) ||
@@ -717,8 +866,23 @@ export function createAgentRunner(params: {
         const pediatricTag = isChild ? ' [CHILD — GROWTH-POSITIVE ONLY]' : ''
         out.activeMember = `${member.displayName} (role: ${member.role}${pediatricTag})`
       }
-      const dietaryCtx = buildDietaryContextForHousehold(member, allMembers, { useDietaryInstructionsOnly })
+      const dietaryCtx = buildDietaryContextForHousehold(member, allMembers, {
+        useDietaryInstructionsOnly,
+        isSharedHouseholdThread,
+      })
       if (dietaryCtx) out.dietaryContext = dietaryCtx
+      if (isSharedHouseholdThread) {
+        const childMembers = getPediatricHouseholdMembers(allMembers)
+        if (childMembers.length > 0) {
+          out.sharedPediatricGuardrail = buildSharedPediatricGuardrailText(childMembers)
+        }
+      }
+      out.roomContext = buildRoomContext({
+        visibility,
+        familyName: String(out.familyName),
+        activeMember: String(out.activeMember),
+        senderDisplayName: opts.senderDisplayName,
+      })
       return out
     }
 
@@ -778,7 +942,7 @@ export function createAgentRunner(params: {
 
           const activeMemberId = resolvedMember?.id ?? (isUuid(opts.memberId) ? opts.memberId : null)
           const recipientConds: SQL[] = [isNull(familyMessages.toMemberId)]
-          if (activeMemberId) {
+          if (!isSharedHouseholdThread && activeMemberId) {
             recipientConds.push(eq(familyMessages.toMemberId, activeMemberId))
           }
           const unreadRows = await db
@@ -822,8 +986,23 @@ export function createAgentRunner(params: {
           out.activeMember = `${resolvedMember.displayName} (role: ${resolvedMember.role}${pediatricTag})`
         }
 
-        const dietaryCtx = buildDietaryContextForHousehold(resolvedMember, allDbMembers, { useDietaryInstructionsOnly })
+        const dietaryCtx = buildDietaryContextForHousehold(resolvedMember, allDbMembers, {
+          useDietaryInstructionsOnly,
+          isSharedHouseholdThread,
+        })
         if (dietaryCtx) out.dietaryContext = dietaryCtx
+        if (isSharedHouseholdThread) {
+          const childMembers = getPediatricHouseholdMembers(allDbMembers)
+          if (childMembers.length > 0) {
+            out.sharedPediatricGuardrail = buildSharedPediatricGuardrailText(childMembers)
+          }
+        }
+        out.roomContext = buildRoomContext({
+          visibility,
+          familyName: String(out.familyName),
+          activeMember: String(out.activeMember),
+          senderDisplayName: opts.senderDisplayName,
+        })
 
         if (isUuid(opts.householdId)) {
           const activeId = resolvedMember?.id ?? (isUuid(opts.memberId) ? opts.memberId : null)
@@ -853,11 +1032,25 @@ export function createAgentRunner(params: {
     )
   }
 
-  async function loadConversationHistory(conversationId: string): Promise<PiMessage[]> {
+  function filterQueuedUserRows<T extends { id?: string; role: string }>(
+    rows: T[],
+    excludeFromUserMessageId?: string | null,
+  ): T[] {
+    if (!excludeFromUserMessageId) return rows
+    const cutIdx = rows.findIndex((r) => r.id === excludeFromUserMessageId)
+    if (cutIdx < 0) return rows
+    return rows.filter((r, idx) => idx < cutIdx || (idx > cutIdx && r.role !== 'user'))
+  }
+
+  async function loadConversationHistory(
+    conversationId: string,
+    visibility: AgentConversationVisibility,
+    excludeFromUserMessageId?: string | null,
+  ): Promise<PiMessage[]> {
     return await dbRuntime.runSafe(
       async (db) => {
         if (!isUuid(conversationId)) return []
-        const rows = (
+        const rawRows = (
           await db
             .select()
             .from(agentMessages)
@@ -865,11 +1058,16 @@ export function createAgentRunner(params: {
             .orderBy(desc(agentMessages.createdAt))
             .limit(30)
         ).reverse()
+        const rows = filterQueuedUserRows(rawRows, excludeFromUserMessageId)
 
         return rows.map<PiMessage>((row) => {
           const ts = row.createdAt.getTime()
           if (row.role === 'user') {
-            return { role: 'user', content: row.content, timestamp: ts }
+            return {
+              role: 'user',
+              content: formatUserTurnContent(row.content, visibility, row.senderDisplayName),
+              timestamp: ts,
+            }
           }
           return {
             role: 'assistant',
@@ -891,11 +1089,18 @@ export function createAgentRunner(params: {
         })
       },
       () => {
-        const list = dbRuntime.memory.messages.get(conversationId) ?? []
-        return list.slice(-30).map<PiMessage>((row) => {
+        const list = filterQueuedUserRows(
+          (dbRuntime.memory.messages.get(conversationId) ?? []).slice(-30),
+          excludeFromUserMessageId,
+        )
+        return list.map<PiMessage>((row) => {
           const ts = row.createdAt.getTime()
           if (row.role === 'user') {
-            return { role: 'user', content: row.content, timestamp: ts }
+            return {
+              role: 'user',
+              content: formatUserTurnContent(row.content, visibility, row.senderDisplayName),
+              timestamp: ts,
+            }
           }
           return {
             role: 'assistant',
@@ -924,6 +1129,10 @@ export function createAgentRunner(params: {
     agentId: string
     householdId?: string
     userId?: string | null
+    visibility: AgentConversationVisibility
+    senderUserId?: string | null
+    senderMemberId?: string | null
+    senderDisplayName?: string | null
     userMessage: string
     attachments?: AgentTurnAttachment[]
     assistantMessage: string
@@ -934,9 +1143,11 @@ export function createAgentRunner(params: {
     trace: AgentTraceEntry[]
     sessionOverrides?: AgentSessionOverrides
     kind: AgentConversationKind
-  }): Promise<void> {
+    userMessageAlreadyPersisted?: boolean
+  }): Promise<boolean> {
     const now = new Date()
     const title = data.userMessage.trim().slice(0, 72) || 'New Conversation'
+    const normalizedSenderName = data.senderDisplayName?.trim() || null
 
     // Always store in memory fallback too
     if (!dbRuntime.memory.conversations.has(data.conversationId)) {
@@ -947,6 +1158,7 @@ export function createAgentRunner(params: {
           id: data.conversationId,
           agentId: data.agentId,
           title,
+          visibility: data.visibility,
           sessionOverrides: (data.sessionOverrides ?? {}) as Record<string, unknown>,
         },
         250,
@@ -956,11 +1168,14 @@ export function createAgentRunner(params: {
       }
     }
     const memMsgs = dbRuntime.memory.messages.get(data.conversationId) ?? []
-    memMsgs.push(
-      {
+    if (!data.userMessageAlreadyPersisted) {
+      memMsgs.push({
         id: randomUUID(),
         conversationId: data.conversationId,
         role: 'user',
+        senderUserId: data.senderUserId ?? null,
+        senderMemberId: data.senderMemberId ?? null,
+        senderDisplayName: normalizedSenderName,
         content: data.userMessage,
         providerId: null,
         modelId: null,
@@ -969,67 +1184,125 @@ export function createAgentRunner(params: {
         traceJson: [],
         attachmentsJson: (data.attachments ?? []).map((a) => ({ mimeType: a.mimeType, filename: a.filename })),
         createdAt: now,
-      },
-      {
-        id: randomUUID(),
-        conversationId: data.conversationId,
-        role: 'assistant',
-        content: data.assistantMessage,
-        providerId: data.providerId,
-        modelId: data.modelId,
-        effort: data.effort,
-        reasoning: data.reasoning || null,
-        traceJson: data.trace,
-        attachmentsJson: [],
-        createdAt: new Date(now.getTime() + 1),
-      },
-    )
+      })
+    }
+    memMsgs.push({
+      id: randomUUID(),
+      conversationId: data.conversationId,
+      role: 'assistant',
+      content: data.assistantMessage,
+      providerId: data.providerId,
+      modelId: data.modelId,
+      effort: data.effort,
+      reasoning: data.reasoning || null,
+      traceJson: data.trace,
+      attachmentsJson: [],
+      createdAt: new Date(now.getTime() + 1),
+    })
     setBoundedMapEntry(dbRuntime.memory.messages, data.conversationId, memMsgs, 250)
 
-    await dbRuntime.runSafe(
+    return await dbRuntime.runSafe<boolean>(
       async (db) => {
-        if (!isUuid(data.conversationId)) return
-        await db
-          .insert(agentConversations)
-          .values({
-            id: data.conversationId,
-            householdId: isUuid(data.householdId) ? data.householdId : null,
-            userId: isUuid(data.userId) ? data.userId : null,
-            agentId: data.agentId,
-            kind: data.kind,
-            title,
-            sessionOverrides: (data.sessionOverrides ?? {}) as Record<string, unknown>,
-            createdAt: now,
-            updatedAt: now,
-          })
-          .onConflictDoUpdate({
-            target: agentConversations.id,
-            set: {
+        if (!isUuid(data.conversationId)) return false
+        const mustAlreadyExist = data.visibility === 'household' || Boolean(data.userMessageAlreadyPersisted)
+        if (mustAlreadyExist) {
+          const [updated] = await db
+            .update(agentConversations)
+            .set({
               sessionOverrides: (data.sessionOverrides ?? {}) as Record<string, unknown>,
               updatedAt: now,
-            },
-          })
+            })
+            .where(
+              and(
+                eq(agentConversations.id, data.conversationId),
+                ...(isUuid(data.householdId) ? [eq(agentConversations.householdId, data.householdId)] : []),
+                or(
+                  eq(agentConversations.visibility, 'household'),
+                  ...(isUuid(data.userId) ? [eq(agentConversations.userId, data.userId)] : []),
+                ),
+              ),
+            )
+            .returning({ id: agentConversations.id })
+          if (!updated) return false
+        } else {
+          await db
+            .insert(agentConversations)
+            .values({
+              id: data.conversationId,
+              householdId: isUuid(data.householdId) ? data.householdId : null,
+              userId: isUuid(data.userId) ? data.userId : null,
+              agentId: data.agentId,
+              kind: data.kind,
+              visibility: data.visibility,
+              title,
+              sessionOverrides: (data.sessionOverrides ?? {}) as Record<string, unknown>,
+              createdAt: now,
+              updatedAt: now,
+            })
+            .onConflictDoUpdate({
+              target: agentConversations.id,
+              set: {
+                sessionOverrides: (data.sessionOverrides ?? {}) as Record<string, unknown>,
+                updatedAt: now,
+              },
+            })
+        }
 
-        await db.insert(agentMessages).values([
-          {
+        const rowsToInsert: Array<typeof agentMessages.$inferInsert> = []
+        if (!data.userMessageAlreadyPersisted) {
+          rowsToInsert.push({
             conversationId: data.conversationId,
             role: 'user',
+            senderUserId: isUuid(data.senderUserId) ? data.senderUserId : null,
+            senderMemberId: isUuid(data.senderMemberId) ? data.senderMemberId : null,
+            senderDisplayName: normalizedSenderName,
             content: data.userMessage,
             attachmentsJson: (data.attachments ?? []).map((a) => ({ mimeType: a.mimeType, filename: a.filename })),
             createdAt: now,
-          },
-          {
-            conversationId: data.conversationId,
-            role: 'assistant',
-            content: data.assistantMessage,
-            providerId: data.providerId,
-            modelId: data.modelId,
-            effort: data.effort,
-            reasoning: data.reasoning || null,
-            traceJson: data.trace,
-            createdAt: new Date(now.getTime() + 1),
-          },
-        ])
+          })
+        }
+        rowsToInsert.push({
+          conversationId: data.conversationId,
+          role: 'assistant',
+          content: data.assistantMessage,
+          providerId: data.providerId,
+          modelId: data.modelId,
+          effort: data.effort,
+          reasoning: data.reasoning || null,
+          traceJson: data.trace,
+          createdAt: new Date(now.getTime() + 1),
+        })
+        await db.insert(agentMessages).values(rowsToInsert)
+        return true
+      },
+      () => true,
+    )
+  }
+
+  async function rollbackPrePersistedUserMessage(
+    conversationId: string,
+    userMessageId?: string | null,
+  ): Promise<void> {
+    if (!userMessageId) return
+    const memMsgs = dbRuntime.memory.messages.get(conversationId)
+    if (memMsgs) {
+      const next = memMsgs.filter((m) => !(m.id === userMessageId && m.role === 'user'))
+      if (next.length !== memMsgs.length) {
+        dbRuntime.memory.messages.set(conversationId, next)
+      }
+    }
+    await dbRuntime.runSafe(
+      async (db) => {
+        if (!isUuid(userMessageId) || !isUuid(conversationId)) return
+        await db
+          .delete(agentMessages)
+          .where(
+            and(
+              eq(agentMessages.id, userMessageId),
+              eq(agentMessages.conversationId, conversationId),
+              eq(agentMessages.role, 'user'),
+            ),
+          )
       },
       () => undefined,
     )
@@ -1037,10 +1310,121 @@ export function createAgentRunner(params: {
 
   async function runTurn(req: AgentTurnRequest): Promise<AgentTurnResponse> {
     const conversationId = req.conversationId && req.conversationId.trim() ? req.conversationId.trim() : randomUUID()
+    try {
+      return await withConversationLock(
+        conversationId,
+        () => runTurnUnlocked(req, conversationId),
+        req.lockTimeoutMs ?? 25_000,
+      )
+    } catch (err) {
+      if (req.userMessageAlreadyPersisted && req.userMessageId) {
+        await rollbackPrePersistedUserMessage(conversationId, req.userMessageId)
+      }
+      if (err instanceof ConversationLockTimeoutError) {
+        return {
+          ok: false,
+          persisted: false,
+          httpStatus: 409,
+          conversationId,
+          response: '',
+          reasoning: '',
+          provider: '',
+          model: '',
+          effort: null,
+          speed: 'standard',
+          trace: [],
+          productCards: [],
+          loggedItems: [],
+          contextTokens: 0,
+          contextWindow: 128_000,
+          error: err.message,
+        }
+      }
+      throw err
+    }
+  }
+
+  async function runTurnUnlocked(req: AgentTurnRequest, conversationId: string): Promise<AgentTurnResponse> {
+    let conversationKind = defaultConversationKind(req.agentId, req.conversationKind)
+    let dbVisibilityOverride: AgentConversationVisibility | undefined
+    const db = dbRuntime.getDb()
+    if (db && isUuid(conversationId)) {
+      const [convRow] = await db
+        .select({
+          kind: agentConversations.kind,
+          householdId: agentConversations.householdId,
+          userId: agentConversations.userId,
+          visibility: agentConversations.visibility,
+        })
+        .from(agentConversations)
+        .where(eq(agentConversations.id, conversationId))
+        .limit(1)
+
+      if (convRow?.kind === 'user_chat') {
+        conversationKind = 'user_chat'
+      }
+
+      if (conversationKind === 'user_chat') {
+        if (convRow) {
+          if (
+            (convRow.householdId ?? null) !== (req.householdId ?? null) ||
+            (convRow.visibility === 'private' && req.userId && convRow.userId !== req.userId)
+          ) {
+            if (req.userMessageAlreadyPersisted && req.userMessageId) {
+              await rollbackPrePersistedUserMessage(conversationId, req.userMessageId)
+            }
+            return {
+              ok: false,
+              httpStatus: 403,
+              conversationId,
+              response: '',
+              reasoning: '',
+              provider: '',
+              model: '',
+              effort: null,
+              speed: 'standard',
+              trace: [],
+              productCards: [],
+              loggedItems: [],
+              contextTokens: 0,
+              contextWindow: 128_000,
+              error: 'You no longer have access to this conversation.',
+            }
+          }
+          dbVisibilityOverride = convRow.visibility === 'household' ? 'household' : 'private'
+        } else if (req.visibility === 'household' || req.userMessageAlreadyPersisted) {
+          if (req.userMessageAlreadyPersisted && req.userMessageId) {
+            await rollbackPrePersistedUserMessage(conversationId, req.userMessageId)
+          }
+          return {
+            ok: false,
+            httpStatus: 404,
+            conversationId,
+            response: '',
+            reasoning: '',
+            provider: '',
+            model: '',
+            effort: null,
+            speed: 'standard',
+            trace: [],
+            productCards: [],
+            loggedItems: [],
+            contextTokens: 0,
+            contextWindow: 128_000,
+            error: 'This conversation was deleted.',
+          }
+        }
+      }
+    }
+
     const agentConfig = await providers.getAgentConfig(req.agentId)
     if (!agentConfig) {
+      if (req.userMessageAlreadyPersisted && req.userMessageId) {
+        await rollbackPrePersistedUserMessage(conversationId, req.userMessageId)
+      }
       return {
         ok: false,
+        persisted: false,
         conversationId,
         response: '',
         reasoning: '',
@@ -1120,6 +1504,8 @@ export function createAgentRunner(params: {
     const allowedFetchUrls = new Set(extractUrlsFromText(req.message))
 
     // Layer 1 (source) + Layer 2 (DB overrides) + Layer 3 (per-session overlays)
+    const visibility = dbVisibilityOverride ?? (await resolveConversationVisibility(conversationId, req.visibility))
+    const senderDisplayName = req.senderDisplayName?.trim() || null
     const effectiveTimeZone = resolveEffectiveTimeZone(req.timeZone)
     const registry = await docsManager.getEffectiveRegistry(req.sessionOverrides?.sections)
     const templateValues = await buildHouseholdTemplateValues({
@@ -1131,6 +1517,8 @@ export function createAgentRunner(params: {
       agentId: req.agentId,
       enabledToolNames: enabledToolSet,
       hasWebTools,
+      visibility,
+      senderDisplayName,
     })
 
     const renderedBasePrompt = docsManager.renderAgentSystemPrompt({
@@ -1141,11 +1529,17 @@ export function createAgentRunner(params: {
       extraSystemPrompt: req.sessionOverrides?.systemPrompt,
       includeToolDocs: false,
     })
+    const pediatricGuardrailBlock =
+      typeof templateValues.sharedPediatricGuardrail === 'string' &&
+      templateValues.sharedPediatricGuardrail.trim() &&
+      !renderedBasePrompt.includes('Pediatric growth-positive')
+        ? `\n\n## Shared Family Pediatric Safety\n${templateValues.sharedPediatricGuardrail.trim()}`
+        : ''
     const aiMemoriesBlock =
       typeof templateValues.aiMemoriesNote === 'string' && templateValues.aiMemoriesNote.trim()
         ? `\n\n## Remembered Family Preferences\n${templateValues.aiMemoriesNote.trim()}`
         : ''
-    const systemPrompt = `${renderedBasePrompt}${aiMemoriesBlock}`
+    const systemPrompt = `${renderedBasePrompt}${pediatricGuardrailBlock}${aiMemoriesBlock}`
 
     const normalizedAgentId = req.agentId.trim().toLowerCase()
     if (normalizedAgentId === 'product-researcher' && req.scope !== undefined && req.scope !== null) {
@@ -1295,16 +1689,20 @@ export function createAgentRunner(params: {
     }
     const clampedEffort = clampEffort(resolved.supportedEfforts, wantedEffort)
     const estimatedInputTokens = estimateTokens(systemPrompt + req.message)
-    const conversationKind = defaultConversationKind(req.agentId, req.conversationKind)
 
     if (!resolved.ok) {
       const providerErr = resolved.error ?? `Provider "${providerId}" is not configured.`
+      let persisted = false
       if (conversationKind === 'user_chat') {
-        await persistTurn({
+        persisted = await persistTurn({
           conversationId,
           agentId: req.agentId,
           householdId: req.householdId,
           userId: req.userId ?? null,
+          visibility,
+          senderUserId: req.senderUserId ?? null,
+          senderMemberId: req.senderMemberId ?? null,
+          senderDisplayName,
           userMessage: req.message,
           attachments: req.attachments,
           assistantMessage: `I couldn't connect to an AI provider right now (${providerErr}). Check **Family Settings › Family AI Providers** and try again.`,
@@ -1315,10 +1713,15 @@ export function createAgentRunner(params: {
           trace: [],
           sessionOverrides: req.sessionOverrides,
           kind: conversationKind,
+          userMessageAlreadyPersisted: req.userMessageAlreadyPersisted,
         })
+      }
+      if (!persisted && req.userMessageAlreadyPersisted && req.userMessageId) {
+        await rollbackPrePersistedUserMessage(conversationId, req.userMessageId)
       }
       return {
         ok: false,
+        persisted,
         conversationId,
         response: '',
         reasoning: '',
@@ -1342,12 +1745,19 @@ export function createAgentRunner(params: {
       templateValues,
     })
 
-    const priorMessages = await loadConversationHistory(conversationId)
+    const priorMessages = await loadConversationHistory(conversationId, visibility, req.userMessageId)
     const imageAttachments = normalizeUserAttachments(req.attachments)
+    const formattedUserMessage = formatUserTurnContent(req.message, visibility, senderDisplayName)
+    if (req.userMessageAlreadyPersisted && !req.userMessageId && priorMessages.length > 0) {
+      const lastPrior = priorMessages[priorMessages.length - 1]
+      if (lastPrior?.role === 'user' && lastPrior.content === formattedUserMessage) {
+        priorMessages.pop()
+      }
+    }
     const userContent: UserMessage['content'] =
       imageAttachments.length > 0
-        ? [{ type: 'text', text: req.message } satisfies TextContent, ...imageAttachments]
-        : req.message
+        ? [{ type: 'text', text: formattedUserMessage } satisfies TextContent, ...imageAttachments]
+        : formattedUserMessage
 
     const messages: PiMessage[] = [
       ...priorMessages,
@@ -1395,6 +1805,7 @@ export function createAgentRunner(params: {
       memberId: req.memberId,
       timeZone: effectiveTimeZone,
       sessionId: conversationId,
+      conversationVisibility: visibility,
       decisionProviderId: agentConfig.decisionProviderId,
       decisionModelId: agentConfig.decisionModelId,
       collectedProductCards,
@@ -1959,12 +2370,17 @@ export function createAgentRunner(params: {
         : partialActionNote
           ? `${partialActionNote}\n\n*(Hit an issue finishing my reply: ${lastError})*`
           : `I ran into an issue answering that (${lastError}). Try sending another message or check your provider connection.`
+      let persisted = false
       if (conversationKind === 'user_chat') {
-        await persistTurn({
+        persisted = await persistTurn({
           conversationId,
           agentId: req.agentId,
           householdId: req.householdId,
           userId: req.userId ?? null,
+          visibility,
+          senderUserId: req.senderUserId ?? null,
+          senderMemberId: req.senderMemberId ?? null,
+          senderDisplayName,
           userMessage: req.message,
           attachments: req.attachments,
           assistantMessage: persistedErrReply,
@@ -1975,10 +2391,15 @@ export function createAgentRunner(params: {
           trace,
           sessionOverrides: req.sessionOverrides,
           kind: conversationKind,
+          userMessageAlreadyPersisted: req.userMessageAlreadyPersisted,
         })
+      }
+      if (!persisted && req.userMessageAlreadyPersisted && req.userMessageId) {
+        await rollbackPrePersistedUserMessage(conversationId, req.userMessageId)
       }
       return {
         ok: false,
+        persisted,
         conversationId,
         response: finalResponseText || partialActionNote,
         reasoning: combinedReasoning,
@@ -2000,11 +2421,15 @@ export function createAgentRunner(params: {
       }
     }
 
-    await persistTurn({
+    const persisted = await persistTurn({
       conversationId,
       agentId: req.agentId,
       householdId: req.householdId,
       userId: req.userId ?? null,
+      visibility,
+      senderUserId: req.senderUserId ?? null,
+      senderMemberId: req.senderMemberId ?? null,
+      senderDisplayName,
       userMessage: req.message,
       attachments: req.attachments,
       assistantMessage: finalResponseText,
@@ -2015,10 +2440,41 @@ export function createAgentRunner(params: {
       trace,
       sessionOverrides: req.sessionOverrides,
       kind: conversationKind,
+      userMessageAlreadyPersisted: req.userMessageAlreadyPersisted,
     })
+
+    if (!persisted && req.userMessageAlreadyPersisted && req.userMessageId) {
+      await rollbackPrePersistedUserMessage(conversationId, req.userMessageId)
+    }
+
+    if (
+      conversationKind === 'user_chat' &&
+      !persisted &&
+      (visibility === 'household' || req.userMessageAlreadyPersisted)
+    ) {
+      return {
+        ok: false,
+        persisted: false,
+        httpStatus: 403,
+        conversationId,
+        response: '',
+        reasoning: '',
+        provider: resolved.providerId,
+        model: resolved.modelId,
+        effort: clampedEffort,
+        speed,
+        trace: [],
+        productCards: [],
+        loggedItems: [],
+        contextTokens: latestContextTokens,
+        contextWindow: resolved.contextWindow,
+        error: 'You no longer have access to this conversation.',
+      }
+    }
 
     return {
       ok: true,
+      persisted,
       conversationId,
       response: finalResponseText,
       reasoning: combinedReasoning,

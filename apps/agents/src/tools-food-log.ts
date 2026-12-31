@@ -1637,6 +1637,7 @@ const LogMealCaptureArgsSchema = z.object({
   loggedAt: z.string().max(64).optional(),
   forceDuplicate: z.boolean().default(false),
   memberId: z.string().optional(),
+  memberName: z.string().optional(),
   captureMethod: z
     .enum(['manual', 'db_search', 'barcode', 'photo', 'voice', 'planned_meal', 'routine'])
     .default('manual'),
@@ -1878,6 +1879,7 @@ export async function findPossibleDuplicateFoodLogs(
 
 export interface LogMealCaptureResult {
   ok: boolean
+  error?: string
   possibleDuplicate?: boolean
   existingMatches?: DuplicateCandidateMatch[]
   primaryLog: LoggedItemSummary | null
@@ -1889,6 +1891,83 @@ export interface LogMealCaptureResult {
   captureGroupId: string | null
 }
 
+export async function resolveFoodLogMemberId(
+  ctx: ToolExecutionContext,
+  params: { memberId?: string; memberName?: string },
+): Promise<{ ok: true; memberId: string } | { ok: false; error: string }> {
+  const rawMemberId = params.memberId?.trim()
+  const rawName = params.memberName?.trim()
+  if (!rawMemberId && !rawName) {
+    return { ok: true, memberId: ctx.memberId ?? 'default-member' }
+  }
+  const householdId = ctx.householdId
+  if (!householdId) {
+    if (rawMemberId && (!ctx.memberId || rawMemberId === ctx.memberId)) {
+      return { ok: true, memberId: rawMemberId }
+    }
+    return { ok: false, error: `Could not find a household member matching "${rawName ?? rawMemberId}".` }
+  }
+  const memFallback = (): Array<{ id: string; displayName: string }> => {
+    const store = getAppWideMemoryStore(ctx.dbRuntime.memory)
+    return [...store.householdMembers.values()]
+      .filter((m) => m.householdId === householdId)
+      .map((m) => ({ id: m.id, displayName: m.displayName }))
+  }
+  const members = await ctx.dbRuntime.runSafe(
+    async (db) => {
+      if (!isUuid(householdId)) return memFallback()
+      return await db
+        .select({ id: householdMembers.id, displayName: householdMembers.displayName })
+        .from(householdMembers)
+        .where(and(eq(householdMembers.householdId, householdId), isNull(householdMembers.archivedAt)))
+        .orderBy(asc(householdMembers.createdAt))
+    },
+    memFallback,
+  )
+  if (rawMemberId) {
+    const matched = members.find((m) => m.id === rawMemberId)
+    if (matched) return { ok: true, memberId: matched.id }
+    if (members.length === 0 && ctx.memberId && rawMemberId === ctx.memberId) {
+      return { ok: true, memberId: rawMemberId }
+    }
+    return { ok: false, error: `Household member "${rawMemberId}" was not found in this household.` }
+  }
+  const needle = rawName!.toLowerCase()
+  const exact = members.filter((m) => m.displayName.trim().toLowerCase() === needle)
+  if (exact.length === 1) return { ok: true, memberId: exact[0]!.id }
+  if (exact.length > 1) {
+    return {
+      ok: false,
+      error: `Multiple family members match "${rawName}": ${exact.map((m) => m.displayName).join(', ')}. Please specify the exact member name.`,
+    }
+  }
+  const prefix = members.filter((m) => {
+    const lower = m.displayName.trim().toLowerCase()
+    const firstWord = lower.split(/\s+/)[0] ?? ''
+    return firstWord === needle || lower.startsWith(needle)
+  })
+  if (prefix.length === 1) return { ok: true, memberId: prefix[0]!.id }
+  if (prefix.length > 1) {
+    return {
+      ok: false,
+      error: `Multiple family members match "${rawName}": ${prefix.map((m) => m.displayName).join(', ')}. Please specify the exact member name.`,
+    }
+  }
+  const partial = members.filter((m) => m.displayName.trim().toLowerCase().includes(needle))
+  if (partial.length === 1) return { ok: true, memberId: partial[0]!.id }
+  if (partial.length > 1) {
+    return {
+      ok: false,
+      error: `Multiple family members match "${rawName}": ${partial.map((m) => m.displayName).join(', ')}. Please specify the exact member name.`,
+    }
+  }
+  const names = members.map((m) => m.displayName).join(', ')
+  return {
+    ok: false,
+    error: `Could not find a household member matching "${rawName}".${names ? ` Available members: ${names}.` : ''}`,
+  }
+}
+
 export async function executeLogMealCapture(
   rawArgs: unknown,
   ctx: ToolExecutionContext,
@@ -1896,7 +1975,24 @@ export async function executeLogMealCapture(
 ): Promise<LogMealCaptureResult> {
   const parsed = LogMealCaptureArgsSchema.parse(rawArgs)
   const args = { ...parsed, logDate: parsed.logDate ?? todayIsoDate(ctx.timeZone) }
-  const effectiveMemberId = args.memberId ?? ctx.memberId ?? 'default-member'
+  const resolvedMember = await resolveFoodLogMemberId(ctx, {
+    memberId: args.memberId,
+    memberName: args.memberName,
+  })
+  if (!resolvedMember.ok) {
+    return {
+      ok: false,
+      error: resolvedMember.error,
+      primaryLog: null,
+      siblingLogs: [],
+      items: [],
+      queuedForResearch: false,
+      needsConfirmCount: 0,
+      immediateConfirmation: resolvedMember.error,
+      captureGroupId: null,
+    }
+  }
+  const effectiveMemberId = resolvedMember.memberId
   const effectiveHouseholdId = ctx.householdId ?? 'default-household'
   const now = new Date()
   const effectiveLoggedAt = parseNaturalEatenTime(args.logDate, args.eatenTime, args.loggedAt, ctx.timeZone)
@@ -2374,6 +2470,10 @@ export function buildFoodLogTools(deps?: BuildFoodLogToolsDeps): Record<string, 
         mealSlot: { type: 'string', enum: ['breakfast', 'lunch', 'dinner', 'snack', 'drink'] },
         logDate: { type: 'string', description: 'YYYY-MM-DD (defaults to today)' },
         memberId: { type: 'string' },
+        memberName: {
+          type: 'string',
+          description: 'Optional household member display name (case-insensitive) to log this meal for',
+        },
         captureMethod: {
           type: 'string',
           enum: ['manual', 'db_search', 'barcode', 'photo', 'voice', 'planned_meal', 'routine'],

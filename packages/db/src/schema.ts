@@ -422,6 +422,7 @@ export const agentConversations = pgTable(
     agentId: text('agent_id').notNull(),
     /** `user_chat` = human-facing Kitchen AI thread; `background_job` = internal worker run (never shown in /chat). */
     kind: text('kind').$type<AgentConversationKind>().notNull().default('user_chat'),
+    visibility: text('visibility').$type<AgentConversationVisibility>().notNull().default('private'),
     title: text('title').notNull().default('New Conversation'),
     sessionOverrides: jsonb('session_overrides').$type<Record<string, unknown>>().notNull().default({}),
     memorySummary: text('memory_summary'),
@@ -432,10 +433,12 @@ export const agentConversations = pgTable(
     index('agent_conversations_household_idx').on(t.householdId),
     index('agent_conversations_household_kind_idx').on(t.householdId, t.kind, t.updatedAt),
     index('agent_conversations_household_user_idx').on(t.householdId, t.userId, t.kind, t.updatedAt),
+    index('agent_conversations_household_visibility_idx').on(t.householdId, t.kind, t.visibility, t.updatedAt),
   ],
 )
 
 export type AgentConversationKind = 'user_chat' | 'background_job'
+export type AgentConversationVisibility = 'private' | 'household'
 
 /* ============================================================================
  * 3b. UNIFIED PERSISTENT AI JOB QUEUE (every async AI operation is a tracked job)
@@ -511,6 +514,9 @@ export const agentMessages = pgTable(
       .notNull()
       .references(() => agentConversations.id, { onDelete: 'cascade' }),
     role: text('role').$type<'user' | 'assistant'>().notNull(),
+    senderUserId: uuid('sender_user_id').references(() => users.id, { onDelete: 'set null' }),
+    senderMemberId: uuid('sender_member_id').references(() => householdMembers.id, { onDelete: 'set null' }),
+    senderDisplayName: text('sender_display_name'),
     content: text('content').notNull(),
     providerId: text('provider_id'),
     modelId: text('model_id'),

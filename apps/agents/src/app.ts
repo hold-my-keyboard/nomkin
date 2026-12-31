@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto'
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
+import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import { eq } from 'drizzle-orm'
 import { z } from 'zod'
 import { foodLogs } from '@meal-plan/db'
@@ -87,6 +88,13 @@ const TurnBodySchema = z.object({
     )
     .optional(),
   sessionOverrides: z.record(z.string(), z.unknown()).optional(),
+  conversationKind: z.enum(['user_chat', 'background_job']).optional(),
+  visibility: z.enum(['private', 'household']).optional(),
+  userMessageAlreadyPersisted: z.boolean().optional(),
+  userMessageId: z.string().uuid().nullable().optional(),
+  senderUserId: z.string().nullable().optional(),
+  senderMemberId: z.string().nullable().optional(),
+  senderDisplayName: z.string().max(120).nullable().optional(),
   voiceMode: z.boolean().optional(),
   maxSteps: z.number().int().min(1).max(12).optional(),
   allowedTools: z.array(z.string().min(1)).max(64).optional(),
@@ -451,12 +459,20 @@ export function createAgentsApp(options?: CreateAgentsAppOptions) {
       message: parsed.data.message,
       attachments: parsed.data.attachments as AgentTurnAttachment[] | undefined,
       sessionOverrides: parsed.data.sessionOverrides as AgentSessionOverrides | undefined,
+      conversationKind: parsed.data.conversationKind,
+      visibility: parsed.data.visibility,
+      userMessageAlreadyPersisted: parsed.data.userMessageAlreadyPersisted,
+      userMessageId: parsed.data.userMessageId ?? null,
+      senderUserId: parsed.data.senderUserId ?? null,
+      senderMemberId: parsed.data.senderMemberId ?? null,
+      senderDisplayName: parsed.data.senderDisplayName ?? null,
       voiceMode: parsed.data.voiceMode,
       maxSteps: parsed.data.maxSteps,
       allowedTools: parsed.data.allowedTools,
     })
 
-    return c.json(result)
+    const status = result.httpStatus && result.httpStatus >= 400 ? result.httpStatus : 200
+    return c.json(result, status as ContentfulStatusCode)
   })
 
   app.post('/api/agents/:agentId/turn/stream', async (c) => {
@@ -509,6 +525,13 @@ export function createAgentsApp(options?: CreateAgentsAppOptions) {
             message: parsed.data.message,
             attachments: parsed.data.attachments as AgentTurnAttachment[] | undefined,
             sessionOverrides: parsed.data.sessionOverrides as AgentSessionOverrides | undefined,
+            conversationKind: parsed.data.conversationKind,
+      visibility: parsed.data.visibility,
+            userMessageAlreadyPersisted: parsed.data.userMessageAlreadyPersisted,
+            userMessageId: parsed.data.userMessageId ?? null,
+            senderUserId: parsed.data.senderUserId ?? null,
+            senderMemberId: parsed.data.senderMemberId ?? null,
+            senderDisplayName: parsed.data.senderDisplayName ?? null,
             voiceMode: parsed.data.voiceMode,
             maxSteps: parsed.data.maxSteps,
             allowedTools: parsed.data.allowedTools,

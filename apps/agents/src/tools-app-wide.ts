@@ -2431,12 +2431,14 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
       const myMemberId =
         ctx.memberId ?? (ctx.userId ? members.find((m) => m.userId === ctx.userId)?.id ?? null : null)
       const myUserId = ctx.userId ?? null
+      const isSharedHouseholdThread = ctx.conversationVisibility === 'household'
 
       const memFallback = (): StoredFamilyMessageRecord[] => {
         return [...ctx.dbRuntime.memory.familyMessages.values()]
           .filter((row) => {
             if (row.householdId !== effectiveHouseholdId) return false
             if (row.toMemberId === null) return true
+            if (isSharedHouseholdThread) return false
             if (myMemberId && (row.toMemberId === myMemberId || row.fromMemberId === myMemberId)) return true
             if (myUserId && row.fromUserId === myUserId) return true
             return false
@@ -2449,12 +2451,14 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
         async (db) => {
           if (!isUuid(effectiveHouseholdId)) return memFallback()
           const visibilityConds: SQL[] = [isNull(familyMessages.toMemberId)]
-          if (isUuid(myMemberId)) {
-            visibilityConds.push(eq(familyMessages.toMemberId, myMemberId))
-            visibilityConds.push(eq(familyMessages.fromMemberId, myMemberId))
-          }
-          if (isUuid(myUserId)) {
-            visibilityConds.push(eq(familyMessages.fromUserId, myUserId))
+          if (!isSharedHouseholdThread) {
+            if (isUuid(myMemberId)) {
+              visibilityConds.push(eq(familyMessages.toMemberId, myMemberId))
+              visibilityConds.push(eq(familyMessages.fromMemberId, myMemberId))
+            }
+            if (isUuid(myUserId)) {
+              visibilityConds.push(eq(familyMessages.fromUserId, myUserId))
+            }
           }
           const dbRows = await db
             .select()
@@ -2551,12 +2555,13 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
       const effectiveHouseholdId = ctx.householdId ?? 'default-household'
       const myMemberId = ctx.memberId ?? null
       const myUserId = ctx.userId ?? null
+      const isSharedHouseholdThread = ctx.conversationVisibility === 'household'
       const now = new Date()
 
       const canMarkRow = (row: StoredFamilyMessageRecord): boolean => {
         if (row.householdId !== effectiveHouseholdId) return false
         const isBroadcast = row.toMemberId === null
-        const isRecipient = myMemberId !== null && row.toMemberId === myMemberId
+        const isRecipient = !isSharedHouseholdThread && myMemberId !== null && row.toMemberId === myMemberId
         if (!isBroadcast && !isRecipient) return false
         const isMine =
           (myUserId !== null && row.fromUserId === myUserId) ||
@@ -2619,7 +2624,7 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
           }
 
           const recipientConds: SQL[] = [isNull(familyMessages.toMemberId)]
-          if (isUuid(myMemberId)) {
+          if (!isSharedHouseholdThread && isUuid(myMemberId)) {
             recipientConds.push(eq(familyMessages.toMemberId, myMemberId))
           }
           const candidates = await db

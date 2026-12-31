@@ -6,6 +6,7 @@ export interface AgentsProxyResult<T = Record<string, unknown>> {
   data?: T
   error?: string
   offline?: boolean
+  timedOut?: boolean
 }
 
 export async function callAgentsJson<T = Record<string, unknown>>(
@@ -56,10 +57,12 @@ export async function callAgentsJson<T = Record<string, unknown>>(
 
     return { ok: true, status: res.status, data: parsed as T }
   } catch (err) {
+    const timedOut = err instanceof Error && err.name === 'TimeoutError'
     return {
       ok: false,
       status: 503,
       offline: true,
+      timedOut,
       error: `Agents service unreachable at ${getAgentsUrl()}: ${err instanceof Error ? err.message : String(err)}`,
     }
   }

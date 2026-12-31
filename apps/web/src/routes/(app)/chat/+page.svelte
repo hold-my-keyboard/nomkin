@@ -36,6 +36,7 @@
     Store,
     Tag,
     Trash2,
+    Users,
     UtensilsCrossed,
     X,
   } from '@lucide/svelte'
@@ -45,6 +46,7 @@
     type AgentConfigDTO,
     type AgentConversationDTO,
     type AgentMessageDTO,
+    type ConversationVisibility,
     type LogsDayResponse,
     type ProductDTO,
     type ProviderRecordDTO,
@@ -339,6 +341,8 @@
 
   let conversations = $state<AgentConversationDTO[]>([])
   let activeConversationId = $state<string | null>(null)
+  let draftVisibility = $state<ConversationVisibility>('private')
+  let updatingVisibility = $state(false)
   let messages = $state<RichChatMessage[]>([])
   let selectedAgentId = $state<AssistantDef['id']>('kitchen-chat')
 
@@ -416,6 +420,19 @@
   const activeConversation = $derived(
     activeConversationId ? (conversations.find((c) => c.id === activeConversationId) ?? null) : null,
   )
+  const activeVisibility = $derived<ConversationVisibility>(
+    activeConversation?.visibility ?? draftVisibility,
+  )
+  function canManageConversation(conv: AgentConversationDTO): boolean {
+    if (conv.visibility !== 'household') return true
+    if (!appState.user) return false
+    if (conv.userId === appState.user.id) return true
+    return appState.householdRole === 'owner'
+  }
+  const canChangeVisibility = $derived.by(() => {
+    if (!activeConversation) return true
+    return canManageConversation(activeConversation)
+  })
   const currentAgentConfig = $derived(agentConfigs.find((a) => a.agentId === selectedAgentId) ?? null)
   const modelState = $derived(
     resolveSessionModelState({
@@ -458,16 +475,17 @@
   const dayRemainingCal = $derived(Math.max(0, Math.round(dayTargetCal - dayCalories)))
 
   const emptyStateSubtitle = $derived.by(() => {
+    const scopeText = activeVisibility === 'household' ? 'Shared with your household' : 'Private to you'
     if (appState.isKidProfile) {
-      return 'Growth-positive mode · Private to you'
+      return `Growth-positive mode · ${scopeText}`
     }
     if (dayHud && dayTargetCal > 0) {
       if (dayCalories < dayTargetCal) {
-        return `${dayRemainingCal.toLocaleString()} kcal remaining today · Private to you`
+        return `${dayRemainingCal.toLocaleString()} kcal remaining today · ${scopeText}`
       }
-      return `${dayCalories.toLocaleString()} / ${Math.round(dayTargetCal).toLocaleString()} kcal today · Private to you`
+      return `${dayCalories.toLocaleString()} / ${Math.round(dayTargetCal).toLocaleString()} kcal today · ${scopeText}`
     }
-    return 'Private to you · Ask anything or drop a photo'
+    return `${scopeText} · Ask anything or drop a photo`
   })
 
   // Full 5-Buddy Squad Lineup: matches the top header pills 1-to-1 so there's zero mascot confusion
@@ -519,7 +537,11 @@
       (visionNoticeOpen || pendingPhotos.length > 0 || queuedPhotosForVisionSwitch.length > 0),
   )
 
-  const groupedConversations = $derived.by(() => {
+  const familyConversations = $derived(
+    conversations.filter((c) => c.visibility === 'household'),
+  )
+
+  const groupedPrivateConversations = $derived.by(() => {
     const startOfToday = new Date()
     startOfToday.setHours(0, 0, 0, 0)
     const weekAgo = startOfToday.getTime() - 6 * 86_400_000
@@ -529,6 +551,7 @@
       { label: 'Earlier', items: [] },
     ]
     for (const c of conversations) {
+      if (c.visibility === 'household') continue
       const t = new Date(c.updatedAt).getTime()
       if (t >= startOfToday.getTime()) groups[0]!.items.push(c)
       else if (t >= weekAgo) groups[1]!.items.push(c)
@@ -885,6 +908,7 @@
       conversations = []
       agentConfigs = []
       activeConversationId = null
+      draftVisibility = 'private'
       messages = []
       sessionOverrides = {}
       pendingPhotos = []
@@ -917,11 +941,193 @@
     }
   })
 
+  let pendingSseRefresh = false
+  let turnGeneration = 0
+
+  function abortActiveTurn() {
+    turnGeneration++
+    pendingSseRefresh = false
+    if (activeStreamAbort) {
+      activeStreamAbort.abort()
+      activeStreamAbort = null
+    }
+    if (streamFlushTimer) {
+      clearTimeout(streamFlushTimer)
+      streamFlushTimer = null
+    }
+    pendingStreamBuffer = ''
+    liveStreamedText = ''
+    sending = false
+  }
+
+  function mergePreservedImagePreviews(
+    prevMessages: RichChatMessage[],
+    nextMessages: RichChatMessage[],
+  ): RichChatMessage[] {
+    const previewsById = new Map<string, NonNullable<RichChatMessage['imagePreviews']>>()
+    const fetchedIds = new Set(nextMessages.map((m) => m.id))
+    const unmatchedLocal: Array<{
+      content: string
+      senderUserId: string | null
+      imagePreviews: NonNullable<RichChatMessage['imagePreviews']>
+    }> = []
+
+    for (const prev of prevMessages) {
+      if (prev.role !== 'user' || !prev.imagePreviews?.length) continue
+      if (fetchedIds.has(prev.id)) {
+        previewsById.set(prev.id, prev.imagePreviews)
+      } else {
+        unmatchedLocal.push({
+          content: prev.content,
+          senderUserId: prev.senderUserId ?? null,
+          imagePreviews: prev.imagePreviews,
+        })
+      }
+    }
+
+    const merged = nextMessages.map((msg) => {
+      if (msg.role === 'user' && !msg.imagePreviews?.length) {
+        const byId = previewsById.get(msg.id)
+        if (byId) return { ...msg, imagePreviews: byId }
+      }
+      return msg
+    })
+
+    if (unmatchedLocal.length > 0) {
+      for (let i = merged.length - 1; i >= 0 && unmatchedLocal.length > 0; i--) {
+        const msg = merged[i]!
+        if (msg.role !== 'user' || msg.imagePreviews?.length) continue
+        let matchIdx = -1
+        for (let j = unmatchedLocal.length - 1; j >= 0; j--) {
+          const cand = unmatchedLocal[j]!
+          if (
+            cand.content === msg.content &&
+            (!cand.senderUserId || !msg.senderUserId || cand.senderUserId === msg.senderUserId)
+          ) {
+            matchIdx = j
+            break
+          }
+        }
+        if (matchIdx >= 0) {
+          const [matched] = unmatchedLocal.splice(matchIdx, 1)
+          merged[i] = { ...msg, imagePreviews: matched!.imagePreviews }
+        }
+      }
+    }
+
+    return merged
+  }
+
+  // Live SSE updates while an existing Family Chat is open
+  async function silentRefreshActiveThread(convId: string) {
+    if (sending || activeConversationId !== convId) return
+    try {
+      const wasNearBottom = isNearBottom()
+      const res = await api.getConversation(convId)
+      if (activeConversationId !== convId || sending) return
+      if (res.conversation) {
+        conversations = conversations.map((c) =>
+          c.id === res.conversation.id ? { ...c, ...res.conversation } : c,
+        )
+      }
+      const hydrated = (res.messages ?? []).map(hydrateFromTrace)
+      messages = mergePreservedImagePreviews(messages, hydrated)
+      if (wasNearBottom) void scrollToBottom(false)
+    } catch (err) {
+      const status = (err as { status?: number } | null)?.status
+      if (status === 403 || status === 404) {
+        startNewChat(undefined, 'private')
+        void refreshConversations()
+      }
+    }
+  }
+
+  $effect(() => {
+    if (typeof window === 'undefined' || typeof EventSource === 'undefined') return
+    const convId = activeConversationId
+    const vis = activeVisibility
+    if (!convId || vis !== 'household') return
+
+    const es = new EventSource(`/api/ai/conversations/${encodeURIComponent(convId)}/events`)
+    let hasOpened = false
+    const onThreadUpdate = () => {
+      if (sending) {
+        pendingSseRefresh = true
+        return
+      }
+      void silentRefreshActiveThread(convId)
+      void refreshConversations()
+    }
+    const onOpen = () => {
+      if (!hasOpened) {
+        hasOpened = true
+        return
+      }
+      onThreadUpdate()
+    }
+    const onError = () => {
+      if (es.readyState !== EventSource.CLOSED) return
+      onThreadUpdate()
+    }
+    const onDeleted = () => {
+      es.close()
+      abortActiveTurn()
+      startNewChat(undefined, 'private')
+      conversations = conversations.filter((c) => c.id !== convId)
+      void refreshConversations()
+    }
+    const onVisibilityChanged = (ev: MessageEvent) => {
+      try {
+        const payload = JSON.parse(String(ev.data ?? '{}')) as {
+          visibility?: ConversationVisibility
+          userId?: string | null
+        }
+        if (payload.visibility === 'private') {
+          es.close()
+          const ownerId = payload.userId !== undefined ? payload.userId : (activeConversation?.userId ?? null)
+          if (ownerId !== appState.user?.id) {
+            abortActiveTurn()
+            startNewChat(undefined, 'private')
+          } else {
+            draftVisibility = 'private'
+            conversations = conversations.map((c) =>
+              c.id === convId ? { ...c, visibility: 'private', userId: ownerId } : c,
+            )
+          }
+          void refreshConversations()
+          return
+        }
+      } catch {
+        // ignore malformed payload
+      }
+      void refreshConversations()
+      if (!sending) void silentRefreshActiveThread(convId)
+    }
+
+    es.addEventListener('open', onOpen)
+    es.addEventListener('error', onError)
+    es.addEventListener('message_created', onThreadUpdate)
+    es.addEventListener('turn_done', onThreadUpdate)
+    es.addEventListener('visibility_changed', onVisibilityChanged)
+    es.addEventListener('deleted', onDeleted)
+
+    return () => {
+      es.removeEventListener('open', onOpen)
+      es.removeEventListener('error', onError)
+      es.removeEventListener('message_created', onThreadUpdate)
+      es.removeEventListener('turn_done', onThreadUpdate)
+      es.removeEventListener('visibility_changed', onVisibilityChanged)
+      es.removeEventListener('deleted', onDeleted)
+      es.close()
+    }
+  })
+
   async function selectConversation(conv: AgentConversationDTO, forceReload = false) {
     mobileHistoryOpen = false
     if (!forceReload && conv.id === activeConversationId && messages.length > 0 && !threadLoadError) return
     const seq = ++threadLoadSeq
     activeConversationId = conv.id
+    draftVisibility = conv.visibility ?? 'private'
     selectedAgentId = assistantFor(conv.agentId).id
     sessionOverrides = conv.sessionOverrides ?? {}
     threadLoadError = null
@@ -929,6 +1135,12 @@
     try {
       const res = await api.getConversation(conv.id)
       if (seq !== threadLoadSeq) return
+      if (res.conversation) {
+        draftVisibility = res.conversation.visibility ?? draftVisibility
+        conversations = conversations.map((c) =>
+          c.id === res.conversation.id ? { ...c, ...res.conversation } : c,
+        )
+      }
       messages = (res.messages ?? []).map(hydrateFromTrace)
       void scrollToBottom(false)
     } catch (err) {
@@ -942,10 +1154,14 @@
     }
   }
 
-  function startNewChat(agentId: AssistantDef['id'] = selectedAgentId) {
+  function startNewChat(
+    agentId: AssistantDef['id'] = selectedAgentId,
+    visibility: ConversationVisibility = 'private',
+  ) {
     threadLoadSeq++
     selectedAgentId = assistantFor(agentId).id
     activeConversationId = null
+    draftVisibility = visibility
     messages = []
     threadLoadError = null
     loadingThread = false
@@ -954,6 +1170,75 @@
     queuedPhotosForVisionSwitch = []
     visionNoticeOpen = false
     mobileHistoryOpen = false
+  }
+
+  async function setVisibility(next: ConversationVisibility) {
+    if (updatingVisibility || next === activeVisibility) return
+    if (!activeConversationId) {
+      draftVisibility = next
+      return
+    }
+    if (!canChangeVisibility) {
+      appState.pushToast('Only the thread creator or household owner can change visibility.', 'info')
+      return
+    }
+    if (activeVisibility === 'private' && next === 'household') {
+      if (
+        typeof window !== 'undefined' &&
+        !window.confirm(
+          'Share this thread with everyone in your household? They can read all earlier messages and the data that the assistant looked up.',
+        )
+      ) {
+        return
+      }
+    }
+    const targetId = activeConversationId
+    const targetOwnerId = activeConversation?.userId ?? null
+    updatingVisibility = true
+    try {
+      const res = await api.updateConversation(targetId, { visibility: next })
+      const updated = res.conversation
+      const nextVis = updated?.visibility ?? next
+      const ownerId = updated?.userId ?? targetOwnerId
+      if (nextVis === 'private' && ownerId !== null && ownerId !== appState.user?.id) {
+        conversations = conversations.filter((c) => c.id !== targetId)
+        if (activeConversationId === targetId) {
+          startNewChat(undefined, 'private')
+        }
+        appState.pushToast('Thread made private and closed.', 'info', 2800)
+        return
+      }
+      if (activeConversationId === targetId) {
+        draftVisibility = nextVis
+      }
+      conversations = conversations.map((c) =>
+        c.id === targetId ? { ...c, ...updated, visibility: nextVis } : c,
+      )
+      appState.pushToast(
+        nextVis === 'household' ? 'Shared with your household' : 'Switched back to Private',
+        'success',
+        2800,
+      )
+    } catch (err) {
+      appState.pushToast(err instanceof Error ? err.message : 'Could not update visibility', 'danger')
+    } finally {
+      updatingVisibility = false
+    }
+  }
+
+  function isOwnMessage(msg: AgentMessageDTO): boolean {
+    if (!appState.user) return true
+    if (msg.senderUserId) return msg.senderUserId === appState.user.id
+    if (msg.senderMemberId) {
+      return Boolean(appState.currentUserMember?.id && msg.senderMemberId === appState.currentUserMember.id)
+    }
+    if (activeVisibility !== 'household') return true
+    return Boolean(activeConversation?.userId && activeConversation.userId === appState.user?.id)
+  }
+
+  function senderLabel(msg: AgentMessageDTO): string {
+    if (isOwnMessage(msg)) return msg.senderDisplayName || 'You'
+    return msg.senderDisplayName || 'Family member'
   }
 
   function selectSquadBuddy(agentId: AssistantDef['id']) {
@@ -1206,8 +1491,11 @@
     lastStreamStep = 0
     needsParagraphBreak = false
     activeStreamAbort?.abort()
+    const gen = ++turnGeneration
     const streamCtrl = new AbortController()
     activeStreamAbort = streamCtrl
+    const isTurnStale = () => gen !== turnGeneration || streamCtrl.signal.aborted
+    let turnFailed = false
 
     const baseStaff = staffForAgentId(selectedAgentId)
     if (attachedNow.length > 0) {
@@ -1231,6 +1519,9 @@
         conversationId: activeConversationId ?? 'pending',
         role: 'user',
         content: trimmed,
+        senderUserId: appState.user?.id ?? null,
+        senderMemberId: appState.currentUserMember?.id ?? appState.activeMemberId ?? null,
+        senderDisplayName: appState.currentUserMember?.displayName ?? appState.user?.name ?? null,
         imagePreviews: attachedNow.map((p) => ({ filename: p.filename, dataUrl: p.dataUrl })),
         createdAt: new Date().toISOString(),
       },
@@ -1249,6 +1540,7 @@
         agentId: selectedAgentId,
         conversationId: activeConversationId,
         memberId: appState.activeMemberId,
+        visibility: activeConversationId ? undefined : draftVisibility,
         timeZone: browserTimeZone,
         message: trimmed,
         attachments: attachedNow.length
@@ -1262,17 +1554,7 @@
         sessionOverrides: Object.keys(sessionOverrides).length > 0 ? sessionOverrides : undefined,
       }
 
-      const res = await fetch('/api/ai/chat/stream', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'text/event-stream',
-          ...(browserTimeZone ? { 'X-Timezone': browserTimeZone } : {}),
-        },
-        credentials: 'include',
-        body: JSON.stringify(payload),
-        signal: streamCtrl.signal,
-      })
+      const res = await api.streamChatTurn(payload, streamCtrl.signal)
 
       if (!res.ok || !res.body) {
         const errJson = (await res.json().catch(() => null)) as { error?: string } | null
@@ -1288,6 +1570,7 @@
       let logsTouched = false
 
       const processBlock = (block: string) => {
+        if (isTurnStale()) return
         const lines = block.split('\n')
         let eventType = 'message'
         const dataLines: string[] = []
@@ -1391,6 +1674,14 @@
 
       while (true) {
         const { done, value } = await reader.read()
+        if (isTurnStale()) {
+          try {
+            await reader.cancel()
+          } catch {
+            // ignore
+          }
+          return
+        }
         if (value) {
           buffer += decoder.decode(value, { stream: true })
           let sep = buffer.indexOf('\n\n')
@@ -1412,6 +1703,7 @@
         }
       }
 
+      if (isTurnStale()) return
       if (streamError) throw new Error(streamError)
       if (!finalTurn) throw new Error('No response returned from chat.')
 
@@ -1493,8 +1785,13 @@
         }
       }
 
-      if (turn.ok === false && turn.error) appState.pushToast(turn.error, 'warning')
+      if (turn.ok === false) {
+        turnFailed = true
+        if (turn.error) appState.pushToast(turn.error, 'warning')
+      }
     } catch (err) {
+      turnFailed = true
+      if (isTurnStale() || (err instanceof DOMException && err.name === 'AbortError')) return
       const errMsg = err instanceof Error ? err.message : 'Request failed'
       messages = [
         ...messages,
@@ -1507,9 +1804,20 @@
         },
       ]
     } finally {
-      sending = false
-      liveStreamedText = ''
-      void scrollToBottom()
+      if (activeStreamAbort === streamCtrl) activeStreamAbort = null
+      if (gen === turnGeneration) {
+        sending = false
+        liveStreamedText = ''
+      }
+      if (pendingSseRefresh) {
+        pendingSseRefresh = false
+        if (!turnFailed && !isTurnStale() && activeConversationId) {
+          void silentRefreshActiveThread(activeConversationId)
+        }
+      }
+      if (!isTurnStale()) {
+        void scrollToBottom()
+      }
     }
   }
 
@@ -1646,70 +1954,136 @@
     </div>
   {/if}
 
-  <!-- Private Threads Header -->
-  <div class="flex shrink-0 items-center justify-between gap-2 px-3 pt-2 pb-1.5">
-    <span class="inline-flex min-w-0 items-center gap-1 text-[11px] font-medium text-muted">
-      <Lock class="h-3 w-3 shrink-0 text-primary/75" />
-      <span class="truncate">Private to {userFirstName || 'you'}</span>
-    </span>
-    <button
-      type="button"
-      onclick={() => startNewChat()}
-      title="Start a new chat"
-      class="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] font-semibold text-primary transition hover:bg-hover cursor-pointer"
-    >
-      <MessageSquarePlus class="h-3 w-3" />
-      <span>New</span>
-    </button>
-  </div>
-
-  <!-- Thread History List -->
+  <!-- Thread History List: Family Chats + Private Chats -->
   <div class="min-h-0 flex-1 overflow-y-auto px-2 pb-2 space-y-3">
-    {#if loadingList}
-      <div class="flex items-center justify-center gap-2 py-8 text-xs text-muted">
-        <Loader2 class="h-3.5 w-3.5 animate-spin text-primary" /> Loading chats…
+    <!-- Family Chats Section -->
+    <div class="space-y-1">
+      <div class="flex items-center justify-between gap-2 px-1 pt-2 pb-0.5">
+        <span class="inline-flex min-w-0 items-center gap-1 text-[11px] font-semibold text-muted">
+          <Users class="h-3 w-3 shrink-0 text-primary" />
+          <span class="truncate">Family Chats</span>
+        </span>
+        <button
+          type="button"
+          onclick={() => startNewChat(selectedAgentId, 'household')}
+          title="Start a new shared family chat"
+          class="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] font-semibold text-primary transition hover:bg-hover cursor-pointer"
+        >
+          <MessageSquarePlus class="h-3 w-3" />
+          <span>New Family</span>
+        </button>
       </div>
-    {:else if conversations.length === 0}
-      <p class="px-3 py-8 text-center text-xs text-muted">Your private chats appear here.</p>
-    {:else}
-      {#each groupedConversations as group (group.label)}
-        <div class="space-y-0.5">
-          <p class="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted">{group.label}</p>
-          {#each group.items as conv, cIdx (`${conv.id}-${cIdx}`)}
-            {@const a = assistantFor(conv.agentId)}
-            {@const st = NOMKIN_STAFF[a.staffId]}
-            <div
-              class={`group flex items-center gap-1 rounded-xl transition ${
-                activeConversationId === conv.id ? 'bg-sidebar-accent text-sidebar-accent-fg' : 'text-fg hover:bg-hover'
-              }`}
-            >
-              <button
-                type="button"
-                onclick={() => selectConversation(conv)}
-                class="flex min-w-0 flex-1 items-start gap-2 px-2.5 py-2 text-left cursor-pointer"
+
+      {#if !loadingList}
+        {#if familyConversations.length === 0}
+          <p class="px-2.5 py-1.5 text-[11px] text-muted/80">
+            No family chats yet.
+          </p>
+        {:else}
+          <div class="space-y-0.5">
+            {#each familyConversations as conv, cIdx (`fam-${conv.id}-${cIdx}`)}
+              {@const a = assistantFor(conv.agentId)}
+              {@const st = NOMKIN_STAFF[a.staffId]}
+              <div
+                class={`group flex items-center gap-1 rounded-xl transition ${
+                  activeConversationId === conv.id ? 'bg-sidebar-accent text-sidebar-accent-fg' : 'text-fg hover:bg-hover'
+                }`}
               >
-                <img src={st.sprite} alt={a.name} class="mt-0.5 h-4 w-4 shrink-0 pixel-art" />
-                <span class="min-w-0 flex-1">
-                  <span class={`block truncate text-xs ${activeConversationId === conv.id ? 'font-semibold' : ''}`}>
-                    {conv.title}
+                <button
+                  type="button"
+                  onclick={() => selectConversation(conv)}
+                  class="flex min-w-0 flex-1 items-start gap-2 px-2.5 py-2 text-left cursor-pointer"
+                >
+                  <img src={st.sprite} alt={a.name} class="mt-0.5 h-4 w-4 shrink-0 pixel-art" />
+                  <span class="min-w-0 flex-1">
+                    <span class={`block truncate text-xs ${activeConversationId === conv.id ? 'font-semibold' : ''}`}>
+                      {conv.title}
+                    </span>
+                    <span class="block text-[10px] opacity-65">{a.name} · {timeLabel(conv.updatedAt)}</span>
                   </span>
-                  <span class="block text-[10px] opacity-65">{a.name} · {timeLabel(conv.updatedAt)}</span>
-                </span>
-              </button>
-              <button
-                type="button"
-                aria-label={`Delete chat ${conv.title}`}
-                title="Delete chat"
-                onclick={() => deleteConversation(conv)}
-                class="mr-1 shrink-0 rounded-md p-1.5 text-muted opacity-0 transition hover:bg-hover hover:text-danger group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
-              >
-                <Trash2 class="h-3 w-3" />
-              </button>
-            </div>
-          {/each}
+                </button>
+                {#if canManageConversation(conv)}
+                  <button
+                    type="button"
+                    aria-label={`Delete family chat ${conv.title}`}
+                    title="Delete chat"
+                    onclick={() => deleteConversation(conv)}
+                    class="mr-1 shrink-0 rounded-md p-1.5 text-muted opacity-0 transition hover:bg-hover hover:text-danger group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
+                  >
+                    <Trash2 class="h-3 w-3" />
+                  </button>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        {/if}
+      {/if}
+    </div>
+
+    <!-- Private Chats Section -->
+    <div class="space-y-1">
+      <div class="flex items-center justify-between gap-2 px-1 pt-1 pb-0.5">
+        <span class="inline-flex min-w-0 items-center gap-1 text-[11px] font-semibold text-muted">
+          <Lock class="h-3 w-3 shrink-0 text-primary/75" />
+          <span class="truncate">Private Chats</span>
+        </span>
+        <button
+          type="button"
+          onclick={() => startNewChat(selectedAgentId, 'private')}
+          title="Start a new private chat"
+          class="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] font-semibold text-primary transition hover:bg-hover cursor-pointer"
+        >
+          <MessageSquarePlus class="h-3 w-3" />
+          <span>New</span>
+        </button>
+      </div>
+
+      {#if loadingList}
+        <div class="flex items-center justify-center gap-2 py-8 text-xs text-muted">
+          <Loader2 class="h-3.5 w-3.5 animate-spin text-primary" /> Loading chats…
         </div>
-      {/each}
-    {/if}
+      {:else if groupedPrivateConversations.length === 0}
+        <p class="px-2.5 py-4 text-center text-xs text-muted">Your private chats appear here.</p>
+      {:else}
+        {#each groupedPrivateConversations as group (group.label)}
+          <div class="space-y-0.5">
+            <p class="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted">{group.label}</p>
+            {#each group.items as conv, cIdx (`${conv.id}-${cIdx}`)}
+              {@const a = assistantFor(conv.agentId)}
+              {@const st = NOMKIN_STAFF[a.staffId]}
+              <div
+                class={`group flex items-center gap-1 rounded-xl transition ${
+                  activeConversationId === conv.id ? 'bg-sidebar-accent text-sidebar-accent-fg' : 'text-fg hover:bg-hover'
+                }`}
+              >
+                <button
+                  type="button"
+                  onclick={() => selectConversation(conv)}
+                  class="flex min-w-0 flex-1 items-start gap-2 px-2.5 py-2 text-left cursor-pointer"
+                >
+                  <img src={st.sprite} alt={a.name} class="mt-0.5 h-4 w-4 shrink-0 pixel-art" />
+                  <span class="min-w-0 flex-1">
+                    <span class={`block truncate text-xs ${activeConversationId === conv.id ? 'font-semibold' : ''}`}>
+                      {conv.title}
+                    </span>
+                    <span class="block text-[10px] opacity-65">{a.name} · {timeLabel(conv.updatedAt)}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Delete chat ${conv.title}`}
+                  title="Delete chat"
+                  onclick={() => deleteConversation(conv)}
+                  class="mr-1 shrink-0 rounded-md p-1.5 text-muted opacity-0 transition hover:bg-hover hover:text-danger group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
+                >
+                  <Trash2 class="h-3 w-3" />
+                </button>
+              </div>
+            {/each}
+          </div>
+        {/each}
+      {/if}
+    </div>
   </div>
 
   <!-- Pinned Family Messages Footer Button -->
@@ -1798,6 +2172,62 @@
       </div>
     {/if}
 
+    {#snippet visibilityControl(compact: boolean)}
+      {#if canChangeVisibility}
+        <div
+          role="group"
+          aria-label="Conversation visibility"
+          class={`items-center rounded-full border border-border bg-surface p-0.5 text-[11px] ${
+            compact ? 'inline-flex h-7' : 'hidden sm:inline-flex h-8'
+          }`}
+        >
+          <button
+            type="button"
+            disabled={updatingVisibility}
+            aria-pressed={activeVisibility === 'private'}
+            onclick={() => void setVisibility('private')}
+            title={`Private to ${userFirstName || 'you'}`}
+            class={`inline-flex items-center gap-1 rounded-full px-2 transition cursor-pointer disabled:opacity-50 ${
+              compact ? 'h-5.5' : 'h-6.5'
+            } ${
+              activeVisibility === 'private'
+                ? 'bg-sidebar-accent text-sidebar-accent-fg font-semibold'
+                : 'text-muted hover:text-fg'
+            }`}
+          >
+            <Lock class="h-3 w-3" />
+            <span>Private</span>
+          </button>
+          <button
+            type="button"
+            disabled={updatingVisibility}
+            aria-pressed={activeVisibility === 'household'}
+            onclick={() => void setVisibility('household')}
+            title="Shared with everyone in your household"
+            class={`inline-flex items-center gap-1 rounded-full px-2 transition cursor-pointer disabled:opacity-50 ${
+              compact ? 'h-5.5' : 'h-6.5'
+            } ${
+              activeVisibility === 'household'
+                ? 'bg-primary text-primary-fg font-semibold'
+                : 'text-muted hover:text-fg'
+            }`}
+          >
+            <Users class="h-3 w-3" />
+            <span>Family</span>
+          </button>
+        </div>
+      {:else}
+        <span
+          class={`items-center gap-1 rounded-full border border-primary/35 bg-primary/10 text-[11px] font-semibold text-primary ${
+            compact ? 'inline-flex px-2 py-0.5' : 'hidden sm:inline-flex h-8 px-2.5'
+          }`}
+        >
+          <Users class="h-3 w-3" />
+          <span>Family Chat</span>
+        </span>
+      {/if}
+    {/snippet}
+
     <!-- Slim Top Bar: Sidebar Toggle · Visible Squad Switcher Pills · Model+Vision Pill · Voice -->
     <header class="flex h-12 shrink-0 items-center gap-2 border-b border-border/60 bg-bg/90 px-3 sm:px-4 backdrop-blur">
       <!-- Mobile drawer toggle -->
@@ -1864,8 +2294,9 @@
         {/each}
       </div>
 
-      <!-- Right Controls: Model + Vision Pill · Voice -->
+      <!-- Right Controls: Visibility Switcher · Model + Vision Pill · Voice -->
       <div class="ml-auto flex items-center gap-1.5 shrink-0">
+        {@render visibilityControl(false)}
         <div class="hidden sm:block">
           <AgentSessionHeader
             agentId={selectedAgentId}
@@ -1916,12 +2347,9 @@
       </div>
     </header>
 
-    <!-- Compact Mobile Model Pill Row (<sm only) -->
+    <!-- Compact Mobile Visibility & Model Pill Row (<sm only) -->
     <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3 py-1.5 sm:hidden">
-      <span class="inline-flex items-center gap-1 text-[11px] text-muted">
-        <Lock class="h-3 w-3 text-primary/80" />
-        <span>Private to {userFirstName || 'you'}</span>
-      </span>
+      {@render visibilityControl(true)}
       <AgentSessionHeader
         agentId={selectedAgentId}
         agentConfig={currentAgentConfig}
@@ -2067,7 +2495,11 @@
             Hey {userFirstName || 'there'} — what are we working on?
           </h2>
           <p class="mt-1.5 inline-flex flex-wrap items-center justify-center gap-1.5 text-xs sm:text-sm text-muted">
-            <Lock class="h-3.5 w-3.5 shrink-0 text-primary/80" />
+            {#if activeVisibility === 'household'}
+              <Users class="h-3.5 w-3.5 shrink-0 text-primary" />
+            {:else}
+              <Lock class="h-3.5 w-3.5 shrink-0 text-primary/80" />
+            {/if}
             <span>{emptyStateSubtitle}</span>
           </p>
 
@@ -2108,8 +2540,20 @@
         <div class="mx-auto w-full max-w-3xl space-y-6 px-4 py-6 sm:px-6">
           {#each messages as msg, mIdx (`${msg.id}-${mIdx}`)}
             {#if msg.role === 'user'}
-              <div class="flex justify-end">
-                <div class="max-w-[82%] space-y-2 rounded-2xl rounded-br-sm border border-primary/20 bg-sidebar-accent/85 px-4 py-2.5 text-sm text-fg">
+              {@const own = activeVisibility !== 'household' || isOwnMessage(msg)}
+              <div class={`flex flex-col ${own ? 'items-end' : 'items-start'}`}>
+                {#if activeVisibility === 'household'}
+                  <span class="mb-1 px-1 text-[11px] font-semibold text-muted">
+                    {senderLabel(msg)}
+                  </span>
+                {/if}
+                <div
+                  class={`max-w-[82%] space-y-2 rounded-2xl px-4 py-2.5 text-sm text-fg ${
+                    own
+                      ? 'rounded-br-sm border border-primary/20 bg-sidebar-accent/85'
+                      : 'rounded-bl-sm border border-border bg-surface-raised'
+                  }`}
+                >
                   {#if msg.imagePreviews && msg.imagePreviews.length > 0}
                     <div class="flex flex-wrap gap-1.5">
                       {#each msg.imagePreviews as img, i (i)}

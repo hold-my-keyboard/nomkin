@@ -3,10 +3,13 @@ import type {
   AiCapabilitiesDTO,
   AuthMeResponse,
   CaptureMethod,
+  ConversationVisibility,
   DailyMacroTotals,
   DayLogsResponse,
   FoodLogItem,
   MealSlot,
+  MobileChatMessage,
+  MobileConversationSummary,
   MobileHousehold,
   MobileMember,
   MobileShoppingItem,
@@ -796,6 +799,7 @@ export async function sendVoiceChatTurn(params: {
   agentId?: string
   memberId?: string | null
   householdId?: string | null
+  visibility?: ConversationVisibility
   providerId?: string
   modelId?: string
 }): Promise<{
@@ -821,6 +825,7 @@ export async function sendVoiceChatTurn(params: {
       conversationId: params.conversationId ?? undefined,
       memberId: params.memberId ?? undefined,
       householdId: params.householdId ?? undefined,
+      ...(params.visibility ? { visibility: params.visibility } : {}),
       ...(browserTimeZone ? { timeZone: browserTimeZone } : {}),
       message: params.message,
       sessionOverrides:
@@ -904,4 +909,74 @@ export async function synthesizeSpeechAudio(params: {
   } catch {
     return null
   }
+}
+
+function normalizeMobileConversation(raw: Record<string, unknown>): MobileConversationSummary {
+  return {
+    id: String(raw.id ?? ''),
+    agentId: String(raw.agentId ?? 'kitchen-chat'),
+    title: String(raw.title ?? 'Conversation'),
+    userId: typeof raw.userId === 'string' ? raw.userId : null,
+    visibility: raw.visibility === 'household' ? 'household' : 'private',
+    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString(),
+  }
+}
+
+export async function fetchMobileConversations(): Promise<MobileConversationSummary[]> {
+  const res = await fetchJson<{ conversations?: Record<string, unknown>[] }>('/api/ai/conversations')
+  if (!res.ok || !res.data || !Array.isArray(res.data.conversations)) return []
+  return res.data.conversations
+    .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+    .map(normalizeMobileConversation)
+}
+
+export async function fetchMobileConversation(id: string): Promise<{
+  conversation: MobileConversationSummary | null
+  messages: MobileChatMessage[]
+  status: number
+  error?: string
+}> {
+  const res = await fetchJson<{
+    conversation?: Record<string, unknown>
+    messages?: Record<string, unknown>[]
+  }>(`/api/ai/conversations/${encodeURIComponent(id)}`)
+  if (!res.ok || !res.data) {
+    return { conversation: null, messages: [], status: res.status, error: res.error }
+  }
+  const conv =
+    res.data.conversation && typeof res.data.conversation === 'object'
+      ? normalizeMobileConversation(res.data.conversation)
+      : null
+  const rawMsgs = Array.isArray(res.data.messages) ? res.data.messages : []
+  const messages: MobileChatMessage[] = rawMsgs
+    .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
+    .map((m) => ({
+      id: typeof m.id === 'string' ? m.id : undefined,
+      role: m.role === 'user' ? 'user' : 'assistant',
+      text: String(m.content ?? m.text ?? ''),
+      senderUserId: typeof m.senderUserId === 'string' ? m.senderUserId : null,
+      senderMemberId: typeof m.senderMemberId === 'string' ? m.senderMemberId : null,
+      senderDisplayName: typeof m.senderDisplayName === 'string' ? m.senderDisplayName : null,
+      createdAt: typeof m.createdAt === 'string' ? m.createdAt : undefined,
+    }))
+  return { conversation: conv, messages, status: res.status }
+}
+
+export async function updateMobileConversationVisibility(
+  id: string,
+  visibility: ConversationVisibility,
+): Promise<{ conversation: MobileConversationSummary | null; error?: string }> {
+  const res = await fetchJson<{ conversation?: Record<string, unknown> }>(
+    `/api/ai/conversations/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ visibility }),
+    },
+  )
+  if (!res.ok || !res.data) return { conversation: null, error: res.error }
+  const conv =
+    res.data.conversation && typeof res.data.conversation === 'object'
+      ? normalizeMobileConversation(res.data.conversation)
+      : null
+  return { conversation: conv }
 }

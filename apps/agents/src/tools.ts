@@ -84,6 +84,7 @@ import {
   findPossibleDuplicateFoodLogs,
   inferMealSlotFromDate,
   parseNaturalEatenTime,
+  resolveFoodLogMemberId,
 } from './tools-food-log'
 import { buildPiToolsFromRegistry, dispatchToolFromRegistry } from './tools/dispatch'
 import type {
@@ -1432,6 +1433,10 @@ const logFoodTool: RegisteredTool = {
       mealSlot: { type: 'string', enum: ['breakfast', 'lunch', 'dinner', 'snack', 'drink'] },
       logDate: { type: 'string', description: 'YYYY-MM-DD (defaults to today)' },
       memberId: { type: 'string' },
+      memberName: {
+        type: 'string',
+        description: 'Optional household member display name (case-insensitive) to log this food for',
+      },
       productId: { type: 'string' },
       servings: { type: 'number' },
       grams: { type: 'number' },
@@ -1459,6 +1464,7 @@ const logFoodTool: RegisteredTool = {
         mealSlot: z.enum(['breakfast', 'lunch', 'dinner', 'snack', 'drink']).optional(),
         logDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default(() => todayIsoDate(ctx.timeZone)),
         memberId: z.string().optional(),
+        memberName: z.string().optional(),
         productId: z.string().nullable().optional(),
         servings: z.number().positive().default(1),
         grams: z.number().positive().nullable().optional(),
@@ -1476,7 +1482,14 @@ const logFoodTool: RegisteredTool = {
       })
       .parse(rawArgs)
 
-    const effectiveMemberId = args.memberId ?? ctx.memberId ?? 'default-member'
+    const resolvedMember = await resolveFoodLogMemberId(ctx, {
+      memberId: args.memberId,
+      memberName: args.memberName,
+    })
+    if (!resolvedMember.ok) {
+      return { ok: false, error: resolvedMember.error }
+    }
+    const effectiveMemberId = resolvedMember.memberId
     const effectiveHouseholdId = ctx.householdId ?? 'default-household'
     const effectiveLoggedAt = parseNaturalEatenTime(args.logDate, args.eatenTime, args.loggedAt, ctx.timeZone)
     const effectiveMealSlot = args.mealSlot ?? inferMealSlotFromDate(effectiveLoggedAt, ctx.timeZone)
@@ -1505,7 +1518,7 @@ const logFoodTool: RegisteredTool = {
             forceDuplicate: args.forceDuplicate,
             mealSlot: effectiveMealSlot,
             logDate: args.logDate,
-            memberId: args.memberId,
+            memberId: effectiveMemberId,
             captureMethod: args.captureMethod,
             asyncResearch: true,
           },

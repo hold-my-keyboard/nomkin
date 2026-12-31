@@ -910,12 +910,15 @@ export interface ShoppingListDTO {
   estimatedTotalCents?: number
 }
 
+export type ConversationVisibility = 'private' | 'household'
+
 export interface AgentConversationDTO {
   id: string
   householdId: string | null
   userId?: string | null
   agentId: string
   title: string
+  visibility?: ConversationVisibility
   sessionOverrides: AgentSessionOverrides
   updatedAt: string
   createdAt: string
@@ -947,6 +950,9 @@ export interface AgentMessageDTO {
   conversationId: string
   role: 'user' | 'assistant'
   content: string
+  senderUserId?: string | null
+  senderMemberId?: string | null
+  senderDisplayName?: string | null
   providerId?: string | null
   modelId?: string | null
   effort?: AgentEffort | null
@@ -2017,11 +2023,34 @@ export const api = {
     return Array.isArray(res) ? res : asArray<AgentConversationDTO>(res.conversations)
   },
 
-  createConversation(body: { agentId: string; title?: string; sessionOverrides?: AgentSessionOverrides }) {
+  createConversation(body: {
+    agentId: string
+    title?: string
+    visibility?: ConversationVisibility
+    sessionOverrides?: AgentSessionOverrides
+  }) {
     return request<{ ok: boolean; conversation: AgentConversationDTO }>('/api/ai/conversations', {
       method: 'POST',
       body: JSON.stringify(body),
     })
+  },
+
+  updateConversation(
+    id: string,
+    patch: {
+      title?: string
+      visibility?: ConversationVisibility
+      sessionOverrides?: AgentSessionOverrides
+      memorySummary?: string | null
+    },
+  ) {
+    return request<{ ok: boolean; conversation: AgentConversationDTO }>(
+      `/api/ai/conversations/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    )
   },
 
   getConversation(id: string) {
@@ -2034,6 +2063,7 @@ export const api = {
     agentId: string
     conversationId?: string | null
     memberId?: string | null
+    visibility?: ConversationVisibility
     timeZone?: string
     message: string
     sessionOverrides?: AgentSessionOverrides
@@ -2052,6 +2082,43 @@ export const api = {
         ...body,
         ...(browserTimeZone ? { timeZone: browserTimeZone } : {}),
       }),
+    })
+  },
+
+  streamChatTurn(
+    body: {
+      agentId: string
+      conversationId?: string | null
+      memberId?: string | null
+      visibility?: ConversationVisibility
+      timeZone?: string
+      message: string
+      attachments?: Array<{ type: 'image'; mimeType: string; data: string; filename?: string }>
+      sessionOverrides?: AgentSessionOverrides
+    },
+    signal?: AbortSignal,
+  ) {
+    let browserTimeZone = body.timeZone
+    if (!browserTimeZone) {
+      try {
+        browserTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined
+      } catch {
+        browserTimeZone = undefined
+      }
+    }
+    return fetch('/api/ai/chat/stream', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+        ...(browserTimeZone ? { 'X-Timezone': browserTimeZone } : {}),
+      },
+      credentials: 'include',
+      body: JSON.stringify({
+        ...body,
+        ...(browserTimeZone ? { timeZone: browserTimeZone } : {}),
+      }),
+      signal,
     })
   },
 
