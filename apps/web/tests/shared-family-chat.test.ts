@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { agentConversations, agentMessages, householdMembers, type MealPlanDb } from '@meal-plan/db'
 import {
   publishConversationEvent,
@@ -11,15 +11,20 @@ import {
   prepareConversationTurn,
   resolveSenderProfile,
 } from '../src/lib/server/conversations'
+import * as dbModule from '../src/lib/server/db'
 import { ApiError } from '../src/lib/server/http'
 
-let activeRouteDb: MealPlanDb | null = null
-mock.module('$lib/server/db', () => ({
-  getDb: () => {
-    if (!activeRouteDb) throw new Error('activeRouteDb not set')
-    return activeRouteDb
-  },
-}))
+let dbSpy: ReturnType<typeof spyOn> | null = null
+
+function mockRouteDb(fakeDb: MealPlanDb): void {
+  dbSpy?.mockRestore()
+  dbSpy = spyOn(dbModule, 'getDb').mockReturnValue(fakeDb)
+}
+
+afterEach(() => {
+  dbSpy?.mockRestore()
+  dbSpy = null
+})
 
 type ConversationRow = typeof agentConversations.$inferSelect
 type MemberRow = {
@@ -570,7 +575,7 @@ describe('Shared Family Chat — PR #25 regression fixes', () => {
       kind: 'background_job',
       visibility: 'private',
     })
-    activeRouteDb = createFakeDb({ conversations: [trace], members })
+    mockRouteDb(createFakeDb({ conversations: [trace], members }))
     const route = await import('../src/routes/api/ai/conversations/[id]/+server')
 
     const res = await route.PATCH({
@@ -596,7 +601,7 @@ describe('Shared Family Chat — PR #25 regression fixes', () => {
       id: '99999999-9999-4999-8999-999999999997',
       visibility: 'household',
     })
-    activeRouteDb = createFakeDb({ conversations: [householdConv], members })
+    mockRouteDb(createFakeDb({ conversations: [householdConv], members }))
     const route = await import('../src/routes/api/ai/conversations/[id]/+server')
 
     const events: ConversationLiveEvent[] = []
