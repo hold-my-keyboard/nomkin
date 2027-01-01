@@ -244,6 +244,10 @@ export type PendingHouseholdLink = {
   displayName: string
   role: 'owner' | 'adult' | 'child'
   createdAt: Date
+  opensHouseholdId: string
+  opensHouseholdName: string
+  inaccessibleHouseholdId: string | null
+  inaccessibleHouseholdName: string | null
 }
 
 /**
@@ -265,10 +269,17 @@ export async function listPendingHouseholdLinksForUser(
   if (!normalizedEmail) return []
 
   const existingRows = await db
-    .select({ householdId: householdMembers.householdId })
+    .select({
+      householdId: householdMembers.householdId,
+      householdName: households.name,
+      createdAt: householdMembers.createdAt,
+    })
     .from(householdMembers)
+    .innerJoin(households, eq(householdMembers.householdId, households.id))
     .where(eq(householdMembers.userId, userId))
+    .orderBy(asc(householdMembers.createdAt))
   const existingHouseholdIds = new Set(existingRows.map((r) => r.householdId))
+  const oldestExisting = existingRows[0] ?? null
 
   const rows = await db
     .select({
@@ -291,7 +302,27 @@ export async function listPendingHouseholdLinksForUser(
     )
     .orderBy(asc(householdMembers.createdAt))
 
-  return rows.filter((r) => !existingHouseholdIds.has(r.householdId))
+  return rows
+    .filter((r) => !existingHouseholdIds.has(r.householdId))
+    .map((r) => {
+      if (!oldestExisting) {
+        return {
+          ...r,
+          opensHouseholdId: r.householdId,
+          opensHouseholdName: r.householdName,
+          inaccessibleHouseholdId: null,
+          inaccessibleHouseholdName: null,
+        }
+      }
+      const pendingIsOlder = new Date(r.createdAt).getTime() < new Date(oldestExisting.createdAt).getTime()
+      return {
+        ...r,
+        opensHouseholdId: pendingIsOlder ? r.householdId : oldestExisting.householdId,
+        opensHouseholdName: pendingIsOlder ? r.householdName : oldestExisting.householdName,
+        inaccessibleHouseholdId: pendingIsOlder ? oldestExisting.householdId : r.householdId,
+        inaccessibleHouseholdName: pendingIsOlder ? oldestExisting.householdName : r.householdName,
+      }
+    })
 }
 
 /**

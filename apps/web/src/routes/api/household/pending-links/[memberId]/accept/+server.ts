@@ -20,6 +20,7 @@ export const POST: RequestHandler = async ({ locals, params }) => {
         .from(users)
         .where(eq(users.id, user.id))
         .limit(1)
+        .for('update')
 
       if (!userRow || !userRow.emailVerified) {
         throw new ApiError(403, 'Verify your email address before accepting a household link.', {

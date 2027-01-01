@@ -5,6 +5,7 @@
   import {
     Badge,
     Button,
+    Dialog,
     Popover,
     Sheet,
     ThemePicker,
@@ -40,7 +41,7 @@
   } from '@lucide/svelte'
   import { hasDiabetesManagement } from '@meal-plan/domain'
   import { clearAllDrafts } from '$lib/client/draft-storage'
-  import { api } from '$lib/client/api'
+  import { api, type PendingHouseholdLinkDTO } from '$lib/client/api'
   import { appState, isMemberChild } from '$lib/client/state.svelte'
   import FamilyInboxDrawer from '$lib/components/FamilyInboxDrawer.svelte'
   import JobQueueDrawer from '$lib/components/JobQueueDrawer.svelte'
@@ -158,13 +159,41 @@
   }
 
   let respondingPendingLinkId = $state<string | null>(null)
+  let confirmLinkOpen = $state(false)
+  let confirmingPendingLink = $state<PendingHouseholdLinkDTO | null>(null)
 
-  async function handleAcceptPendingLink(memberId: string, householdName: string) {
-    respondingPendingLinkId = memberId
+  function requestAcceptPendingLink(link: PendingHouseholdLinkDTO) {
+    if (link.inaccessibleHouseholdName) {
+      confirmingPendingLink = link
+      confirmLinkOpen = true
+      return
+    }
+    void handleAcceptPendingLink(link)
+  }
+
+  function closeConfirmPendingLink() {
+    if (respondingPendingLinkId !== null) return
+    confirmLinkOpen = false
+    confirmingPendingLink = null
+  }
+
+  async function handleAcceptPendingLink(link: PendingHouseholdLinkDTO) {
+    respondingPendingLinkId = link.memberId
     try {
-      await api.acceptPendingHouseholdLink(memberId)
+      await api.acceptPendingHouseholdLink(link.memberId)
+      confirmLinkOpen = false
+      confirmingPendingLink = null
+      clearAllDrafts()
       await appState.refreshSession()
-      appState.pushToast(`Joined ${householdName}`, 'success')
+      if (appState.household && appState.household.id !== link.householdId) {
+        appState.pushToast(
+          `Linked to ${link.householdName}. The app remains open on ${appState.household.name}.`,
+          'info',
+        )
+      } else {
+        appState.pushToast(`Joined ${link.householdName}`, 'success')
+      }
+      await goto('/')
     } catch (err) {
       appState.pushToast(err instanceof Error ? err.message : 'Could not accept household link', 'danger')
     } finally {
@@ -577,12 +606,22 @@
     {#if appState.user && appState.pendingHouseholdLinks.length > 0}
       <div class="border-b border-primary/30 bg-sidebar-accent/70 px-4 py-2.5 space-y-2">
         {#each appState.pendingHouseholdLinks as link (link.memberId)}
+          {@const opensJoined = link.opensHouseholdId === link.householdId}
           <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-sidebar-accent-fg">
-            <span class="flex items-center gap-2 min-w-0">
-              <Users class="h-3.5 w-3.5 text-primary shrink-0" />
+            <span class="flex items-start gap-2 min-w-0">
+              <Users class="h-3.5 w-3.5 text-primary shrink-0 mt-0.5" />
               <span>
                 <strong class="font-semibold">{link.householdName}</strong> added your email as
-                <strong class="font-semibold">{link.displayName}</strong>. Accept to link your account?
+                <strong class="font-semibold">{link.displayName}</strong>.
+                {#if link.inaccessibleHouseholdName}
+                  {#if opensJoined}
+                    Accepting will open <strong class="font-semibold">{link.opensHouseholdName}</strong>, and you will no longer be able to open <strong class="font-semibold">{link.inaccessibleHouseholdName}</strong> in this app.
+                  {:else}
+                    The app will keep opening <strong class="font-semibold">{link.opensHouseholdName}</strong>, and you will not be able to open <strong class="font-semibold">{link.inaccessibleHouseholdName}</strong> in this app.
+                  {/if}
+                {:else}
+                  Accepting will open <strong class="font-semibold">{link.opensHouseholdName}</strong>.
+                {/if}
               </span>
             </span>
             <div class="flex items-center gap-1.5 shrink-0">
@@ -590,7 +629,7 @@
                 type="button"
                 size="sm"
                 variant="ghost"
-                disabled={respondingPendingLinkId === link.memberId}
+                disabled={respondingPendingLinkId !== null}
                 onclick={() => handleDeclinePendingLink(link.memberId, link.householdName)}
               >
                 Decline
@@ -599,8 +638,8 @@
                 type="button"
                 size="sm"
                 variant="primary"
-                disabled={respondingPendingLinkId === link.memberId}
-                onclick={() => handleAcceptPendingLink(link.memberId, link.householdName)}
+                disabled={respondingPendingLinkId !== null}
+                onclick={() => requestAcceptPendingLink(link)}
               >
                 Accept &amp; Join
               </Button>
@@ -659,6 +698,54 @@
     </main>
   </div>
 </div>
+
+<!-- Confirm Household Link Impact Dialog -->
+<Dialog
+  bind:open={confirmLinkOpen}
+  title={confirmingPendingLink ? `Join ${confirmingPendingLink.householdName}?` : 'Confirm household link'}
+  size="sm"
+  closeOnEscape={respondingPendingLinkId === null}
+  closeOnOutsideClick={respondingPendingLinkId === null}
+  onclose={closeConfirmPendingLink}
+>
+  {#if confirmingPendingLink}
+    {@const opensJoined = confirmingPendingLink.opensHouseholdId === confirmingPendingLink.householdId}
+    <div class="space-y-2.5 text-xs leading-relaxed text-fg">
+      <p>
+        Nomkin currently opens your oldest household membership and does not yet have a household switcher.
+      </p>
+      {#if opensJoined}
+        <p>
+          If you accept, the app will open <strong class="font-semibold">{confirmingPendingLink.opensHouseholdName}</strong>, and you will no longer be able to open <strong class="font-semibold">{confirmingPendingLink.inaccessibleHouseholdName}</strong> in this app.
+        </p>
+      {:else}
+        <p>
+          If you accept, your account will be linked to <strong class="font-semibold">{confirmingPendingLink.householdName}</strong>, but the app will keep opening <strong class="font-semibold">{confirmingPendingLink.opensHouseholdName}</strong> and you will not be able to open <strong class="font-semibold">{confirmingPendingLink.inaccessibleHouseholdName}</strong> in this app.
+        </p>
+      {/if}
+    </div>
+  {/if}
+  {#snippet footer()}
+    <Button
+      type="button"
+      size="sm"
+      variant="ghost"
+      disabled={respondingPendingLinkId !== null}
+      onclick={closeConfirmPendingLink}
+    >
+      Cancel
+    </Button>
+    <Button
+      type="button"
+      size="sm"
+      variant="primary"
+      disabled={respondingPendingLinkId !== null || !confirmingPendingLink}
+      onclick={() => confirmingPendingLink && handleAcceptPendingLink(confirmingPendingLink)}
+    >
+      {respondingPendingLinkId ? 'Joining…' : 'Accept & Join'}
+    </Button>
+  {/snippet}
+</Dialog>
 
 <!-- Global Hands-Free Voice Mode Overlay -->
 <VoiceModeModal

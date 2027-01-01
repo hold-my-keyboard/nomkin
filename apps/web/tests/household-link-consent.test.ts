@@ -1,6 +1,6 @@
 import { describe, expect, spyOn, test } from 'bun:test'
 import { householdMembers, users } from '@meal-plan/db'
-import { bindPendingHouseholdMembers } from '../src/lib/server/auth'
+import { bindPendingHouseholdMembers, listPendingHouseholdLinksForUser } from '../src/lib/server/auth'
 import * as dbModule from '../src/lib/server/db'
 import { POST as addMember } from '../src/routes/api/household/members/+server'
 import { POST as acceptPendingLink } from '../src/routes/api/household/pending-links/[memberId]/accept/+server'
@@ -125,13 +125,127 @@ describe('GH-15 explicit consent for household pending email links', () => {
     }
   })
 
-  test('acceptPendingLink binds verified user, returns 403 for unverified, 404 when missing, and 409 if already in household', async () => {
+  test('listPendingHouseholdLinksForUser reports which household opens and which becomes inaccessible', async () => {
+    const runList = async (opts: {
+      existingRows: Array<{ householdId: string; householdName: string; createdAt: Date }>
+      pendingRows: Array<{
+        memberId: string
+        householdId: string
+        householdName: string
+        displayName: string
+        role: 'owner' | 'adult' | 'child'
+        createdAt: Date
+      }>
+    }) => {
+      let memberQueryIdx = 0
+      const fakeDb = {
+        select() {
+          return {
+            from(table: unknown) {
+              if (table === users) {
+                return {
+                  where() {
+                    return {
+                      limit: async () => [{ email: 'invited@family.test', emailVerified: true }],
+                    }
+                  },
+                }
+              }
+              return {
+                innerJoin() {
+                  return {
+                    where() {
+                      return {
+                        orderBy: async () => {
+                          if (memberQueryIdx++ === 0) return opts.existingRows
+                          return opts.pendingRows
+                        },
+                      }
+                    },
+                  }
+                },
+              }
+            },
+          }
+        },
+      }
+      const spy = spyOn(dbModule, 'getDb').mockReturnValue(fakeDb as never)
+      try {
+        return await listPendingHouseholdLinksForUser(USER_INVITED)
+      } finally {
+        spy.mockRestore()
+      }
+    }
+
+    // 1. User's own membership is older -> app stays in user's household, joined household cannot be opened
+    const ownOlder = await runList({
+      existingRows: [{ householdId: HOUSEHOLD_A, householdName: 'My Home', createdAt: new Date('2026-01-01T00:00:00Z') }],
+      pendingRows: [
+        {
+          memberId: MEMBER_B,
+          householdId: HOUSEHOLD_B,
+          householdName: 'Smith Family',
+          displayName: 'Sam',
+          role: 'adult',
+          createdAt: new Date('2026-02-01T00:00:00Z'),
+        },
+      ],
+    })
+    expect(ownOlder).toHaveLength(1)
+    expect(ownOlder[0]!.opensHouseholdId).toBe(HOUSEHOLD_A)
+    expect(ownOlder[0]!.opensHouseholdName).toBe('My Home')
+    expect(ownOlder[0]!.inaccessibleHouseholdId).toBe(HOUSEHOLD_B)
+    expect(ownOlder[0]!.inaccessibleHouseholdName).toBe('Smith Family')
+
+    // 2. Pending row is older -> app moves to joined household, user's own household cannot be opened
+    const pendingOlder = await runList({
+      existingRows: [{ householdId: HOUSEHOLD_A, householdName: 'My Home', createdAt: new Date('2026-03-01T00:00:00Z') }],
+      pendingRows: [
+        {
+          memberId: MEMBER_B,
+          householdId: HOUSEHOLD_B,
+          householdName: 'Smith Family',
+          displayName: 'Sam',
+          role: 'adult',
+          createdAt: new Date('2026-02-01T00:00:00Z'),
+        },
+      ],
+    })
+    expect(pendingOlder).toHaveLength(1)
+    expect(pendingOlder[0]!.opensHouseholdId).toBe(HOUSEHOLD_B)
+    expect(pendingOlder[0]!.opensHouseholdName).toBe('Smith Family')
+    expect(pendingOlder[0]!.inaccessibleHouseholdId).toBe(HOUSEHOLD_A)
+    expect(pendingOlder[0]!.inaccessibleHouseholdName).toBe('My Home')
+
+    // 3. User has no existing household -> opens joined household with no lost household
+    const noExisting = await runList({
+      existingRows: [],
+      pendingRows: [
+        {
+          memberId: MEMBER_B,
+          householdId: HOUSEHOLD_B,
+          householdName: 'Smith Family',
+          displayName: 'Sam',
+          role: 'adult',
+          createdAt: new Date('2026-02-01T00:00:00Z'),
+        },
+      ],
+    })
+    expect(noExisting).toHaveLength(1)
+    expect(noExisting[0]!.opensHouseholdId).toBe(HOUSEHOLD_B)
+    expect(noExisting[0]!.opensHouseholdName).toBe('Smith Family')
+    expect(noExisting[0]!.inaccessibleHouseholdId).toBeNull()
+    expect(noExisting[0]!.inaccessibleHouseholdName).toBeNull()
+  })
+
+  test('acceptPendingLink locks user row FOR UPDATE, binds verified user, returns 403/404/409 appropriately', async () => {
     const runAccept = async (opts: {
       emailVerified: boolean
       pendingRow: { id: string; householdId: string } | null
       alreadyInHousehold: boolean
-    }) => {
+    }): Promise<{ res: Response; userLockMode: string | null }> => {
       let memberSelectIdx = 0
+      let userLockMode: string | null = null
       const tx = {
         select() {
           return {
@@ -139,15 +253,27 @@ describe('GH-15 explicit consent for household pending email links', () => {
               return {
                 where() {
                   return {
-                    limit: async () => {
+                    limit() {
                       if (table === users) {
-                        return [{ email: 'invited@family.test', emailVerified: opts.emailVerified }]
+                        return {
+                          for: async (mode: string) => {
+                            userLockMode = mode
+                            return [{ email: 'invited@family.test', emailVerified: opts.emailVerified }]
+                          },
+                        }
                       }
                       if (table === householdMembers) {
-                        if (memberSelectIdx++ === 0) return opts.pendingRow ? [opts.pendingRow] : []
-                        return opts.alreadyInHousehold ? [{ id: 'existing' }] : []
+                        const rows =
+                          memberSelectIdx++ === 0
+                            ? opts.pendingRow
+                              ? [opts.pendingRow]
+                              : []
+                            : opts.alreadyInHousehold
+                              ? [{ id: 'existing' }]
+                              : []
+                        return Promise.resolve(rows)
                       }
-                      return []
+                      return Promise.resolve([])
                     },
                   }
                 },
@@ -173,27 +299,40 @@ describe('GH-15 explicit consent for household pending email links', () => {
         transaction: async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx),
       } as never)
       try {
-        return await acceptPendingLink({
+        const res = await acceptPendingLink({
           locals: invitedLocals,
           params: { memberId: MEMBER_ID },
         } as never)
+        return { res, userLockMode }
       } finally {
         spy.mockRestore()
       }
     }
 
-    expect((await runAccept({ emailVerified: false, pendingRow: null, alreadyInHousehold: false })).status).toBe(403)
-    expect((await runAccept({ emailVerified: true, pendingRow: null, alreadyInHousehold: false })).status).toBe(404)
-    expect(
-      (await runAccept({ emailVerified: true, pendingRow: { id: MEMBER_ID, householdId: HOUSEHOLD_B }, alreadyInHousehold: true })).status,
-    ).toBe(409)
-    const okRes = await runAccept({
+    const unverified = await runAccept({ emailVerified: false, pendingRow: null, alreadyInHousehold: false })
+    expect(unverified.res.status).toBe(403)
+    expect(unverified.userLockMode).toBe('update')
+
+    const missing = await runAccept({ emailVerified: true, pendingRow: null, alreadyInHousehold: false })
+    expect(missing.res.status).toBe(404)
+    expect(missing.userLockMode).toBe('update')
+
+    const duplicate = await runAccept({
+      emailVerified: true,
+      pendingRow: { id: MEMBER_ID, householdId: HOUSEHOLD_B },
+      alreadyInHousehold: true,
+    })
+    expect(duplicate.res.status).toBe(409)
+    expect(duplicate.userLockMode).toBe('update')
+
+    const ok = await runAccept({
       emailVerified: true,
       pendingRow: { id: MEMBER_ID, householdId: HOUSEHOLD_B },
       alreadyInHousehold: false,
     })
-    expect(okRes.status).toBe(200)
-    const okJson = (await okRes.json()) as { ok: boolean; householdId: string; member: { userId: string; pendingEmail: null } }
+    expect(ok.res.status).toBe(200)
+    expect(ok.userLockMode).toBe('update')
+    const okJson = (await ok.res.json()) as { ok: boolean; householdId: string; member: { userId: string; pendingEmail: null } }
     expect(okJson.householdId).toBe(HOUSEHOLD_B)
     expect(okJson.member.userId).toBe(USER_INVITED)
     expect(okJson.member.pendingEmail).toBeNull()

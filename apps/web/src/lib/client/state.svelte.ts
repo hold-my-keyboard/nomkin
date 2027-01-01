@@ -185,6 +185,7 @@ class AppClientState {
     this.loadingSession = true
     this.sessionError = null
     const prevUserId = this.user?.id ?? null
+    const prevHouseholdId = this.household?.id ?? null
     try {
       const me = await api.getMe()
       this.user = me.user
@@ -205,7 +206,10 @@ class AppClientState {
       }
 
       if (me.user) {
-        if (prevUserId && prevUserId !== me.user.id) {
+        if (
+          (prevUserId && prevUserId !== me.user.id) ||
+          (prevHouseholdId && prevHouseholdId !== me.household?.id)
+        ) {
           clearAllDrafts()
         } else {
           clearDraftsForOtherUsers(me.user.id)

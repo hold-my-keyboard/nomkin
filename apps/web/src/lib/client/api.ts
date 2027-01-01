@@ -168,6 +168,10 @@ export interface PendingHouseholdLinkDTO {
   displayName: string
   role: 'owner' | 'adult' | 'child'
   createdAt: string
+  opensHouseholdId: string
+  opensHouseholdName: string
+  inaccessibleHouseholdId: string | null
+  inaccessibleHouseholdName: string | null
 }
 
 export interface SessionMeResponse {
