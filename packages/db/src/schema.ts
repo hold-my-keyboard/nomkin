@@ -216,7 +216,7 @@ export const householdMembers = pgTable(
       .references(() => households.id, { onDelete: 'cascade' }),
     /** Null until pre-added email signs in, or stays null for managed child profiles. */
     userId: uuid('user_id').references(() => users.id, { onDelete: 'set null' }),
-    /** Pre-provisioned email: auto-binds when a user logs in with this verified email. */
+    /** Pre-provisioned email: auto-binds only for a verified user with no household and one matching pending household; users who already have a household (or multiple pending households) must accept the request in the app. */
     pendingEmail: text('pending_email'),
     displayName: text('display_name').notNull(),
     role: text('role').$type<'owner' | 'adult' | 'child'>().notNull().default('adult'),

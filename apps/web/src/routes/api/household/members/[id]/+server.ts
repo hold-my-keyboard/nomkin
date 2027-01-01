@@ -1,12 +1,12 @@
 import type { RequestHandler } from './$types'
-import { householdMembers, users } from '@meal-plan/db'
+import { householdMembers } from '@meal-plan/db'
 import {
   DiabetesProfileSchema,
   DietaryInstructionsSchema,
   normalizeDiabetesProfile,
   sanitizeDietaryInstructions,
 } from '@meal-plan/domain'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireHousehold, requireHouseholdAdmin } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
@@ -307,35 +307,7 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
 
     if (body.pendingEmail !== undefined && !existing.userId) {
       const normalized = body.pendingEmail ? body.pendingEmail.toLowerCase() : null
-      if (normalized) {
-        const [matchingUser] = await db
-          .select({ id: users.id, emailVerified: users.emailVerified })
-          .from(users)
-          .where(sql`lower(${users.email}) = ${normalized}`)
-          .limit(1)
-        if (matchingUser && matchingUser.emailVerified) {
-          const alreadyInHousehold = await db
-            .select({ id: householdMembers.id })
-            .from(householdMembers)
-            .where(
-              and(
-                eq(householdMembers.householdId, householdId),
-                eq(householdMembers.userId, matchingUser.id),
-              ),
-            )
-            .limit(1)
-          if (alreadyInHousehold.length === 0) {
-            updates.userId = matchingUser.id
-            updates.pendingEmail = null
-          } else {
-            updates.pendingEmail = normalized
-          }
-        } else {
-          updates.pendingEmail = normalized
-        }
-      } else {
-        updates.pendingEmail = null
-      }
+      updates.pendingEmail = normalized
     }
 
     const [updated] = await db

@@ -117,11 +117,11 @@
         </p>
       </div>
 
-      <!-- Pre-Added Household Member Auto-Join Callout -->
+      <!-- Pre-Added Household Member Link Callout -->
       <div class="rounded-xl border border-primary/30 bg-sidebar-accent/70 p-3.5 flex items-start gap-2.5 text-xs">
         <Users class="h-4 w-4 text-primary shrink-0 mt-0.5" />
         <p class="text-sidebar-accent-fg leading-relaxed">
-          <strong class="font-semibold">Already added to a household?</strong> Sign in or register using the exact email a family admin added for you — you’ll automatically join your household with zero extra steps.
+          <strong class="font-semibold">Already added to a household?</strong> Sign in with the exact verified email a family admin added for you. Accounts without a household join automatically when one household matches; if you already have a household (or multiple pending requests), accept the request in the app after signing in.
         </p>
       </div>
 

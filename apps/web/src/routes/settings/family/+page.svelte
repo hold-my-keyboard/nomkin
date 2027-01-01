@@ -885,7 +885,7 @@
         })
         appState.pushToast(
           trimmedEmail
-            ? 'Added family member — they will auto-join when they sign in with that email!'
+            ? 'Added family member — new single-household sign-ins auto-join; users who already have a household (or another pending request) must accept the request in the app.'
             : 'Added adult family profile (no login required).',
           'success',
         )
@@ -1660,7 +1660,7 @@
                     </Badge>
                   {/if}
                   {#if member.pendingEmail && !member.userId}
-                    <Badge tone="warning">Pending Auto-Join: {member.pendingEmail}</Badge>
+                    <Badge tone="warning">Pending Link: {member.pendingEmail}</Badge>
                   {:else if !member.userId && !kid}
                     <Badge tone="neutral">Profile Only · No Login</Badge>
                   {/if}
@@ -1762,7 +1762,7 @@
                 </label>
                 {#if !kid && !member.userId}
                   <label class="sm:col-span-6 flex flex-col gap-1">
-                    <span class="text-muted">Auto-Join Email (optional — leave blank if this person won’t sign in)</span>
+                    <span class="text-muted">Pending Link Email (optional — leave blank if this person won’t sign in)</span>
                     <input
                       type="email"
                       bind:value={memberDraft.pendingEmail}

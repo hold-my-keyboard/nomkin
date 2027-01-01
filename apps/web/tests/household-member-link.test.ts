@@ -69,8 +69,8 @@ function makeExistingMember(overrides: Partial<typeof householdMembers.$inferSel
   }
 }
 
-describe('GH-14 prevent duplicate household member linking', () => {
-  test('PATCH /api/household/members/[id] keeps pendingEmail when verified user already belongs to household', async () => {
+describe('GH-14 & GH-15 household member pending email linking', () => {
+  test('PATCH /api/household/members/[id] keeps pendingEmail and never auto-links userId', async () => {
     let capturedSet: Record<string, unknown> | null = null
     const existing = makeExistingMember()
     const fakeDb = {
@@ -84,9 +84,7 @@ describe('GH-14 prevent duplicate household member linking', () => {
                     if (table === users) {
                       return [{ id: USER_TARGET, emailVerified: true }]
                     }
-                    // First householdMembers select loads existing row; second checks alreadyInHousehold
-                    if (selectCount++ === 0) return [existing]
-                    return [{ id: 'existing-row-for-user' }]
+                    return [existing]
                   },
                 }
               },
@@ -109,7 +107,6 @@ describe('GH-14 prevent duplicate household member linking', () => {
         }
       },
     }
-    let selectCount = 0
     const spy = spyOn(dbModule, 'getDb').mockReturnValue(fakeDb as never)
     try {
       const res = await updateMember({
@@ -118,7 +115,7 @@ describe('GH-14 prevent duplicate household member linking', () => {
         request: new Request(`http://localhost:5173/api/household/members/${MEMBER_EDITED}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ pendingEmail: 'target@family.test' }),
+          body: JSON.stringify({ pendingEmail: 'Target@Family.test' }),
         }),
       } as never)
       expect(res.status).toBe(200)
@@ -130,67 +127,34 @@ describe('GH-14 prevent duplicate household member linking', () => {
     }
   })
 
-  test('PATCH /api/household/members/[id] links verified user when not already in household', async () => {
-    let capturedSet: Record<string, unknown> | null = null
-    const existing = makeExistingMember()
-    let selectCount = 0
+  test('bindPendingHouseholdMembers skips all pending links when user already belongs to a household', async () => {
+    let updated = false
     const fakeDb = {
       select() {
         return {
-          from(table: unknown) {
+          from() {
             return {
-              where() {
-                return {
-                  limit: async () => {
-                    if (table === users) {
-                      return [{ id: USER_TARGET, emailVerified: true }]
-                    }
-                    if (selectCount++ === 0) return [existing]
-                    return []
-                  },
-                }
-              },
+              where: async () => [{ householdId: HOUSEHOLD_A }],
             }
           },
         }
       },
       update() {
-        return {
-          set(vals: Record<string, unknown>) {
-            capturedSet = vals
-            return {
-              where() {
-                return {
-                  returning: async () => [{ ...existing, ...vals }],
-                }
-              },
-            }
-          },
-        }
+        updated = true
+        throw new Error('should not update when user already belongs to a household')
       },
     }
     const spy = spyOn(dbModule, 'getDb').mockReturnValue(fakeDb as never)
     try {
-      const res = await updateMember({
-        locals: adminLocals,
-        params: { id: MEMBER_EDITED },
-        request: new Request(`http://localhost:5173/api/household/members/${MEMBER_EDITED}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ pendingEmail: 'target@family.test' }),
-        }),
-      } as never)
-      expect(res.status).toBe(200)
-      expect(capturedSet!.userId).toBe(USER_TARGET)
-      expect(capturedSet!.pendingEmail).toBeNull()
+      const bound = await bindPendingHouseholdMembers({ id: USER_TARGET, email: 'target@family.test' })
+      expect(bound).toEqual([])
+      expect(updated).toBe(false)
     } finally {
       spy.mockRestore()
     }
   })
 
-  test('bindPendingHouseholdMembers skips households user already belongs to and binds at most one row per household', async () => {
-    const updatedIds: string[] = []
-    const rowA1 = makeExistingMember({ id: MEMBER_EDITED, householdId: HOUSEHOLD_A, pendingEmail: 'target@family.test' })
+  test('bindPendingHouseholdMembers binds only when user has 0 households and exactly 1 pending household', async () => {
     const rowB1 = makeExistingMember({ id: MEMBER_PENDING_2, householdId: HOUSEHOLD_B, pendingEmail: 'target@family.test' })
     const rowB2 = makeExistingMember({ id: MEMBER_PENDING_B, householdId: HOUSEHOLD_B, pendingEmail: 'target@family.test' })
     let callIdx = 0
@@ -201,12 +165,8 @@ describe('GH-14 prevent duplicate household member linking', () => {
             return {
               where() {
                 const idx = callIdx++
-                if (idx === 0) {
-                  return Promise.resolve([{ householdId: HOUSEHOLD_A }])
-                }
-                return {
-                  orderBy: async () => [rowA1, rowB1, rowB2],
-                }
+                if (idx === 0) return Promise.resolve([])
+                return { orderBy: async () => [rowB1, rowB2] }
               },
             }
           },
@@ -218,12 +178,7 @@ describe('GH-14 prevent duplicate household member linking', () => {
             return {
               where() {
                 return {
-                  returning: async () => {
-                    const next = [rowA1, rowB1, rowB2].find((r) => !updatedIds.includes(r.id) && r.householdId === HOUSEHOLD_B)
-                    if (!next) return []
-                    updatedIds.push(next.id)
-                    return [{ ...next, ...vals }]
-                  },
+                  returning: async () => [{ ...rowB1, ...vals }],
                 }
               },
             }

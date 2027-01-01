@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -34,6 +34,7 @@ import {
   resolveSsoErrorMessage,
   resolveSsoLinkedMessage,
 } from '../src/lib/shared/sso-errors'
+import * as dbModule from '../src/lib/server/db'
 import { DELETE as deleteIdentityHandler } from '../src/routes/api/auth/identities/[identityId]/+server'
 import { GET as oauthCallbackHandler } from '../src/routes/api/auth/oauth/[provider]/callback/+server'
 import { POST as oauthLinkHandler } from '../src/routes/api/auth/oauth/[provider]/link/+server'
@@ -115,6 +116,7 @@ function makeMemoryIdentityStore(initial?: {
     lastLoginAt?: Date
   }>
   pendingEmails?: string[]
+  pendingHouseholdCounts?: Record<string, number>
   failInsertWithUniqueViolation?: boolean
 }) {
   const defaultDate = new Date()
@@ -124,8 +126,15 @@ function makeMemoryIdentityStore(initial?: {
     createdAt: l.createdAt ?? defaultDate,
     lastLoginAt: l.lastLoginAt ?? defaultDate,
   }))
-  const pendingEmails = new Set((initial?.pendingEmails ?? []).map((e) => e.toLowerCase()))
+  const pendingHouseholdCounts = new Map<string, number>()
+  for (const email of initial?.pendingEmails ?? []) {
+    pendingHouseholdCounts.set(email.toLowerCase(), 1)
+  }
+  for (const [email, count] of Object.entries(initial?.pendingHouseholdCounts ?? {})) {
+    pendingHouseholdCounts.set(email.toLowerCase(), count)
+  }
   const householdsCreated: string[] = []
+  const userHouseholds = new Map<string, string[]>()
   const cookbooksEnsured: Array<{ householdId: string; userId: string }> = []
   let boundCalls = 0
   let seq = 1
@@ -196,8 +205,8 @@ function makeMemoryIdentityStore(initial?: {
     async countUsers() {
       return users.length
     },
-    async hasEligiblePendingSlot(normalizedEmail) {
-      return pendingEmails.has(normalizedEmail)
+    async countEligiblePendingHouseholds(normalizedEmail) {
+      return pendingHouseholdCounts.get(normalizedEmail) ?? 0
     },
     async createUser(values) {
       const now = new Date()
@@ -219,17 +228,21 @@ function makeMemoryIdentityStore(initial?: {
     async createPersonalHouseholdForUser(user) {
       const hhId = `hh-${seq++}`
       householdsCreated.push(hhId)
+      const existing = userHouseholds.get(user.id) ?? []
+      existing.push(hhId)
+      userHouseholds.set(user.id, existing)
       return hhId
     },
     async ensureDefaultCookbook(householdId, userId) {
       cookbooksEnsured.push({ householdId, userId })
     },
     async bindPendingMembers(user) {
-      if (pendingEmails.delete(user.email.toLowerCase())) {
-        boundCalls += 1
-        return 1
-      }
-      return 0
+      const email = user.email.toLowerCase()
+      if ((userHouseholds.get(user.id)?.length ?? 0) > 0) return 0
+      if ((pendingHouseholdCounts.get(email) ?? 0) !== 1) return 0
+      pendingHouseholdCounts.delete(email)
+      boundCalls += 1
+      return 1
     },
   }
 
@@ -1117,6 +1130,137 @@ describe('Pluggable OIDC / SSO Auth Providers', () => {
     expect(spouse.isNewUser).toBe(true)
     expect(spouse.autoJoinedHousehold).toBe(true)
     expect(mem3.householdsCreated).toHaveLength(0)
+
+    // 10b. New user whose verified email is pending in 2+ households still gets a personal household
+    // + default cookbook so declining both requests never leaves the user with NO_HOUSEHOLD
+    const mem3b = makeMemoryIdentityStore({
+      users: mem1.users,
+      pendingHouseholdCounts: { 'shared@example.com': 2 },
+    })
+    const multiPending = await resolveExternalIdentity({
+      identity: { ...baseIdentity, subject: 'sub-shared', email: 'shared@example.com', name: 'Shared' },
+      config: makeBaseConfig({ autoRegister: false }),
+      store: mem3b.store,
+    })
+    expect(multiPending.isNewUser).toBe(true)
+    expect(multiPending.autoJoinedHousehold).toBe(false)
+    expect(mem3b.householdsCreated).toHaveLength(1)
+    expect(mem3b.cookbooksEnsured).toEqual([
+      { householdId: mem3b.householdsCreated[0]!, userId: multiPending.user.id },
+    ])
+
+    // 10c. Drizzle store path counts distinct pending households and creates a personal household when 2+ match
+    let distinctLimitArg: number | null = null
+    let insertedPersonalHouseholds = 0
+    const createdDbUser: ExternalUserRecord = {
+      id: 'user-db-multi',
+      email: 'multi-db@example.com',
+      emailVerified: true,
+      name: 'Multi',
+      passwordHash: null,
+      avatarUrl: null,
+      isAdmin: false,
+      themePreference: { mode: 'system', lightTheme: 'nomkin-meadow', darkTheme: 'nomkin-arcade' },
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    }
+    const fakeTx = {
+      select() {
+        return {
+          from() {
+            return {
+              innerJoin() {
+                return {
+                  where() {
+                    return { limit: async () => [] }
+                  },
+                }
+              },
+              where() {
+                return { limit: async () => [] }
+              },
+              then(resolve: (v: unknown) => void) {
+                resolve([{ total: 1 }])
+              },
+            }
+          },
+        }
+      },
+      selectDistinct() {
+        return {
+          from() {
+            return {
+              where() {
+                return {
+                  limit: async (n: number) => {
+                    distinctLimitArg = n
+                    return [{ householdId: 'hh-1' }, { householdId: 'hh-2' }]
+                  },
+                }
+              },
+            }
+          },
+        }
+      },
+      insert(table: unknown) {
+        return {
+          values(vals: Record<string, unknown>) {
+            if ('name' in vals && !('email' in vals)) {
+              insertedPersonalHouseholds += 1
+              return { returning: async () => [{ id: 'hh-personal-multi' }] }
+            }
+            if ('issuer' in vals) {
+              return { returning: async () => [{ id: 'ident-multi' }] }
+            }
+            if ('email' in vals) {
+              return { returning: async () => [createdDbUser] }
+            }
+            return { returning: async () => [{ id: 'member-multi', table }] }
+          },
+        }
+      },
+    }
+    const fakeRootDb = {
+      transaction: async <T>(fn: (tx: typeof fakeTx) => Promise<T>) => fn(fakeTx),
+      select() {
+        return {
+          from() {
+            return {
+              where() {
+                return {
+                  limit: async () => [{ id: 'existing-cookbook' }],
+                  orderBy: async () => [],
+                }
+              },
+            }
+          },
+        }
+      },
+    }
+    const getDbSpy = spyOn(dbModule, 'getDb').mockReturnValue({
+      select() {
+        return {
+          from() {
+            return {
+              where: async () => [{ householdId: 'hh-personal-multi' }],
+            }
+          },
+        }
+      },
+    } as never)
+    try {
+      const dbMulti = await resolveExternalIdentity({
+        identity: { ...baseIdentity, subject: 'sub-db-multi', email: 'multi-db@example.com', name: 'Multi' },
+        config: makeBaseConfig({ autoRegister: false }),
+        db: fakeRootDb as never,
+      })
+      expect(distinctLimitArg as number | null).toBe(2)
+      expect(insertedPersonalHouseholds).toBe(1)
+      expect(dbMulti.isNewUser).toBe(true)
+      expect(dbMulti.autoJoinedHousehold).toBe(false)
+    } finally {
+      getDbSpy.mockRestore()
+    }
 
     // 11. Brand-new user gets personal household + default cookbook
     const mem4 = makeMemoryIdentityStore()

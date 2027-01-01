@@ -237,10 +237,98 @@ export async function resolveSessionFromCookie(cookieValue: string | undefined):
   }
 }
 
+export type PendingHouseholdLink = {
+  memberId: string
+  householdId: string
+  householdName: string
+  displayName: string
+  role: 'owner' | 'adult' | 'child'
+  createdAt: Date
+  opensHouseholdId: string
+  opensHouseholdName: string
+  inaccessibleHouseholdId: string | null
+  inaccessibleHouseholdName: string | null
+}
+
 /**
- * CRITICAL: Automatically binds any pre-provisioned household_members rows where
- * lower(pending_email) === lower(user.email) and user_id IS NULL.
- * Called on BOTH register and login so a pre-added spouse is immediately inside the family.
+ * Lists unaccepted pending-email household member slots matching a verified user's email,
+ * excluding households the user already belongs to.
+ */
+export async function listPendingHouseholdLinksForUser(
+  userId: string,
+): Promise<PendingHouseholdLink[]> {
+  const db = getDb()
+  const [userRow] = await db
+    .select({ email: users.email, emailVerified: users.emailVerified })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1)
+
+  if (!userRow || !userRow.emailVerified) return []
+  const normalizedEmail = userRow.email.trim().toLowerCase()
+  if (!normalizedEmail) return []
+
+  const existingRows = await db
+    .select({
+      householdId: householdMembers.householdId,
+      householdName: households.name,
+      createdAt: householdMembers.createdAt,
+    })
+    .from(householdMembers)
+    .innerJoin(households, eq(householdMembers.householdId, households.id))
+    .where(eq(householdMembers.userId, userId))
+    .orderBy(asc(householdMembers.createdAt))
+  const existingHouseholdIds = new Set(existingRows.map((r) => r.householdId))
+  const oldestExisting = existingRows[0] ?? null
+
+  const rows = await db
+    .select({
+      memberId: householdMembers.id,
+      householdId: householdMembers.householdId,
+      householdName: households.name,
+      displayName: householdMembers.displayName,
+      role: householdMembers.role,
+      createdAt: householdMembers.createdAt,
+    })
+    .from(householdMembers)
+    .innerJoin(households, eq(householdMembers.householdId, households.id))
+    .where(
+      and(
+        isNull(householdMembers.userId),
+        isNull(householdMembers.archivedAt),
+        eq(householdMembers.isManagedProfile, false),
+        sql`lower(${householdMembers.pendingEmail}) = ${normalizedEmail}`,
+      ),
+    )
+    .orderBy(asc(householdMembers.createdAt))
+
+  return rows
+    .filter((r) => !existingHouseholdIds.has(r.householdId))
+    .map((r) => {
+      if (!oldestExisting) {
+        return {
+          ...r,
+          opensHouseholdId: r.householdId,
+          opensHouseholdName: r.householdName,
+          inaccessibleHouseholdId: null,
+          inaccessibleHouseholdName: null,
+        }
+      }
+      const pendingIsOlder = new Date(r.createdAt).getTime() < new Date(oldestExisting.createdAt).getTime()
+      return {
+        ...r,
+        opensHouseholdId: pendingIsOlder ? r.householdId : oldestExisting.householdId,
+        opensHouseholdName: pendingIsOlder ? r.householdName : oldestExisting.householdName,
+        inaccessibleHouseholdId: pendingIsOlder ? oldestExisting.householdId : r.householdId,
+        inaccessibleHouseholdName: pendingIsOlder ? oldestExisting.householdName : r.householdName,
+      }
+    })
+}
+
+/**
+ * Auto-binds a pre-provisioned household_members row on register/login ONLY when the user has
+ * no household yet and exactly one distinct household has a matching pendingEmail. Users who
+ * already belong to a household (or match multiple pending households) must consent explicitly.
  */
 export async function bindPendingHouseholdMembers(user: {
   id: string
@@ -254,7 +342,7 @@ export async function bindPendingHouseholdMembers(user: {
     .select({ householdId: householdMembers.householdId })
     .from(householdMembers)
     .where(eq(householdMembers.userId, user.id))
-  const existingHouseholdIds = new Set(existingRows.map((r) => r.householdId))
+  if (existingRows.length > 0) return []
 
   const pendingMatches = await db
     .select()
@@ -271,26 +359,21 @@ export async function bindPendingHouseholdMembers(user: {
 
   if (pendingMatches.length === 0) return []
 
-  const bound: Array<typeof householdMembers.$inferSelect> = []
-  for (const match of pendingMatches) {
-    if (existingHouseholdIds.has(match.householdId)) continue
-    const [updated] = await db
-      .update(householdMembers)
-      .set({
-        userId: user.id,
-        pendingEmail: null,
-        updatedAt: new Date(),
-      })
-      .where(and(eq(householdMembers.id, match.id), isNull(householdMembers.userId)))
-      .returning()
+  const distinctHouseholdIds = new Set(pendingMatches.map((m) => m.householdId))
+  if (distinctHouseholdIds.size !== 1) return []
 
-    if (updated) {
-      existingHouseholdIds.add(match.householdId)
-      bound.push(updated)
-    }
-  }
+  const target = pendingMatches[0]!
+  const [updated] = await db
+    .update(householdMembers)
+    .set({
+      userId: user.id,
+      pendingEmail: null,
+      updatedAt: new Date(),
+    })
+    .where(and(eq(householdMembers.id, target.id), isNull(householdMembers.userId)))
+    .returning()
 
-  return bound
+  return updated ? [updated] : []
 }
 
 export async function getUserHouseholdContext(userId: string): Promise<{

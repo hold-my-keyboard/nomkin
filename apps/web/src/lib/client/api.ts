@@ -161,6 +161,19 @@ export interface HouseholdMemberDTO {
   dietaryInstructionsJson?: DietaryInstructions | null
 }
 
+export interface PendingHouseholdLinkDTO {
+  memberId: string
+  householdId: string
+  householdName: string
+  displayName: string
+  role: 'owner' | 'adult' | 'child'
+  createdAt: string
+  opensHouseholdId: string
+  opensHouseholdName: string
+  inaccessibleHouseholdId: string | null
+  inaccessibleHouseholdName: string | null
+}
+
 export interface SessionMeResponse {
   ok?: boolean
   user: AuthUser | null
@@ -170,6 +183,7 @@ export interface SessionMeResponse {
   activeMemberId: string | null
   householdRole?: 'owner' | 'adult' | 'child' | null
   isHouseholdAdmin?: boolean
+  pendingHouseholdLinks?: PendingHouseholdLinkDTO[]
 }
 
 export interface ProviderRecordDTO {
@@ -1145,6 +1159,7 @@ export const api = {
       activeMemberId: res.activeMemberId ?? res.members?.[0]?.id ?? null,
       householdRole: res.householdRole ?? null,
       isHouseholdAdmin: res.isHouseholdAdmin ?? false,
+      pendingHouseholdLinks: asArray<PendingHouseholdLinkDTO>(res.pendingHouseholdLinks),
     }
   },
 
@@ -1291,6 +1306,20 @@ export const api = {
     return request<{ ok: boolean; householdId?: string; error?: string }>(`/api/invites/${encodeURIComponent(token)}/accept`, {
       method: 'POST',
     })
+  },
+
+  acceptPendingHouseholdLink(memberId: string) {
+    return request<{ ok: boolean; householdId: string; member: HouseholdMemberDTO }>(
+      `/api/household/pending-links/${encodeURIComponent(memberId)}/accept`,
+      { method: 'POST' },
+    )
+  },
+
+  declinePendingHouseholdLink(memberId: string) {
+    return request<{ ok: boolean; declined: boolean; memberId: string }>(
+      `/api/household/pending-links/${encodeURIComponent(memberId)}/decline`,
+      { method: 'POST' },
+    )
   },
 
   // --- Family Messages ---

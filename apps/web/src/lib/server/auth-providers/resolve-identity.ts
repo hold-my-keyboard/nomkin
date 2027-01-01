@@ -57,7 +57,7 @@ export interface ExternalIdentityStore {
     patch: Partial<Pick<ExternalUserRecord, 'isAdmin' | 'avatarUrl' | 'updatedAt'>>,
   ): Promise<ExternalUserRecord | null>
   countUsers(): Promise<number>
-  hasEligiblePendingSlot(normalizedEmail: string): Promise<boolean>
+  countEligiblePendingHouseholds(normalizedEmail: string): Promise<number>
   createUser(values: {
     email: string
     emailVerified: boolean
@@ -219,9 +219,9 @@ function createDrizzleStore(
       const [row] = await tx.select({ total: count() }).from(users)
       return Number(row?.total ?? 0)
     },
-    async hasEligiblePendingSlot(normalizedEmail) {
-      const [pending] = await tx
-        .select({ id: householdMembers.id })
+    async countEligiblePendingHouseholds(normalizedEmail) {
+      const rows = await tx
+        .selectDistinct({ householdId: householdMembers.householdId })
         .from(householdMembers)
         .where(
           and(
@@ -231,8 +231,8 @@ function createDrizzleStore(
             sql`lower(${householdMembers.pendingEmail}) = ${normalizedEmail}`,
           ),
         )
-        .limit(1)
-      return Boolean(pending)
+        .limit(2)
+      return rows.length
     },
     async createUser(values) {
       const [created] = await tx
@@ -384,9 +384,10 @@ async function resolveWithStore(params: {
 
   // 3. Brand-new user via SSO (invites are accepted explicitly on /invite/[token] after login)
   const isFirstUser = (await store.countUsers()) === 0
-  const hasPendingSlot = identity.emailVerified
-    ? await store.hasEligiblePendingSlot(normalizedEmail)
-    : false
+  const pendingHouseholdCount = identity.emailVerified
+    ? await store.countEligiblePendingHouseholds(normalizedEmail)
+    : 0
+  const hasPendingSlot = pendingHouseholdCount > 0
 
   if (!isFirstUser && !hasPendingSlot && !config.autoRegister) {
     throw new ApiError(
@@ -418,9 +419,13 @@ async function resolveWithStore(params: {
     now,
   })
 
-  const createdHouseholdId = !hasPendingSlot
-    ? await store.createPersonalHouseholdForUser(createdUser)
-    : null
+  // Only skip creating a personal household when exactly one pending household matches and will
+  // auto-bind below. When 0 or 2+ households match, create a personal household so the user is
+  // never left without a household if they decline pending link requests.
+  const createdHouseholdId =
+    pendingHouseholdCount !== 1
+      ? await store.createPersonalHouseholdForUser(createdUser)
+      : null
 
   return {
     user: createdUser,
@@ -445,7 +450,8 @@ export async function resolveExternalIdentity(params: {
     if (res.createdHouseholdId) {
       await params.store.ensureDefaultCookbook(res.createdHouseholdId, res.user.id)
     }
-    // Bind each eligible household slot with this pendingEmail when the user email is verified.
+    // Auto-bind at most one eligible household slot when the verified user has no household yet
+    // and exactly one pending household matches; otherwise the user must accept the request in the app.
     const boundCount = res.user.emailVerified
       ? await params.store.bindPendingMembers({ id: res.user.id, email: res.user.email })
       : 0
@@ -470,7 +476,8 @@ export async function resolveExternalIdentity(params: {
     await ensureDefaultHouseholdCookbook(db, res.createdHouseholdId, res.user.id)
   }
 
-  // Bind each eligible household slot with this pendingEmail when the user email is verified.
+  // Auto-bind at most one eligible household slot when the verified user has no household yet
+  // and exactly one pending household matches; otherwise the user must accept the request in the app.
   const bound = res.user.emailVerified
     ? await bindPendingHouseholdMembers({ id: res.user.id, email: res.user.email })
     : []
