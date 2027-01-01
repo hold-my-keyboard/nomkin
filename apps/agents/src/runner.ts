@@ -1608,12 +1608,17 @@ export function createAgentRunner(params: {
       }
     }
 
-    // Household gating: skip diabetes tools when no member manages diabetes, and family messages in 1-member households
+    // Household gating: skip diabetes tools on non-web turns when no member manages diabetes, and family messages in 1-member households
+    const hasWebToolsPlanned = Object.entries(mergedToolMap).some(
+      ([toolName, enabled]) => Boolean(enabled) && WEB_CAPABLE_TOOL_NAMES.has(toolName),
+    )
+    const needsDiabetesToolGate =
+      !hasWebToolsPlanned && GLUCOSE_TOOL_NAMES.some((t) => mergedToolMap[t])
+    const needsFamilyMessageGate = FAMILY_MESSAGE_TOOL_NAMES.some((t) => mergedToolMap[t])
     const needsHouseholdToolGate =
       Boolean(req.householdId) &&
       !req.allowedTools?.length &&
-      (GLUCOSE_TOOL_NAMES.some((t) => mergedToolMap[t]) ||
-        FAMILY_MESSAGE_TOOL_NAMES.some((t) => mergedToolMap[t]))
+      (needsDiabetesToolGate || needsFamilyMessageGate)
     if (needsHouseholdToolGate && req.householdId) {
       const hhMembers = await dbRuntime.runSafe(
         async (db) => {
@@ -1644,15 +1649,17 @@ export function createAgentRunner(params: {
         },
       )
       if (hhMembers.length > 0) {
-        const anyDiabetic = hhMembers.some((m) => hasDiabetesManagement(m))
-        if (!anyDiabetic) {
-          for (const t of GLUCOSE_TOOL_NAMES) {
-            if (req.sessionOverrides?.tools?.[t] !== true) {
-              mergedToolMap[t] = false
+        if (needsDiabetesToolGate) {
+          const anyDiabetic = hhMembers.some((m) => hasDiabetesManagement(m))
+          if (!anyDiabetic) {
+            for (const t of GLUCOSE_TOOL_NAMES) {
+              if (req.sessionOverrides?.tools?.[t] !== true) {
+                mergedToolMap[t] = false
+              }
             }
           }
         }
-        if (hhMembers.length === 1) {
+        if (needsFamilyMessageGate && hhMembers.length === 1) {
           for (const t of FAMILY_MESSAGE_TOOL_NAMES) {
             if (req.sessionOverrides?.tools?.[t] !== true) {
               mergedToolMap[t] = false

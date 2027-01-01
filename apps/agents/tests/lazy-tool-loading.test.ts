@@ -566,4 +566,85 @@ describe('Lazy Tool Loading (Household Gating + Pre-Router + load_tools)', () =>
       await app.close()
     }
   })
+
+  test('web-capable turns skip conditional diabetes gating so tool presence never leaks diabetes status', async () => {
+    const runMealPlannerForHousehold = async (isDiabetic: boolean) => {
+      const app = createAgentsApp({ disableDb: true, disableMeili: true, startSolidifierPoller: false })
+      const hhId = isDiabetic
+        ? '88888888-8888-4888-8888-888888888881'
+        : '88888888-8888-4888-8888-888888888882'
+      const scope = `household:${hhId}` as const
+
+      app.dbRuntime.memory.agentConfigs.set('meal-planner', {
+        agentId: 'meal-planner',
+        providerId: 'xai',
+        modelId: 'grok-4',
+        effort: 'low',
+        speed: 'standard',
+        decisionProviderId: null,
+        decisionModelId: null,
+        enabledTools: {},
+        updatedAt: new Date(),
+      })
+
+      const memStore = getAppWideMemoryStore(app.dbRuntime.memory)
+      memStore.householdMembers.set(`member-${isDiabetic ? 'd' : 'nd'}`, {
+        id: `member-${isDiabetic ? 'd' : 'nd'}`,
+        householdId: hhId,
+        userId: `user-${isDiabetic ? 'd' : 'nd'}`,
+        displayName: 'Alex',
+        role: 'owner',
+        isManagedProfile: false,
+        birthYear: 1985,
+        sex: 'male',
+        heightCm: 178,
+        weightKg: 80,
+        activityLevel: 'moderate',
+        goalKind: 'maintain',
+        dailyCalorieTarget: 2000,
+        dailyProteinTargetG: 140,
+        dailyCarbsTargetG: 180,
+        dailyFatTargetG: 65,
+        dailyFiberTargetG: 30,
+        allergies: [],
+        dislikes: [],
+        dietaryPreferences: [],
+        medicalNotes: isDiabetic ? ['Type 1 diabetes'] : [],
+        diabetesProfileJson: isDiabetic
+          ? normalizeDiabetesProfile({ diabetesType: 'type1', glucoseUnit: 'mg/dL' })
+          : null,
+      })
+
+      let seenToolNames: string[] = []
+      const faux = fauxProvider({
+        provider: 'xai',
+        models: [{ id: 'grok-4', reasoning: false, input: ['text'], contextWindow: 128000 }],
+      })
+      app.providers.registerRuntimeProvider(faux.provider, scope)
+      faux.setResponses([
+        (piCtx) => {
+          seenToolNames = extractToolsFromPiContext(piCtx as never).map((t) => t.name)
+          return fauxAssistantMessage('Planned your dinners.')
+        },
+      ])
+
+      try {
+        const res = await app.runner.runTurn({
+          agentId: 'meal-planner',
+          householdId: hhId,
+          scope,
+          message: 'Plan dinners for this week',
+        })
+        expect(res.ok).toBe(true)
+        return seenToolNames
+      } finally {
+        await app.close()
+      }
+    }
+
+    const diabeticTools = await runMealPlannerForHousehold(true)
+    const nonDiabeticTools = await runMealPlannerForHousehold(false)
+    expect(diabeticTools).toEqual(nonDiabeticTools)
+    expect(nonDiabeticTools).toContain('hunt_recipes')
+  })
 })
