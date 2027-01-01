@@ -103,6 +103,7 @@ export function matchToolPacksForMessage(message: string): ToolPackId[] {
 }
 
 export interface LazyToolSelection {
+  enabled: boolean
   activeToolNames: string[]
   activePacks: Set<ToolPackId>
   deferredPacks: ToolPackDefinition[]
@@ -123,6 +124,7 @@ export function selectLazyToolsForTurn(params: {
 
   if (agentId !== 'kitchen-chat' || (explicitAllowedTools && explicitAllowedTools.length > 0)) {
     return {
+      enabled: false,
       activeToolNames: [...enabledToolNames],
       activePacks: new Set<ToolPackId>(),
       deferredPacks: [],
@@ -158,6 +160,7 @@ export function selectLazyToolsForTurn(params: {
   const deferredPacks = eligiblePacks.filter((pack) => !activePacks.has(pack.id))
 
   return {
+    enabled: true,
     activeToolNames,
     activePacks,
     deferredPacks,
@@ -171,6 +174,7 @@ export function activateToolPacks(params: {
 }): {
   loadedPacks: ToolPackId[]
   loadedTools: string[]
+  unavailablePacks: string[]
   activeToolNames: string[]
   deferredPacks: ToolPackDefinition[]
 } {
@@ -178,16 +182,24 @@ export function activateToolPacks(params: {
   const enabledSet = new Set(enabledToolNames)
   const loadedPacks: ToolPackId[] = []
   const loadedTools: string[] = []
+  const unavailablePacks: string[] = []
 
   for (const raw of requestedPacks) {
-    const id = raw.trim().toLowerCase() as ToolPackId
-    const pack = PACK_BY_ID.get(id)
-    if (!pack) continue
+    const id = raw.trim().toLowerCase()
+    if (!id) continue
+    const pack = PACK_BY_ID.get(id as ToolPackId)
+    if (!pack) {
+      if (!unavailablePacks.includes(id)) unavailablePacks.push(id)
+      continue
+    }
     const eligibleTools = pack.tools.filter((t) => enabledSet.has(t))
-    if (eligibleTools.length === 0) continue
-    if (!activePacks.has(id)) {
-      activePacks.add(id)
-      loadedPacks.push(id)
+    if (eligibleTools.length === 0) {
+      if (!unavailablePacks.includes(id)) unavailablePacks.push(id)
+      continue
+    }
+    if (!activePacks.has(pack.id)) {
+      activePacks.add(pack.id)
+      loadedPacks.push(pack.id)
       loadedTools.push(...eligibleTools)
     }
   }
@@ -205,9 +217,16 @@ export function activateToolPacks(params: {
   return {
     loadedPacks,
     loadedTools,
+    unavailablePacks,
     activeToolNames,
     deferredPacks,
   }
+}
+
+export function formatDeferredPacksPromptNote(deferredPacks: readonly ToolPackDefinition[]): string {
+  if (deferredPacks.length === 0) return ''
+  const list = deferredPacks.map((p) => `${p.id} (${p.summary})`).join('; ')
+  return `Deferred tool packs available via \`${LOAD_TOOLS_NAME}\`: ${list}. Call \`${LOAD_TOOLS_NAME}\` before using tools from a deferred pack.`
 }
 
 export function buildLoadToolsPiTool(deferredPacks: readonly ToolPackDefinition[]): PiTool | null {

@@ -79,6 +79,7 @@ import {
   GLUCOSE_TOOL_NAMES,
   LOAD_TOOLS_NAME,
   selectLazyToolsForTurn,
+  formatDeferredPacksPromptNote,
   type ToolPackId,
 } from './tool-packs'
 import type { SolidifyEnqueuer } from './tools-food-log'
@@ -1620,6 +1621,7 @@ export function createAgentRunner(params: {
           return await db
             .select({
               id: householdMembers.id,
+              medicalNotes: householdMembers.medicalNotes,
               diabetesProfileJson: householdMembers.diabetesProfileJson,
             })
             .from(householdMembers)
@@ -1634,7 +1636,11 @@ export function createAgentRunner(params: {
           const memStore = getAppWideMemoryStore(dbRuntime.memory)
           return [...memStore.householdMembers.values()]
             .filter((m) => m.householdId === req.householdId)
-            .map((m) => ({ id: m.id, diabetesProfileJson: m.diabetesProfileJson ?? null }))
+            .map((m) => ({
+              id: m.id,
+              medicalNotes: m.medicalNotes ?? [],
+              diabetesProfileJson: m.diabetesProfileJson ?? null,
+            }))
         },
       )
       if (hhMembers.length > 0) {
@@ -1688,14 +1694,31 @@ export function createAgentRunner(params: {
       senderDisplayName,
     })
 
+    const lazySelection = selectLazyToolsForTurn({
+      agentId: req.agentId,
+      enabledToolNames,
+      message: req.message,
+      stickyPacks: conversationLoadedPacks.get(conversationId),
+      explicitAllowedTools: req.allowedTools,
+    })
+    if (lazySelection.enabled && lazySelection.activePacks.size > 0) {
+      setBoundedMapEntry(conversationLoadedPacks, conversationId, new Set(lazySelection.activePacks), 250)
+    }
+
+    const promptToolNames =
+      lazySelection.deferredPacks.length > 0
+        ? [...lazySelection.activeToolNames, LOAD_TOOLS_NAME]
+        : lazySelection.activeToolNames
     const renderedBasePrompt = docsManager.renderAgentSystemPrompt({
       agentId: req.agentId,
       registry,
       templateValues,
-      enabledToolNames,
+      enabledToolNames: promptToolNames,
       extraSystemPrompt: req.sessionOverrides?.systemPrompt,
       includeToolDocs: false,
     })
+    const deferredPacksNote = formatDeferredPacksPromptNote(lazySelection.deferredPacks)
+    const deferredPacksBlock = deferredPacksNote ? `\n\n${deferredPacksNote}` : ''
     const pediatricGuardrailBlock =
       typeof templateValues.sharedPediatricGuardrail === 'string' &&
       templateValues.sharedPediatricGuardrail.trim() &&
@@ -1706,7 +1729,7 @@ export function createAgentRunner(params: {
       typeof templateValues.aiMemoriesNote === 'string' && templateValues.aiMemoriesNote.trim()
         ? `\n\n## Remembered Family Preferences\n${templateValues.aiMemoriesNote.trim()}`
         : ''
-    const systemPrompt = `${renderedBasePrompt}${pediatricGuardrailBlock}${aiMemoriesBlock}`
+    const systemPrompt = `${renderedBasePrompt}${deferredPacksBlock}${pediatricGuardrailBlock}${aiMemoriesBlock}`
 
     const normalizedAgentId = req.agentId.trim().toLowerCase()
     if (normalizedAgentId === 'product-researcher' && req.scope !== undefined && req.scope !== null) {
@@ -1903,17 +1926,6 @@ export function createAgentRunner(params: {
         contextWindow: resolved.contextWindow,
         error: providerErr,
       }
-    }
-
-    const lazySelection = selectLazyToolsForTurn({
-      agentId: req.agentId,
-      enabledToolNames,
-      message: req.message,
-      stickyPacks: conversationLoadedPacks.get(conversationId),
-      explicitAllowedTools: req.allowedTools,
-    })
-    if (lazySelection.activePacks.size > 0) {
-      setBoundedMapEntry(conversationLoadedPacks, conversationId, new Set(lazySelection.activePacks), 250)
     }
 
     const rebuildPiTools = (activeNames: readonly string[], deferredPacks: typeof lazySelection.deferredPacks) => {
@@ -2241,7 +2253,7 @@ export function createAgentRunner(params: {
           args: callArgs,
         })
 
-        if (call.name === LOAD_TOOLS_NAME) {
+        if (lazySelection.enabled && call.name === LOAD_TOOLS_NAME) {
           const requestedPacks = Array.isArray(callArgs.packs)
             ? callArgs.packs.filter((p): p is string => typeof p === 'string')
             : []
@@ -2261,24 +2273,38 @@ export function createAgentRunner(params: {
             )
           }
           piTools = rebuildPiTools(lazySelection.activeToolNames, lazySelection.deferredPacks)
+          const hasUnavailable = activated.unavailablePacks.length > 0
+          const emptyRequest = requestedPacks.length === 0
+          const loaderOk = !hasUnavailable && !emptyRequest
+          const loaderError = hasUnavailable
+            ? `Pack(s) not available: ${activated.unavailablePacks.join(', ')}`
+            : emptyRequest
+              ? 'No pack IDs were requested.'
+              : undefined
           const loaderOut = JSON.stringify({
-            ok: true,
+            ok: loaderOk,
+            ...(loaderError ? { error: loaderError } : {}),
+            ...(hasUnavailable ? { unavailablePacks: activated.unavailablePacks } : {}),
             loadedPacks: activated.loadedPacks,
             loadedTools: activated.loadedTools,
             remainingDeferredPacks: activated.deferredPacks.map((p) => p.id),
           })
           const finishedAt = Date.now()
+          const loaderSummary = hasUnavailable
+            ? `Unavailable packs: ${activated.unavailablePacks.join(', ')}`
+            : emptyRequest
+              ? 'No pack IDs requested'
+              : activated.loadedPacks.length > 0
+                ? `Loaded packs: ${activated.loadedPacks.join(', ')}`
+                : 'Requested packs already loaded'
           req.onEvent?.({
             type: 'tool_end',
             step: step + 1,
             id: call.id,
             name: call.name,
-            ok: true,
+            ok: loaderOk,
             durationMs: finishedAt - toolStart,
-            summary:
-              activated.loadedPacks.length > 0
-                ? `Loaded packs: ${activated.loadedPacks.join(', ')}`
-                : 'Requested packs already loaded',
+            summary: loaderSummary,
           })
           return {
             traceEntry: {
@@ -2289,7 +2315,7 @@ export function createAgentRunner(params: {
               name: call.name,
               input: inputStr,
               output: loaderOut,
-              error: false,
+              error: !loaderOk,
               finishedAt,
             },
             toolResultMsg: {
@@ -2297,7 +2323,7 @@ export function createAgentRunner(params: {
               toolCallId: call.id,
               toolName: call.name,
               content: [{ type: 'text', text: loaderOut }],
-              isError: false,
+              isError: !loaderOk,
               timestamp: finishedAt,
               durationMs: finishedAt - toolStart,
             },

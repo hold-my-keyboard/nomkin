@@ -300,4 +300,270 @@ describe('Lazy Tool Loading (Household Gating + Pre-Router + load_tools)', () =>
       await app.close()
     }
   })
+
+  test('household diabetes gating keeps glucose tools when diabetes is recorded only in medicalNotes', async () => {
+    const app = createAgentsApp({ disableDb: true, disableMeili: true, startSolidifierPoller: false })
+    const hhId = '44444444-4444-4444-8444-444444444444'
+    const scope = `household:${hhId}` as const
+
+    app.dbRuntime.memory.agentConfigs.set('kitchen-chat', {
+      agentId: 'kitchen-chat',
+      providerId: 'xai',
+      modelId: 'grok-4',
+      effort: 'low',
+      speed: 'standard',
+      decisionProviderId: null,
+      decisionModelId: null,
+      enabledTools: {},
+      updatedAt: new Date(),
+    })
+
+    const memStore = getAppWideMemoryStore(app.dbRuntime.memory)
+    memStore.householdMembers.set('member-notes-only', {
+      id: 'member-notes-only',
+      householdId: hhId,
+      userId: 'user-notes-only',
+      displayName: 'Sam',
+      role: 'owner',
+      isManagedProfile: false,
+      birthYear: 1972,
+      sex: 'male',
+      heightCm: 176,
+      weightKg: 80,
+      activityLevel: 'moderate',
+      goalKind: 'maintain',
+      dailyCalorieTarget: 2000,
+      dailyProteinTargetG: 140,
+      dailyCarbsTargetG: 160,
+      dailyFatTargetG: 70,
+      dailyFiberTargetG: 30,
+      allergies: [],
+      dislikes: [],
+      dietaryPreferences: [],
+      medicalNotes: ['Type 1 diabetes'],
+      diabetesProfileJson: null,
+    })
+
+    let seenToolNames: string[] = []
+    const faux = fauxProvider({
+      provider: 'xai',
+      models: [{ id: 'grok-4', reasoning: false, input: ['text'], contextWindow: 128000 }],
+    })
+    app.providers.registerRuntimeProvider(faux.provider, scope)
+    faux.setResponses([
+      (piCtx) => {
+        seenToolNames = extractToolsFromPiContext(piCtx as never).map((t) => t.name)
+        return fauxAssistantMessage('Ready to log your reading.')
+      },
+    ])
+
+    try {
+      const res = await app.runner.runTurn({
+        agentId: 'kitchen-chat',
+        householdId: hhId,
+        scope,
+        memberId: 'member-notes-only',
+        message: 'My fasting blood sugar is 112',
+      })
+
+      expect(res.ok).toBe(true)
+      expect(seenToolNames).toContain('log_glucose_reading')
+      expect(seenToolNames).toContain('log_insulin_dose')
+    } finally {
+      await app.close()
+    }
+  })
+
+  test('non-lazy agent rejects load_tools as disabled and preserves all active tools', async () => {
+    const app = createAgentsApp({ disableDb: true, disableMeili: true, startSolidifierPoller: false })
+    const hhId = '55555555-5555-4555-8555-555555555555'
+    const scope = `household:${hhId}` as const
+
+    app.dbRuntime.memory.agentConfigs.set('meal-planner', {
+      agentId: 'meal-planner',
+      providerId: 'xai',
+      modelId: 'grok-4',
+      effort: 'low',
+      speed: 'standard',
+      decisionProviderId: null,
+      decisionModelId: null,
+      enabledTools: {},
+      updatedAt: new Date(),
+    })
+
+    const stepTools: string[][] = []
+    const faux = fauxProvider({
+      provider: 'xai',
+      models: [{ id: 'grok-4', reasoning: false, input: ['text'], contextWindow: 128000 }],
+    })
+    app.providers.registerRuntimeProvider(faux.provider, scope)
+    faux.setResponses([
+      (piCtx) => {
+        stepTools.push(extractToolsFromPiContext(piCtx as never).map((t) => t.name))
+        return fauxAssistantMessage([fauxToolCall(LOAD_TOOLS_NAME, { packs: ['glucose'] })], {
+          stopReason: 'toolUse',
+        })
+      },
+      (piCtx) => {
+        stepTools.push(extractToolsFromPiContext(piCtx as never).map((t) => t.name))
+        return fauxAssistantMessage('Kept all meal planner tools.')
+      },
+    ])
+
+    try {
+      const res = await app.runner.runTurn({
+        agentId: 'meal-planner',
+        householdId: hhId,
+        scope,
+        message: 'Plan dinner for this week',
+      })
+
+      expect(res.ok).toBe(true)
+      expect(stepTools[0]).not.toContain(LOAD_TOOLS_NAME)
+      expect(stepTools[0]).toContain('save_meal_plan')
+      expect(stepTools[1]).toEqual(stepTools[0])
+      const loaderTrace = res.trace.find((t) => t.kind === 'tool' && t.name === LOAD_TOOLS_NAME)
+      expect(loaderTrace?.kind).toBe('tool')
+      if (loaderTrace?.kind === 'tool') {
+        expect(loaderTrace.error).toBe(true)
+        expect(loaderTrace.output).toContain('disabled for this session')
+      }
+    } finally {
+      await app.close()
+    }
+  })
+
+  test('load_tools returns ok:false and names unavailable packs when disabled or unknown', async () => {
+    const app = createAgentsApp({ disableDb: true, disableMeili: true, startSolidifierPoller: false })
+    const hhId = '66666666-6666-4666-8666-666666666666'
+    const scope = `household:${hhId}` as const
+
+    app.dbRuntime.memory.agentConfigs.set('kitchen-chat', {
+      agentId: 'kitchen-chat',
+      providerId: 'xai',
+      modelId: 'grok-4',
+      effort: 'low',
+      speed: 'standard',
+      decisionProviderId: null,
+      decisionModelId: null,
+      enabledTools: {},
+      updatedAt: new Date(),
+    })
+
+    const memStore = getAppWideMemoryStore(app.dbRuntime.memory)
+    memStore.householdMembers.set('member-solo-2', {
+      id: 'member-solo-2',
+      householdId: hhId,
+      userId: 'user-solo-2',
+      displayName: 'Pat',
+      role: 'owner',
+      isManagedProfile: false,
+      birthYear: 1990,
+      sex: 'female',
+      heightCm: 168,
+      weightKg: 65,
+      activityLevel: 'moderate',
+      goalKind: 'maintain',
+      dailyCalorieTarget: 1900,
+      dailyProteinTargetG: 120,
+      dailyCarbsTargetG: 190,
+      dailyFatTargetG: 65,
+      dailyFiberTargetG: 28,
+      allergies: [],
+      dislikes: [],
+      dietaryPreferences: [],
+      medicalNotes: [],
+      diabetesProfileJson: null,
+    })
+
+    const faux = fauxProvider({
+      provider: 'xai',
+      models: [{ id: 'grok-4', reasoning: false, input: ['text'], contextWindow: 128000 }],
+    })
+    app.providers.registerRuntimeProvider(faux.provider, scope)
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall(LOAD_TOOLS_NAME, { packs: ['glucose', 'bogus_pack'] })], {
+        stopReason: 'toolUse',
+      }),
+      fauxAssistantMessage('Those packs are not enabled for this household.'),
+    ])
+
+    try {
+      const res = await app.runner.runTurn({
+        agentId: 'kitchen-chat',
+        householdId: hhId,
+        scope,
+        memberId: 'member-solo-2',
+        message: 'Hello',
+      })
+
+      expect(res.ok).toBe(true)
+      const loaderTrace = res.trace.find((t) => t.kind === 'tool' && t.name === LOAD_TOOLS_NAME)
+      expect(loaderTrace?.kind).toBe('tool')
+      if (loaderTrace?.kind === 'tool') {
+        expect(loaderTrace.error).toBe(true)
+        expect(loaderTrace.output).toContain('"ok":false')
+        expect(loaderTrace.output).toContain('glucose')
+        expect(loaderTrace.output).toContain('bogus_pack')
+      }
+    } finally {
+      await app.close()
+    }
+  })
+
+  test('system prompt lists only active tools plus load_tools and omits deferred tools', async () => {
+    const app = createAgentsApp({ disableDb: true, disableMeili: true, startSolidifierPoller: false })
+    const hhId = '77777777-7777-4777-8777-777777777777'
+    const scope = `household:${hhId}` as const
+
+    app.dbRuntime.memory.agentConfigs.set('kitchen-chat', {
+      agentId: 'kitchen-chat',
+      providerId: 'xai',
+      modelId: 'grok-4',
+      effort: 'low',
+      speed: 'standard',
+      decisionProviderId: null,
+      decisionModelId: null,
+      enabledTools: {},
+      updatedAt: new Date(),
+    })
+
+    let capturedSystemPrompt = ''
+    const faux = fauxProvider({
+      provider: 'xai',
+      models: [{ id: 'grok-4', reasoning: false, input: ['text'], contextWindow: 128000 }],
+    })
+    app.providers.registerRuntimeProvider(faux.provider, scope)
+    faux.setResponses([
+      (piCtx) => {
+        const sys = (piCtx as { messages: Array<{ role: string; content?: unknown }> }).messages.find(
+          (m) => m.role === 'system',
+        )
+        capturedSystemPrompt = typeof sys?.content === 'string' ? sys.content : JSON.stringify(sys?.content ?? '')
+        return fauxAssistantMessage('Logged your toast.')
+      },
+    ])
+
+    try {
+      const res = await app.runner.runTurn({
+        agentId: 'kitchen-chat',
+        householdId: hhId,
+        scope,
+        message: 'I had two scrambled eggs and toast',
+      })
+
+      expect(res.ok).toBe(true)
+      const activeToolsLine = capturedSystemPrompt
+        .split('\n')
+        .find((line) => line.startsWith('Available native tools:'))
+      expect(activeToolsLine).toBeDefined()
+      expect(activeToolsLine).toContain('log_meal_capture')
+      expect(activeToolsLine).toContain(LOAD_TOOLS_NAME)
+      expect(activeToolsLine).not.toContain('add_to_shopping_list')
+      expect(activeToolsLine).not.toContain('delete_food_log')
+      expect(capturedSystemPrompt).toContain('Deferred tool packs available via `load_tools`:')
+    } finally {
+      await app.close()
+    }
+  })
 })
