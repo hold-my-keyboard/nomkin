@@ -2304,12 +2304,17 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
         }
       }
 
+      const senderUserId = ctx.userId?.trim() || null
+      if (!senderUserId) {
+        return {
+          ok: false,
+          error: 'You must be signed in to send a family message.',
+        }
+      }
+
       const effectiveHouseholdId = ctx.householdId ?? 'default-household'
       const members = await listHouseholdMembersForCtx(ctx, effectiveHouseholdId)
-      const senderMember =
-        (ctx.memberId ? members.find((m) => m.id === ctx.memberId) : null) ??
-        (ctx.userId ? members.find((m) => m.userId === ctx.userId) : null) ??
-        null
+      const senderMember = members.find((m) => m.userId === senderUserId) ?? null
 
       let toMemberId: string | null = null
       let recipientName: string | null = null
@@ -2356,8 +2361,8 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
       }
 
       const now = new Date()
-      const fromMemberId = senderMember?.id ?? ctx.memberId ?? null
-      const fromUserId = ctx.userId ?? null
+      const fromMemberId = senderMember?.id ?? null
+      const fromUserId = senderUserId
 
       const saveInMemory = (): StoredFamilyMessageRecord => {
         const rec: StoredFamilyMessageRecord = {

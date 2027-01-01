@@ -570,4 +570,52 @@ describe('GH-30 private-chat family DM authorization', () => {
       expect(text!.toLowerCase()).toContain('managed profile')
     }
   })
+
+  test('GH-36 send_family_message attributes sender strictly to signed-in userId even when another adult or child profile is selected', async () => {
+    const tools = buildAppWideTools()
+
+    // Case 1: Adult A has Adult B selected
+    const asOtherAdult = seedContext({ memberId: MEMBER_B, userId: USER_A })
+    const sentAsAdultB = (await tools.send_family_message!.execute(
+      { toMemberName: 'Carol', body: 'Dinner is at 6' },
+      asOtherAdult.ctx,
+    )) as { ok: boolean; messageId: string }
+    expect(sentAsAdultB.ok).toBe(true)
+    const saved1 = asOtherAdult.dbRuntime.memory.familyMessages.get(sentAsAdultB.messageId)
+    expect(saved1?.fromMemberId).toBe(MEMBER_A)
+    expect(saved1?.fromUserId).toBe(USER_A)
+    const carolCtx = { ...asOtherAdult.ctx, userId: undefined, memberId: MEMBER_UNLINKED_ADULT }
+    const carolInbox = (await tools.get_family_messages!.execute({}, carolCtx)) as {
+      messages: Array<{ id: string; senderName: string }>
+    }
+    expect(carolInbox.messages.find((m) => m.id === sentAsAdultB.messageId)?.senderName).toBe('Alice')
+
+    // Case 2: Adult A has managed child profile selected
+    const asChild = seedContext({ memberId: MEMBER_CHILD, userId: USER_A })
+    const sentAsChild = (await tools.send_family_message!.execute(
+      { toMemberName: 'Carol', body: 'Bedtime is at 8' },
+      asChild.ctx,
+    )) as { ok: boolean; messageId: string }
+    expect(sentAsChild.ok).toBe(true)
+    const saved2 = asChild.dbRuntime.memory.familyMessages.get(sentAsChild.messageId)
+    expect(saved2?.fromMemberId).toBe(MEMBER_A)
+    expect(saved2?.fromUserId).toBe(USER_A)
+    const carolInbox2 = (await tools.get_family_messages!.execute({}, {
+      ...asChild.ctx,
+      userId: undefined,
+      memberId: MEMBER_UNLINKED_ADULT,
+    })) as { messages: Array<{ id: string; senderName: string }> }
+    expect(carolInbox2.messages.find((m) => m.id === sentAsChild.messageId)?.senderName).toBe('Alice')
+
+    // Case 3: Missing userId is rejected with no message saved
+    const unauth = seedContext({ memberId: MEMBER_A, userId: null })
+    const beforeCount = unauth.dbRuntime.memory.familyMessages.size
+    const rejected = (await tools.send_family_message!.execute(
+      { toMemberName: 'Carol', body: 'Should fail' },
+      unauth.ctx,
+    )) as { ok: boolean; error?: string }
+    expect(rejected.ok).toBe(false)
+    expect(rejected.error).toContain('signed in')
+    expect(unauth.dbRuntime.memory.familyMessages.size).toBe(beforeCount)
+  })
 })
