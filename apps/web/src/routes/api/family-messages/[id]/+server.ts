@@ -26,7 +26,7 @@ function enrichFamilyMessage(
   const toMemberName = row.toMemberId ? (ctx.memberNameById.get(row.toMemberId) ?? null) : null
   const isMine =
     row.fromUserId === ctx.userId ||
-    (ctx.myMemberId !== null && row.fromMemberId === ctx.myMemberId)
+    (ctx.myMemberId !== null && row.fromMemberId === ctx.myMemberId && row.fromUserId === null)
   const isUnread = !isMine && !row.readAt
 
   return {
@@ -71,7 +71,7 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
     const isRecipient = myMemberId !== null && existing.toMemberId === myMemberId
     const isSender =
       existing.fromUserId === user.id ||
-      (myMemberId !== null && existing.fromMemberId === myMemberId)
+      (myMemberId !== null && existing.fromMemberId === myMemberId && existing.fromUserId === null)
 
     if (!isBroadcast && !isRecipient) {
       if (isSender) {
@@ -131,7 +131,7 @@ export const DELETE: RequestHandler = async ({ locals, params }) => {
     const myMemberId = myMember?.id ?? null
     const isSender =
       existing.fromUserId === user.id ||
-      (myMemberId !== null && existing.fromMemberId === myMemberId)
+      (myMemberId !== null && existing.fromMemberId === myMemberId && existing.fromUserId === null)
     const isRecipient = myMemberId !== null && existing.toMemberId === myMemberId
     const isOwner = myMember?.role === 'owner' || locals.householdRole === 'owner'
 
