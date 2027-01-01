@@ -1608,7 +1608,8 @@ export function createAgentRunner(params: {
       }
     }
 
-    // Household gating: skip diabetes tools on non-web turns when no member manages diabetes, and family messages in 1-member households
+    // Household gating skips health-specific tools when no member uses them, and family messages in 1-member households.
+    // On web-capable turns, tool presence must not depend on member health data, or untrusted web content can infer that health status through prompt injection.
     const hasWebToolsPlanned = Object.entries(mergedToolMap).some(
       ([toolName, enabled]) => Boolean(enabled) && WEB_CAPABLE_TOOL_NAMES.has(toolName),
     )
