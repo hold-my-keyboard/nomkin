@@ -70,7 +70,11 @@ import {
   type ScoutRejectedStore,
   type ToolExecutionContext,
 } from './tools/index'
-import { getAppWideMemoryStore, isPediatricMember } from './tools-app-wide'
+import {
+  getAppWideMemoryStore,
+  isPediatricMember,
+  resolveAuthorizedDirectMessageMemberId,
+} from './tools-app-wide'
 import {
   activateToolPacks,
   buildLoadToolsPiTool,
@@ -595,6 +599,7 @@ export function buildDeterministicToolFallback(
 
 interface HouseholdMemberContextLike {
   id: string
+  userId?: string | null
   displayName: string
   role: string
   isManagedProfile?: boolean | null
@@ -962,15 +967,20 @@ export function createAgentRunner(params: {
         if (allMembers.length) {
           out.familyMembers = formatHouseholdMembersSummary(allMembers, { useDietaryInstructionsOnly })
         }
+        const authorizedDmMemberId = resolveAuthorizedDirectMessageMemberId({
+          members: allMembers,
+          requestedMemberId: opts.memberId ?? null,
+          userId: opts.userId ?? null,
+        })
         const unreadCount = [...dbRuntime.memory.familyMessages.values()].filter((msg) => {
           if (msg.householdId !== hhId || msg.readAt) return false
           const isForMe =
             msg.toMemberId === null ||
-            (!isSharedHouseholdThread && Boolean(opts.memberId) && msg.toMemberId === opts.memberId)
+            (!isSharedHouseholdThread && Boolean(authorizedDmMemberId) && msg.toMemberId === authorizedDmMemberId)
           if (!isForMe) return false
           const isMine =
             (Boolean(opts.userId) && msg.fromUserId === opts.userId) ||
-            (Boolean(opts.memberId) && msg.fromMemberId === opts.memberId)
+            (Boolean(authorizedDmMemberId) && msg.fromMemberId === authorizedDmMemberId)
           return !isMine
         }).length
         out.unreadMessagesNote =
@@ -1056,10 +1066,14 @@ export function createAgentRunner(params: {
             }
           }
 
-          const activeMemberId = resolvedMember?.id ?? (isUuid(opts.memberId) ? opts.memberId : null)
+          const authorizedDmMemberId = resolveAuthorizedDirectMessageMemberId({
+            members: allDbMembers,
+            requestedMemberId: opts.memberId ?? null,
+            userId: opts.userId ?? null,
+          })
           const recipientConds: SQL[] = [isNull(familyMessages.toMemberId)]
-          if (!isSharedHouseholdThread && activeMemberId) {
-            recipientConds.push(eq(familyMessages.toMemberId, activeMemberId))
+          if (!isSharedHouseholdThread && isUuid(authorizedDmMemberId)) {
+            recipientConds.push(eq(familyMessages.toMemberId, authorizedDmMemberId))
           }
           const unreadRows = await db
             .select({
@@ -1080,7 +1094,7 @@ export function createAgentRunner(params: {
           const unreadCount = unreadRows.filter((msg) => {
             const isMine =
               (isUuid(opts.userId) && msg.fromUserId === opts.userId) ||
-              (Boolean(activeMemberId) && msg.fromMemberId === activeMemberId)
+              (Boolean(authorizedDmMemberId) && msg.fromMemberId === authorizedDmMemberId)
             return !isMine
           }).length
           out.unreadMessagesNote =

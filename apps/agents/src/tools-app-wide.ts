@@ -226,6 +226,27 @@ function mapDbMemberToRecord(row: typeof householdMembers.$inferSelect): StoredH
   }
 }
 
+export function resolveAuthorizedDirectMessageMemberId(params: {
+  members: ReadonlyArray<{ id: string; userId?: string | null; isManagedProfile?: boolean | null }>
+  requestedMemberId?: string | null
+  userId?: string | null
+}): string | null {
+  const { members, requestedMemberId, userId } = params
+  if (!userId) return requestedMemberId ?? null
+
+  const selfMember = members.find((m) => m.userId === userId) ?? null
+  if (requestedMemberId) {
+    const requested = members.find((m) => m.id === requestedMemberId)
+    if (
+      requested &&
+      (requested.userId === userId || (Boolean(requested.isManagedProfile) && !requested.userId))
+    ) {
+      return requested.id
+    }
+  }
+  return selfMember?.id ?? null
+}
+
 async function listHouseholdMembersForCtx(
   ctx: ToolExecutionContext,
   householdId: string,
@@ -2428,8 +2449,11 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
       const effectiveHouseholdId = ctx.householdId ?? 'default-household'
       const members = await listHouseholdMembersForCtx(ctx, effectiveHouseholdId)
       const memberNameById = new Map(members.map((m) => [m.id, m.displayName]))
-      const myMemberId =
-        ctx.memberId ?? (ctx.userId ? members.find((m) => m.userId === ctx.userId)?.id ?? null : null)
+      const myMemberId = resolveAuthorizedDirectMessageMemberId({
+        members,
+        requestedMemberId: ctx.memberId ?? null,
+        userId: ctx.userId ?? null,
+      })
       const myUserId = ctx.userId ?? null
       const isSharedHouseholdThread = ctx.conversationVisibility === 'household'
 
@@ -2553,7 +2577,12 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
         .parse(rawArgs ?? {})
 
       const effectiveHouseholdId = ctx.householdId ?? 'default-household'
-      const myMemberId = ctx.memberId ?? null
+      const members = await listHouseholdMembersForCtx(ctx, effectiveHouseholdId)
+      const myMemberId = resolveAuthorizedDirectMessageMemberId({
+        members,
+        requestedMemberId: ctx.memberId ?? null,
+        userId: ctx.userId ?? null,
+      })
       const myUserId = ctx.userId ?? null
       const isSharedHouseholdThread = ctx.conversationVisibility === 'household'
       const now = new Date()
