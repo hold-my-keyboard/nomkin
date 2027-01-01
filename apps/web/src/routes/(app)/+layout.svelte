@@ -157,6 +157,34 @@
     }
   }
 
+  let respondingPendingLinkId = $state<string | null>(null)
+
+  async function handleAcceptPendingLink(memberId: string, householdName: string) {
+    respondingPendingLinkId = memberId
+    try {
+      await api.acceptPendingHouseholdLink(memberId)
+      await appState.refreshSession()
+      appState.pushToast(`Joined ${householdName}`, 'success')
+    } catch (err) {
+      appState.pushToast(err instanceof Error ? err.message : 'Could not accept household link', 'danger')
+    } finally {
+      respondingPendingLinkId = null
+    }
+  }
+
+  async function handleDeclinePendingLink(memberId: string, householdName: string) {
+    respondingPendingLinkId = memberId
+    try {
+      await api.declinePendingHouseholdLink(memberId)
+      await appState.refreshSession()
+      appState.pushToast(`Declined link to ${householdName}`, 'info')
+    } catch (err) {
+      appState.pushToast(err instanceof Error ? err.message : 'Could not decline household link', 'danger')
+    } finally {
+      respondingPendingLinkId = null
+    }
+  }
+
   onMount(() => {
     void appState.refreshSession()
   })
@@ -543,6 +571,42 @@
         >
           <LogIn class="h-3 w-3" /> Sign In / Register
         </a>
+      </div>
+    {/if}
+
+    {#if appState.user && appState.pendingHouseholdLinks.length > 0}
+      <div class="border-b border-primary/30 bg-sidebar-accent/70 px-4 py-2.5 space-y-2">
+        {#each appState.pendingHouseholdLinks as link (link.memberId)}
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-sidebar-accent-fg">
+            <span class="flex items-center gap-2 min-w-0">
+              <Users class="h-3.5 w-3.5 text-primary shrink-0" />
+              <span>
+                <strong class="font-semibold">{link.householdName}</strong> added your email as
+                <strong class="font-semibold">{link.displayName}</strong>. Accept to link your account?
+              </span>
+            </span>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={respondingPendingLinkId === link.memberId}
+                onclick={() => handleDeclinePendingLink(link.memberId, link.householdName)}
+              >
+                Decline
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="primary"
+                disabled={respondingPendingLinkId === link.memberId}
+                onclick={() => handleAcceptPendingLink(link.memberId, link.householdName)}
+              >
+                Accept &amp; Join
+              </Button>
+            </div>
+          </div>
+        {/each}
       </div>
     {/if}
 

@@ -7,6 +7,7 @@ import {
   type AuthUser,
   type HouseholdDTO,
   type HouseholdMemberDTO,
+  type PendingHouseholdLinkDTO,
 } from './api'
 
 export interface ToastItem {
@@ -71,6 +72,7 @@ class AppClientState {
   loadingCapabilities = $state(false)
 
   pendingSolidifyCount = $state(0)
+  pendingHouseholdLinks = $state<PendingHouseholdLinkDTO[]>([])
   voiceModalOpen = $state(false)
   voiceAgentId = $state('kitchen-chat')
   toasts = $state<ToastItem[]>([])
@@ -138,6 +140,7 @@ class AppClientState {
     this.#meHouseholdRole = null
     this.#meIsHouseholdAdmin = false
     this.pendingSolidifyCount = 0
+    this.pendingHouseholdLinks = []
     this.voiceModalOpen = false
     clearAllDrafts()
     this.resetCapabilities()
@@ -189,6 +192,7 @@ class AppClientState {
       this.members = me.members
       this.#meHouseholdRole = me.householdRole ?? null
       this.#meIsHouseholdAdmin = Boolean(me.isHouseholdAdmin)
+      this.pendingHouseholdLinks = me.pendingHouseholdLinks ?? []
 
       const stored =
         typeof window !== 'undefined' ? window.localStorage.getItem(ACTIVE_MEMBER_STORAGE_KEY) : null

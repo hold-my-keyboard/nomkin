@@ -2,7 +2,7 @@ import type { RequestHandler } from './$types'
 import { users } from '@meal-plan/db'
 import { eq } from 'drizzle-orm'
 import { z } from 'zod'
-import { getUserHouseholdContext, requireUser, sanitizeUser } from '$lib/server/auth'
+import { getUserHouseholdContext, listPendingHouseholdLinksForUser, requireUser, sanitizeUser } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
 import { apiOk, handleApiError, parseJsonBody } from '$lib/server/http'
 import { ensureSeeded } from '$lib/server/seed'
@@ -43,6 +43,7 @@ export const GET: RequestHandler = async ({ locals, url }) => {
         activeMemberId: null,
         householdRole: null,
         isHouseholdAdmin: false,
+        pendingHouseholdLinks: [],
       })
     }
 
@@ -60,6 +61,7 @@ export const GET: RequestHandler = async ({ locals, url }) => {
         : !locals.isManagedProfile && (householdRole === 'owner' || householdRole === 'adult'),
     )
     const unitSystem = resolveUnitSystem(locals.user.themePreference)
+    const pendingHouseholdLinks = await listPendingHouseholdLinksForUser(locals.user.id)
 
     return apiOk({
       authenticated: true,
@@ -70,6 +72,7 @@ export const GET: RequestHandler = async ({ locals, url }) => {
       activeMemberId,
       householdRole,
       isHouseholdAdmin,
+      pendingHouseholdLinks,
     })
   } catch (err) {
     return handleApiError(err, 'GET /api/auth/me')

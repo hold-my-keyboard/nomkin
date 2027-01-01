@@ -1,12 +1,12 @@
 import type { RequestHandler } from './$types'
-import { householdMembers, users } from '@meal-plan/db'
+import { householdMembers } from '@meal-plan/db'
 import {
   DiabetesProfileSchema,
   DietaryInstructionsSchema,
   normalizeDiabetesProfile,
   sanitizeDietaryInstructions,
 } from '@meal-plan/domain'
-import { and, asc, eq, sql } from 'drizzle-orm'
+import { and, asc, eq } from 'drizzle-orm'
 import { z } from 'zod'
 import { requireHousehold, requireHouseholdAdmin } from '$lib/server/auth'
 import { getDb } from '$lib/server/db'
@@ -129,35 +129,10 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     const isManagedProfile =
       body.isManagedProfile !== undefined ? body.isManagedProfile : computed.isPediatric
 
-    // Pre-added spouse/adult email: if a user already exists with this email, bind immediately!
-    let boundUserId: string | null = null
-    let pendingEmail: string | null =
+    // Pre-added spouse/adult email: keep as pendingEmail until the user explicitly accepts
+    // (or joins on first login with no existing household).
+    const pendingEmail: string | null =
       !isManagedProfile && body.pendingEmail ? body.pendingEmail.toLowerCase() : null
-
-    if (pendingEmail) {
-      const [existingUser] = await db
-        .select({ id: users.id, emailVerified: users.emailVerified })
-        .from(users)
-        .where(sql`lower(${users.email}) = ${pendingEmail}`)
-        .limit(1)
-
-      if (existingUser && existingUser.emailVerified) {
-        const alreadyInHousehold = await db
-          .select({ id: householdMembers.id })
-          .from(householdMembers)
-          .where(
-            and(
-              eq(householdMembers.householdId, householdId),
-              eq(householdMembers.userId, existingUser.id),
-            ),
-          )
-          .limit(1)
-        if (alreadyInHousehold.length === 0) {
-          boundUserId = existingUser.id
-          pendingEmail = null
-        }
-      }
-    }
 
     const normalizedDiabetes =
       body.diabetesProfileJson === undefined || body.diabetesProfileJson === null
@@ -192,7 +167,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
       .insert(householdMembers)
       .values({
         householdId,
-        userId: boundUserId,
+        userId: null,
         pendingEmail,
         displayName: body.displayName,
         role: computed.effectiveRole,
@@ -223,7 +198,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
       {
         member: created,
         targetCalculation: computed.targetCalculation,
-        autoBoundExistingUser: Boolean(boundUserId),
+        autoBoundExistingUser: false,
       },
       201,
     )
