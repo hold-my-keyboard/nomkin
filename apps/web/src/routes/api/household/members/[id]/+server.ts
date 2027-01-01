@@ -314,8 +314,22 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
           .where(sql`lower(${users.email}) = ${normalized}`)
           .limit(1)
         if (matchingUser && matchingUser.emailVerified) {
-          updates.userId = matchingUser.id
-          updates.pendingEmail = null
+          const alreadyInHousehold = await db
+            .select({ id: householdMembers.id })
+            .from(householdMembers)
+            .where(
+              and(
+                eq(householdMembers.householdId, householdId),
+                eq(householdMembers.userId, matchingUser.id),
+              ),
+            )
+            .limit(1)
+          if (alreadyInHousehold.length === 0) {
+            updates.userId = matchingUser.id
+            updates.pendingEmail = null
+          } else {
+            updates.pendingEmail = normalized
+          }
         } else {
           updates.pendingEmail = normalized
         }

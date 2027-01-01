@@ -250,6 +250,12 @@ export async function bindPendingHouseholdMembers(user: {
   if (!normalizedEmail) return []
 
   const db = getDb()
+  const existingRows = await db
+    .select({ householdId: householdMembers.householdId })
+    .from(householdMembers)
+    .where(eq(householdMembers.userId, user.id))
+  const existingHouseholdIds = new Set(existingRows.map((r) => r.householdId))
+
   const pendingMatches = await db
     .select()
     .from(householdMembers)
@@ -261,11 +267,13 @@ export async function bindPendingHouseholdMembers(user: {
         sql`lower(${householdMembers.pendingEmail}) = ${normalizedEmail}`,
       ),
     )
+    .orderBy(asc(householdMembers.createdAt))
 
   if (pendingMatches.length === 0) return []
 
   const bound: Array<typeof householdMembers.$inferSelect> = []
   for (const match of pendingMatches) {
+    if (existingHouseholdIds.has(match.householdId)) continue
     const [updated] = await db
       .update(householdMembers)
       .set({
@@ -276,7 +284,10 @@ export async function bindPendingHouseholdMembers(user: {
       .where(and(eq(householdMembers.id, match.id), isNull(householdMembers.userId)))
       .returning()
 
-    if (updated) bound.push(updated)
+    if (updated) {
+      existingHouseholdIds.add(match.householdId)
+      bound.push(updated)
+    }
   }
 
   return bound
