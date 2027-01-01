@@ -38,6 +38,7 @@ import {
 import { getSeasonalProduceForMonth } from '@meal-plan/stores'
 import {
   formatDietaryInstructionsForPrompt,
+  hasDiabetesManagement,
   normalizeDiabetesProfile,
   resolveEffectiveDietaryInstructions,
   type DiabetesProfile,
@@ -70,6 +71,17 @@ import {
   type ToolExecutionContext,
 } from './tools/index'
 import { getAppWideMemoryStore, isPediatricMember } from './tools-app-wide'
+import {
+  activateToolPacks,
+  buildLoadToolsPiTool,
+  FAMILY_MESSAGE_TOOL_NAMES,
+  getPackIdForTool,
+  GLUCOSE_TOOL_NAMES,
+  LOAD_TOOLS_NAME,
+  selectLazyToolsForTurn,
+  formatDeferredPacksPromptNote,
+  type ToolPackId,
+} from './tool-packs'
 import type { SolidifyEnqueuer } from './tools-food-log'
 
 export type AgentProgressEvent =
@@ -794,6 +806,7 @@ export function createAgentRunner(params: {
   let runtimeToolDeps: AgentRunnerToolDeps = { ...(params.runtimeToolDeps ?? {}) }
   // Per-conversation mutex so concurrent turns on the same conversationId run sequentially.
   const conversationLocks = new Map<string, Promise<void>>()
+  const conversationLoadedPacks = new Map<string, Set<ToolPackId>>()
 
   class ConversationLockTimeoutError extends Error {
     constructor() {
@@ -1595,6 +1608,67 @@ export function createAgentRunner(params: {
       }
     }
 
+    // Household gating: skip diabetes tools on non-web turns when no member manages diabetes, and family messages in 1-member households
+    const hasWebToolsPlanned = Object.entries(mergedToolMap).some(
+      ([toolName, enabled]) => Boolean(enabled) && WEB_CAPABLE_TOOL_NAMES.has(toolName),
+    )
+    const needsDiabetesToolGate =
+      !hasWebToolsPlanned && GLUCOSE_TOOL_NAMES.some((t) => mergedToolMap[t])
+    const needsFamilyMessageGate = FAMILY_MESSAGE_TOOL_NAMES.some((t) => mergedToolMap[t])
+    const needsHouseholdToolGate =
+      Boolean(req.householdId) &&
+      !req.allowedTools?.length &&
+      (needsDiabetesToolGate || needsFamilyMessageGate)
+    if (needsHouseholdToolGate && req.householdId) {
+      const hhMembers = await dbRuntime.runSafe(
+        async (db) => {
+          if (!isUuid(req.householdId)) return []
+          return await db
+            .select({
+              id: householdMembers.id,
+              medicalNotes: householdMembers.medicalNotes,
+              diabetesProfileJson: householdMembers.diabetesProfileJson,
+            })
+            .from(householdMembers)
+            .where(
+              and(
+                eq(householdMembers.householdId, req.householdId),
+                isNull(householdMembers.archivedAt),
+              ),
+            )
+        },
+        () => {
+          const memStore = getAppWideMemoryStore(dbRuntime.memory)
+          return [...memStore.householdMembers.values()]
+            .filter((m) => m.householdId === req.householdId)
+            .map((m) => ({
+              id: m.id,
+              medicalNotes: m.medicalNotes ?? [],
+              diabetesProfileJson: m.diabetesProfileJson ?? null,
+            }))
+        },
+      )
+      if (hhMembers.length > 0) {
+        if (needsDiabetesToolGate) {
+          const anyDiabetic = hhMembers.some((m) => hasDiabetesManagement(m))
+          if (!anyDiabetic) {
+            for (const t of GLUCOSE_TOOL_NAMES) {
+              if (req.sessionOverrides?.tools?.[t] !== true) {
+                mergedToolMap[t] = false
+              }
+            }
+          }
+        }
+        if (needsFamilyMessageGate && hhMembers.length === 1) {
+          for (const t of FAMILY_MESSAGE_TOOL_NAMES) {
+            if (req.sessionOverrides?.tools?.[t] !== true) {
+              mergedToolMap[t] = false
+            }
+          }
+        }
+      }
+    }
+
     // Enforce strict intersection when caller passes explicit allowedTools so restricted/disabled tools cannot be re-enabled
     const enabledToolNames = Object.entries(mergedToolMap)
       .filter(
@@ -1627,14 +1701,31 @@ export function createAgentRunner(params: {
       senderDisplayName,
     })
 
+    const lazySelection = selectLazyToolsForTurn({
+      agentId: req.agentId,
+      enabledToolNames,
+      message: req.message,
+      stickyPacks: conversationLoadedPacks.get(conversationId),
+      explicitAllowedTools: req.allowedTools,
+    })
+    if (lazySelection.enabled && lazySelection.activePacks.size > 0) {
+      setBoundedMapEntry(conversationLoadedPacks, conversationId, new Set(lazySelection.activePacks), 250)
+    }
+
+    const promptToolNames =
+      lazySelection.deferredPacks.length > 0
+        ? [...lazySelection.activeToolNames, LOAD_TOOLS_NAME]
+        : lazySelection.activeToolNames
     const renderedBasePrompt = docsManager.renderAgentSystemPrompt({
       agentId: req.agentId,
       registry,
       templateValues,
-      enabledToolNames,
+      enabledToolNames: promptToolNames,
       extraSystemPrompt: req.sessionOverrides?.systemPrompt,
       includeToolDocs: false,
     })
+    const deferredPacksNote = formatDeferredPacksPromptNote(lazySelection.deferredPacks)
+    const deferredPacksBlock = deferredPacksNote ? `\n\n${deferredPacksNote}` : ''
     const pediatricGuardrailBlock =
       typeof templateValues.sharedPediatricGuardrail === 'string' &&
       templateValues.sharedPediatricGuardrail.trim() &&
@@ -1645,7 +1736,7 @@ export function createAgentRunner(params: {
       typeof templateValues.aiMemoriesNote === 'string' && templateValues.aiMemoriesNote.trim()
         ? `\n\n## Remembered Family Preferences\n${templateValues.aiMemoriesNote.trim()}`
         : ''
-    const systemPrompt = `${renderedBasePrompt}${pediatricGuardrailBlock}${aiMemoriesBlock}`
+    const systemPrompt = `${renderedBasePrompt}${deferredPacksBlock}${pediatricGuardrailBlock}${aiMemoriesBlock}`
 
     const normalizedAgentId = req.agentId.trim().toLowerCase()
     if (normalizedAgentId === 'product-researcher' && req.scope !== undefined && req.scope !== null) {
@@ -1844,12 +1935,18 @@ export function createAgentRunner(params: {
       }
     }
 
-    const piTools = buildPiTools({
-      enabledToolNames,
-      docsManager,
-      registry,
-      templateValues,
-    })
+    const rebuildPiTools = (activeNames: readonly string[], deferredPacks: typeof lazySelection.deferredPacks) => {
+      const built = buildPiTools({
+        enabledToolNames: [...activeNames],
+        docsManager,
+        registry,
+        templateValues,
+      })
+      const loaderTool = buildLoadToolsPiTool(deferredPacks)
+      return loaderTool ? [...built, loaderTool] : built
+    }
+
+    let piTools = rebuildPiTools(lazySelection.activeToolNames, lazySelection.deferredPacks)
 
     const priorMessages = await loadConversationHistory(conversationId, visibility, req.userMessageId)
     const imageAttachments = normalizeUserAttachments(req.attachments)
@@ -2163,6 +2260,83 @@ export function createAgentRunner(params: {
           args: callArgs,
         })
 
+        if (lazySelection.enabled && call.name === LOAD_TOOLS_NAME) {
+          const requestedPacks = Array.isArray(callArgs.packs)
+            ? callArgs.packs.filter((p): p is string => typeof p === 'string')
+            : []
+          const activated = activateToolPacks({
+            requestedPacks,
+            enabledToolNames,
+            activePacks: lazySelection.activePacks,
+          })
+          lazySelection.activeToolNames = activated.activeToolNames
+          lazySelection.deferredPacks = activated.deferredPacks
+          if (lazySelection.activePacks.size > 0) {
+            setBoundedMapEntry(
+              conversationLoadedPacks,
+              conversationId,
+              new Set(lazySelection.activePacks),
+              250,
+            )
+          }
+          piTools = rebuildPiTools(lazySelection.activeToolNames, lazySelection.deferredPacks)
+          const hasUnavailable = activated.unavailablePacks.length > 0
+          const emptyRequest = requestedPacks.length === 0
+          const loaderOk = !hasUnavailable && !emptyRequest
+          const loaderError = hasUnavailable
+            ? `Pack(s) not available: ${activated.unavailablePacks.join(', ')}`
+            : emptyRequest
+              ? 'No pack IDs were requested.'
+              : undefined
+          const loaderOut = JSON.stringify({
+            ok: loaderOk,
+            ...(loaderError ? { error: loaderError } : {}),
+            ...(hasUnavailable ? { unavailablePacks: activated.unavailablePacks } : {}),
+            loadedPacks: activated.loadedPacks,
+            loadedTools: activated.loadedTools,
+            remainingDeferredPacks: activated.deferredPacks.map((p) => p.id),
+          })
+          const finishedAt = Date.now()
+          const loaderSummary = hasUnavailable
+            ? `Unavailable packs: ${activated.unavailablePacks.join(', ')}`
+            : emptyRequest
+              ? 'No pack IDs requested'
+              : activated.loadedPacks.length > 0
+                ? `Loaded packs: ${activated.loadedPacks.join(', ')}`
+                : 'Requested packs already loaded'
+          req.onEvent?.({
+            type: 'tool_end',
+            step: step + 1,
+            id: call.id,
+            name: call.name,
+            ok: loaderOk,
+            durationMs: finishedAt - toolStart,
+            summary: loaderSummary,
+          })
+          return {
+            traceEntry: {
+              kind: 'tool',
+              id: nextUniqueTraceId(call.id, LOAD_TOOLS_NAME),
+              at: toolStart,
+              agent: req.agentId,
+              name: call.name,
+              input: inputStr,
+              output: loaderOut,
+              error: !loaderOk,
+              finishedAt,
+            },
+            toolResultMsg: {
+              role: 'toolResult',
+              toolCallId: call.id,
+              toolName: call.name,
+              content: [{ type: 'text', text: loaderOut }],
+              isError: !loaderOk,
+              timestamp: finishedAt,
+              durationMs: finishedAt - toolStart,
+            },
+          }
+        }
+
         if (!enabledToolNames.includes(call.name)) {
           const disabledOut = JSON.stringify({
             ok: false,
@@ -2200,6 +2374,25 @@ export function createAgentRunner(params: {
               durationMs: finishedAt - toolStart,
             },
           }
+        }
+
+        // If the model called an allowed tool whose pack was still deferred, auto-activate that pack for subsequent steps
+        const calledPackId = getPackIdForTool(call.name)
+        if (calledPackId && !lazySelection.activePacks.has(calledPackId) && lazySelection.deferredPacks.length > 0) {
+          const autoActivated = activateToolPacks({
+            requestedPacks: [calledPackId],
+            enabledToolNames,
+            activePacks: lazySelection.activePacks,
+          })
+          lazySelection.activeToolNames = autoActivated.activeToolNames
+          lazySelection.deferredPacks = autoActivated.deferredPacks
+          setBoundedMapEntry(
+            conversationLoadedPacks,
+            conversationId,
+            new Set(lazySelection.activePacks),
+            250,
+          )
+          piTools = rebuildPiTools(lazySelection.activeToolNames, lazySelection.deferredPacks)
         }
 
         const result = await dispatchTool(call.name, call.arguments, toolCtx)
@@ -2337,7 +2530,7 @@ export function createAgentRunner(params: {
       lastSuccessfulTool ||
       collectedLoggedItems.length > 0 ||
       collectedFamilyMessages.length > 0 ||
-      trace.some((entry) => entry.kind === 'tool'),
+      trace.some((entry) => entry.kind === 'tool' && entry.name !== LOAD_TOOLS_NAME),
     )
 
     if (!finalResponseText.trim() && !lastError && !ranAnyTool) {
