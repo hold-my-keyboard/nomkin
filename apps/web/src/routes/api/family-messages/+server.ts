@@ -45,7 +45,7 @@ function enrichFamilyMessage(
   const toMemberName = row.toMemberId ? (ctx.memberNameById.get(row.toMemberId) ?? null) : null
   const isMine =
     row.fromUserId === ctx.userId ||
-    (ctx.myMemberId !== null && row.fromMemberId === ctx.myMemberId)
+    (ctx.myMemberId !== null && row.fromMemberId === ctx.myMemberId && row.fromUserId === null)
   const isUnread = !isMine && !row.readAt
 
   return {
@@ -83,7 +83,11 @@ export const GET: RequestHandler = async ({ locals, url }) => {
     ]
     if (myMemberId) {
       visibilityConds.push(eq(familyMessages.toMemberId, myMemberId))
-      visibilityConds.push(eq(familyMessages.fromMemberId, myMemberId))
+      const fromMyMemberCond = and(
+        eq(familyMessages.fromMemberId, myMemberId),
+        or(isNull(familyMessages.fromUserId), eq(familyMessages.fromUserId, user.id)),
+      )
+      if (fromMyMemberCond) visibilityConds.push(fromMyMemberCond)
     }
 
     const rows = await db

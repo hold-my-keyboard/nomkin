@@ -247,6 +247,21 @@ export function resolveAuthorizedDirectMessageMemberId(params: {
   return selfMember?.id ?? null
 }
 
+function isFamilyMessageSentByCaller(
+  row: { fromMemberId?: string | null; fromUserId?: string | null },
+  caller: { myMemberId: string | null; myUserId: string | null },
+): boolean {
+  if (caller.myUserId !== null && row.fromUserId === caller.myUserId) return true
+  if (
+    caller.myMemberId !== null &&
+    row.fromMemberId === caller.myMemberId &&
+    (row.fromUserId === null || row.fromUserId === undefined)
+  ) {
+    return true
+  }
+  return false
+}
+
 async function listHouseholdMembersForCtx(
   ctx: ToolExecutionContext,
   householdId: string,
@@ -2430,7 +2445,7 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
   const getFamilyMessagesTool: RegisteredTool = {
     name: 'get_family_messages',
     description:
-      'Fetch recent family messages visible to the active member (addressed to them, broadcast to the whole family, or sent by them), including unread status and unreadCount.',
+      'Fetch recent family messages: whole-family broadcasts, plus direct messages belonging to the signed-in user or the selected managed profile (addressed to or sent by them), including unread status and unreadCount.',
     parameters: {
       type: 'object',
       properties: {
@@ -2463,8 +2478,8 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
             if (row.householdId !== effectiveHouseholdId) return false
             if (row.toMemberId === null) return true
             if (isSharedHouseholdThread) return false
-            if (myMemberId && (row.toMemberId === myMemberId || row.fromMemberId === myMemberId)) return true
-            if (myUserId && row.fromUserId === myUserId) return true
+            if (myMemberId && row.toMemberId === myMemberId) return true
+            if (isFamilyMessageSentByCaller(row, { myMemberId, myUserId })) return true
             return false
           })
           .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
@@ -2478,7 +2493,13 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
           if (!isSharedHouseholdThread) {
             if (isUuid(myMemberId)) {
               visibilityConds.push(eq(familyMessages.toMemberId, myMemberId))
-              visibilityConds.push(eq(familyMessages.fromMemberId, myMemberId))
+              const fromMyMemberCond = and(
+                eq(familyMessages.fromMemberId, myMemberId),
+                isUuid(myUserId)
+                  ? or(isNull(familyMessages.fromUserId), eq(familyMessages.fromUserId, myUserId))
+                  : isNull(familyMessages.fromUserId),
+              )
+              if (fromMyMemberCond) visibilityConds.push(fromMyMemberCond)
             }
             if (isUuid(myUserId)) {
               visibilityConds.push(eq(familyMessages.fromUserId, myUserId))
@@ -2517,9 +2538,7 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
         const toMemberName = row.toMemberId
           ? (memberNameById.get(row.toMemberId) ?? 'Family Member')
           : 'Whole Family'
-        const isMine =
-          (myUserId !== null && row.fromUserId === myUserId) ||
-          (myMemberId !== null && row.fromMemberId === myMemberId)
+        const isMine = isFamilyMessageSentByCaller(row, { myMemberId, myUserId })
         const isUnread = !isMine && !row.readAt
         return {
           id: row.id,
@@ -2554,7 +2573,7 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
   const markFamilyMessageReadTool: RegisteredTool = {
     name: 'mark_family_message_read',
     description:
-      'Mark a specific family message (by messageId) or all unread family messages addressed to the active member as read.',
+      'Mark a specific family message (by messageId) or all unread whole-family broadcasts and direct messages belonging to the signed-in user or the selected managed profile as read.',
     parameters: {
       type: 'object',
       properties: {
@@ -2564,7 +2583,8 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
         },
         markAll: {
           type: 'boolean',
-          description: 'Mark all unread messages addressed to the active member as read',
+          description:
+            'Mark all unread whole-family broadcasts and direct messages belonging to the signed-in user or the selected managed profile as read',
         },
       },
     },
@@ -2592,9 +2612,7 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
         const isBroadcast = row.toMemberId === null
         const isRecipient = !isSharedHouseholdThread && myMemberId !== null && row.toMemberId === myMemberId
         if (!isBroadcast && !isRecipient) return false
-        const isMine =
-          (myUserId !== null && row.fromUserId === myUserId) ||
-          (myMemberId !== null && row.fromMemberId === myMemberId)
+        const isMine = isFamilyMessageSentByCaller(row, { myMemberId, myUserId })
         if (!args.messageId && isMine) return false
         return true
       }
@@ -2668,12 +2686,13 @@ export function buildAppWideTools(): Record<string, RegisteredTool> {
             )
 
           const toMark = candidates
-            .filter((row) => {
-              const isMine =
-                (isUuid(myUserId) && row.fromUserId === myUserId) ||
-                (isUuid(myMemberId) && row.fromMemberId === myMemberId)
-              return !isMine
-            })
+            .filter(
+              (row) =>
+                !isFamilyMessageSentByCaller(row, {
+                  myMemberId: isUuid(myMemberId) ? myMemberId : null,
+                  myUserId: isUuid(myUserId) ? myUserId : null,
+                }),
+            )
             .map((r) => r.id)
 
           if (toMark.length === 0) return []

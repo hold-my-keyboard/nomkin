@@ -980,7 +980,7 @@ export function createAgentRunner(params: {
           if (!isForMe) return false
           const isMine =
             (Boolean(opts.userId) && msg.fromUserId === opts.userId) ||
-            (Boolean(authorizedDmMemberId) && msg.fromMemberId === authorizedDmMemberId)
+            (Boolean(authorizedDmMemberId) && msg.fromMemberId === authorizedDmMemberId && msg.fromUserId === null)
           return !isMine
         }).length
         out.unreadMessagesNote =
@@ -1094,7 +1094,7 @@ export function createAgentRunner(params: {
           const unreadCount = unreadRows.filter((msg) => {
             const isMine =
               (isUuid(opts.userId) && msg.fromUserId === opts.userId) ||
-              (Boolean(authorizedDmMemberId) && msg.fromMemberId === authorizedDmMemberId)
+              (Boolean(authorizedDmMemberId) && msg.fromMemberId === authorizedDmMemberId && msg.fromUserId === null)
             return !isMine
           }).length
           out.unreadMessagesNote =
